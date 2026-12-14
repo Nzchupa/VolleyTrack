@@ -1,0 +1,66 @@
+"""Tests for cv/postprocess.py (filtering + edits).
+
+DE: Tests für cv/postprocess.py (Filterung + Edits).
+"""
+
+from __future__ import annotations
+
+import numpy as np
+
+from volleytrack.cv.postprocess import apply_edits, filter_tracks, in_play_area
+
+
+def _row(track_no: int, frame_idx: int, x1: float, y1: float, x2: float, y2: float) -> dict:
+    return {
+        "frame_idx": frame_idx,
+        "t_s": frame_idx / 25.0,
+        "track_no": track_no,
+        "x1": x1,
+        "y1": y1,
+        "x2": x2,
+        "y2": y2,
+        "conf": 0.9,
+    }
+
+
+def test_apply_edits_merge() -> None:
+    rows = [_row(1, i, 10, 10, 50, 100) for i in range(10)] + [
+        _row(2, i, 60, 10, 100, 100) for i in range(10)
+    ]
+    edited = apply_edits(rows, [{"op": "merge", "track_nos": [1, 2]}])
+    assert len(edited) == 20
+    assert {row["track_id"] for row in edited} == {"m1"}
+    assert "track_no" not in edited[0]
+
+
+def test_apply_edits_split() -> None:
+    rows = [_row(1, i, 10, 10, 50, 100) for i in range(10)]
+    edited = apply_edits(rows, [{"op": "split", "track_no": 1, "frame_idx": 5}])
+    left = [r for r in edited if r["track_id"] == "1a"]
+    right = [r for r in edited if r["track_id"] == "1b"]
+    assert len(left) == 5 and len(right) == 5
+    assert all(r["frame_idx"] < 5 for r in left)
+    assert all(r["frame_idx"] >= 5 for r in right)
+
+
+def test_apply_edits_delete_and_restore() -> None:
+    rows = [_row(1, i, 10, 10, 50, 100) for i in range(10)]
+    assert apply_edits(rows, [{"op": "delete", "track_no": 1}]) == []
+    assert (
+        len(apply_edits(rows, [{"op": "delete", "track_no": 1}, {"op": "restore", "track_no": 1}]))
+        == 10
+    )
+
+
+def test_filter_tracks_drops_out_of_play() -> None:
+    # identity homography → foot points in "pixels" are treated as metres; the box
+    # bottom-centre at (30, 10) is far outside the play area.
+    rows = [_row(1, i, 25, 5, 35, 10) for i in range(30)]
+    result = filter_tracks(rows, homography=np.eye(3), fps=25.0)
+    assert result.kept_rows == []
+
+
+def test_in_play_area_boundaries() -> None:
+    assert in_play_area(4.5, 9.0)
+    assert not in_play_area(-2.0, 9.0)
+    assert not in_play_area(12.0, 9.0)

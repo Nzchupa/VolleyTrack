@@ -1,0 +1,300 @@
+"""Track filtering, edit application and position post-processing (SPEC §5.6–§5.7).
+
+Pure functions over Parquet-like rows. Filtering drops tracks that are too short or
+mostly outside the play area and hides referee tracks; edit application turns raw
+track numbers into final track ids; the positions pass projects foot points to court
+metres, interpolates short gaps, Savitzky–Golay smooths, computes speed and marks
+visibility.
+DE: Reine Funktionen über Parquet-ähnliche Zeilen: Filterung, Edit-Anwendung und
+Positions-Postprocessing (SPEC §5.6–§5.7).
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from dataclasses import dataclass
+
+import cv2
+import numpy as np
+import pyarrow as pa
+import pyarrow.parquet as pq
+from scipy.signal import savgol_filter
+
+from volleytrack.cv.geometry import project_points
+
+# Play area = court + 1.5 m at the sides and 6 m behind each end line (SPEC §5.6).
+PLAY_AREA = (-1.5, 10.5, -6.0, 24.0)
+
+SPEED_CAP_MPS = 9.0
+INTERPOLATE_GAP_S = 0.5
+SMOOTH_WINDOW_S = 0.5
+SMOOTH_POLYORDER = 2
+
+POSITIONS_SCHEMA = pa.schema(
+    [
+        ("frame_idx", pa.int32()),
+        ("t_s", pa.float64()),
+        ("track_id", pa.string()),
+        ("x_m", pa.float32()),
+        ("y_m", pa.float32()),
+        ("speed_mps", pa.float32()),
+        ("visible", pa.bool_()),
+        ("interpolated", pa.bool_()),
+    ]
+)
+
+
+def foot_points(rows, homography: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Project the bottom-centre of each box to court metres (x_m, y_m)."""
+    centers = np.array([[(r["x1"] + r["x2"]) / 2.0, r["y2"]] for r in rows], dtype=np.float64)
+    projected = project_points(homography, centers)
+    return projected[:, 0], projected[:, 1]
+
+
+def in_play_area(x_m: float, y_m: float) -> bool:
+    return PLAY_AREA[0] <= x_m <= PLAY_AREA[1] and PLAY_AREA[2] <= y_m <= PLAY_AREA[3]
+
+
+@dataclass
+class FilterResult:
+    kept_rows: list[dict]
+    hidden_track_nos: list[int]
+
+
+def filter_tracks(
+    rows: list[dict],
+    *,
+    homography: np.ndarray,
+    fps: float,
+    min_duration_s: float = 1.0,
+    min_in_play_ratio: float = 0.7,
+) -> FilterResult:
+    """Keep tracks with ≥70 % of foot points in the play area and duration ≥ 1 s.
+
+    Referee tracks (median position outside the sidelines within ±2 m of the net) are
+    excluded and reported as hidden.
+    DE: Tracks mit ≥70 % Fußpunkten im Spielbereich und ≥1 s behalten; Schiedsrichter
+    (Median außerhalb der Seitenlinien, ±2 m ums Netz) als versteckt melden.
+    """
+    by_track: dict[int, list[dict]] = defaultdict(list)
+    for row in rows:
+        by_track[int(row["track_no"])].append(row)
+
+    kept: list[dict] = []
+    hidden: list[int] = []
+    for track_no, track_rows in by_track.items():
+        xs, ys = foot_points(track_rows, homography)
+        in_play = sum(in_play_area(float(x), float(y)) for x, y in zip(xs, ys, strict=True))
+        if in_play / len(track_rows) < min_in_play_ratio:
+            continue
+        if len(track_rows) / fps < min_duration_s:
+            continue
+        median_x = float(np.median(xs))
+        median_y = float(np.median(ys))
+        if not (0.0 <= median_x <= 9.0) and (7.0 <= median_y <= 11.0):
+            hidden.append(track_no)
+            continue
+        kept.extend(track_rows)
+    return FilterResult(kept_rows=kept, hidden_track_nos=hidden)
+
+
+def apply_edits(rows: list[dict], edits: list[dict]) -> list[dict]:
+    """Apply an append-only edit log (merge/split/delete/restore) to raw track rows.
+
+    Returns rows with a string ``track_id`` instead of ``track_no``; deleted tracks are
+    dropped. Edits are applied in order, so an undone edit is simply absent from the list.
+    DE: Das append-only Edit-Log (merge/split/delete/restore) auf die Track-Zeilen anwenden.
+    """
+
+    class _Group:
+        def __init__(self, track_id: str, rows: list[dict]) -> None:
+            self.track_id = track_id
+            self.rows = rows
+            self.deleted = False
+
+    groups: dict[int, _Group] = {}
+    for row in rows:
+        track_no = int(row["track_no"])
+        groups.setdefault(track_no, _Group(str(track_no), [])).rows.append(row)
+
+    counter = 0
+    for edit in edits:
+        op = edit["op"]
+        if op == "merge":
+            nos = [int(n) for n in edit["track_nos"]]
+            counter += 1
+            merged = _Group(f"m{counter}", [])
+            for n in nos:
+                group = groups.get(n)
+                if group is not None:
+                    merged.rows.extend(group.rows)
+                    group.deleted = True
+            groups[counter + 10_000] = merged
+        elif op == "split":
+            n = int(edit["track_no"])
+            frame = int(edit["frame_idx"])
+            group = groups.get(n)
+            if group is None:
+                continue
+            left = _Group(f"{group.track_id}a", [r for r in group.rows if r["frame_idx"] < frame])
+            right = _Group(f"{group.track_id}b", [r for r in group.rows if r["frame_idx"] >= frame])
+            group.deleted = True
+            counter += 1
+            groups[20_000 + counter] = left
+            groups[30_000 + counter] = right
+        elif op == "delete":
+            n = int(edit["track_no"])
+            if n in groups:
+                groups[n].deleted = True
+        elif op == "restore":
+            n = int(edit["track_no"])
+            if n in groups:
+                groups[n].deleted = False
+
+    out: list[dict] = []
+    for group in groups.values():
+        if group.deleted or not group.rows:
+            continue
+        for row in group.rows:
+            new_row = dict(row)
+            new_row.pop("track_no", None)
+            new_row["track_id"] = group.track_id
+            out.append(new_row)
+    return out
+
+
+def _visible_in_polygon(x_m: float, y_m: float, polygon: np.ndarray) -> bool:
+    if len(polygon) < 3:
+        return False
+    return cv2.pointPolygonTest(polygon.astype(np.float32), (float(x_m), float(y_m)), False) >= 0
+
+
+def _smooth_window(fps: float, n_samples: int) -> int:
+    window = int(round(SMOOTH_WINDOW_S * fps))
+    if window % 2 == 0:
+        window += 1
+    window = max(SMOOTH_POLYORDER + 1, min(window, n_samples))
+    if window % 2 == 0:
+        window -= 1
+    return max(SMOOTH_POLYORDER + 1, window)
+
+
+def compute_positions(
+    rows: list[dict],
+    *,
+    homography: np.ndarray,
+    visible_polygon: np.ndarray,
+    fps: float,
+    camera_motion_segments: list | None = None,
+) -> list[dict]:
+    """Full position pass (SPEC §5.7): project → interpolate → smooth → speed → visible.
+
+    ``rows`` must already carry a ``track_id``. Gaps ≤ 0.5 s are filled linearly and marked
+    ``interpolated``; longer gaps stay missing. Speed above the cap is kept but marked via
+    ``speed_mps`` (stats exclude it).
+    DE: Voller Positionslauf (SPEC §5.7).
+    """
+    by_track: dict[str, list[dict]] = defaultdict(list)
+    for row in rows:
+        by_track[row["track_id"]].append(row)
+
+    max_gap_frames = max(1, int(round(INTERPOLATE_GAP_S * fps)))
+    positions: list[dict] = []
+
+    for track_id, track_rows in by_track.items():
+        track_rows = sorted(track_rows, key=lambda r: int(r["frame_idx"]))
+        # Build the sample series with interpolation of short gaps.
+        series: list[dict] = []
+        for a, b in zip(track_rows, track_rows[1:], strict=False):
+            if not series:
+                series.append(a)
+            fa, fb = int(a["frame_idx"]), int(b["frame_idx"])
+            if fb - fa > max_gap_frames:
+                series.append(None)  # break marker
+                series.append(b)
+            else:
+                series.append(b)
+        if not series:
+            series = list(track_rows)
+
+        # Split into contiguous segments on break markers and process each.
+        segments: list[list[dict]] = []
+        current: list[dict] = []
+        for item in series:
+            if item is None:
+                if current:
+                    segments.append(current)
+                current = []
+            else:
+                current.append(item)
+        if current:
+            segments.append(current)
+
+        for segment in segments:
+            frame_idxs = [int(r["frame_idx"]) for r in segment]
+            xs, ys = foot_points(segment, homography)
+
+            # Interpolate missing frames within each segment.
+            full_x: list[float] = [float(xs[0])]
+            full_y: list[float] = [float(ys[0])]
+            full_frame: list[int] = [frame_idxs[0]]
+            full_interp: list[bool] = [False]
+            for i in range(len(segment) - 1):
+                fa, fb = frame_idxs[i], frame_idxs[i + 1]
+                for f in range(fa + 1, fb + 1):
+                    if f == fb:
+                        full_x.append(float(xs[i + 1]))
+                        full_y.append(float(ys[i + 1]))
+                        full_frame.append(fb)
+                        full_interp.append(False)
+                    else:
+                        frac = (f - fa) / (fb - fa)
+                        full_x.append(float(xs[i]) + frac * (float(xs[i + 1]) - float(xs[i])))
+                        full_y.append(float(ys[i]) + frac * (float(ys[i + 1]) - float(ys[i])))
+                        full_frame.append(f)
+                        full_interp.append(True)
+
+            if len(full_x) >= SMOOTH_POLYORDER + 1:
+                window = _smooth_window(fps, len(full_x))
+                smooth_x = savgol_filter(np.asarray(full_x), window, SMOOTH_POLYORDER)
+                smooth_y = savgol_filter(np.asarray(full_y), window, SMOOTH_POLYORDER)
+            else:
+                smooth_x = np.asarray(full_x)
+                smooth_y = np.asarray(full_y)
+
+            for i in range(len(full_frame)):
+                if i < len(full_frame) - 1:
+                    dt = (full_frame[i + 1] - full_frame[i]) / fps
+                    speed = (
+                        np.hypot(smooth_x[i + 1] - smooth_x[i], smooth_y[i + 1] - smooth_y[i]) / dt
+                        if dt > 0
+                        else 0.0
+                    )
+                else:
+                    speed = 0.0
+                x_m, y_m = float(smooth_x[i]), float(smooth_y[i])
+                visible = _visible_in_polygon(x_m, y_m, visible_polygon)
+                if camera_motion_segments and visible:
+                    for segment_frame in camera_motion_segments:
+                        if segment_frame.frame_start <= full_frame[i] <= segment_frame.frame_end:
+                            visible = False
+                            break
+                positions.append(
+                    {
+                        "frame_idx": full_frame[i],
+                        "t_s": full_frame[i] / fps,
+                        "track_id": track_id,
+                        "x_m": x_m,
+                        "y_m": y_m,
+                        "speed_mps": speed,
+                        "visible": visible,
+                        "interpolated": full_interp[i],
+                    }
+                )
+    return positions
+
+
+def write_positions(positions: list[dict], path) -> None:
+    """Write positions to ``positions.parquet`` (SPEC §4.3)."""
+    table = pa.Table.from_pylist(positions, schema=POSITIONS_SCHEMA)
+    pq.write_table(table, path)
