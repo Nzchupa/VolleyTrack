@@ -1,0 +1,209 @@
+import { useRef, useState } from 'react'
+
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { ArrowDown, ArrowUp, Trash2, Upload } from 'lucide-react'
+import { useTranslation } from 'react-i18next'
+import { useNavigate, useParams } from 'react-router-dom'
+import { toast } from 'sonner'
+
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Progress } from '@/components/ui/progress'
+import { Tabs } from '@/components/ui/tabs'
+import { eventsApi, videosApi, type Video } from '@/lib/api'
+
+export default function EventPage() {
+  const { eventId } = useParams<{ eventId: string }>()
+  const { t } = useTranslation()
+  const navigate = useNavigate()
+  const [tab, setTab] = useState('videos')
+
+  const event = useQuery({ queryKey: ['event', eventId], queryFn: () => eventsApi.get(eventId!) })
+
+  const remove = useMutation({
+    mutationFn: () => eventsApi.remove(eventId!),
+    onSuccess: () => {
+      toast.success(t('common.deleted'))
+      navigate('/')
+    },
+    onError: (error) => toast.error(error.message),
+  })
+
+  const tabs = [
+    { value: 'videos', label: t('event.tabs.videos') },
+    { value: 'players', label: t('event.tabs.players') },
+    { value: 'formation', label: t('event.tabs.formation') },
+    { value: 'rallies', label: t('event.tabs.rallies') },
+  ]
+
+  return (
+    <div>
+      <div className="flex items-start justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold md:text-3xl">{event.data?.title ?? '…'}</h1>
+          <p className="mt-1 text-sm text-muted-foreground">
+            {[event.data?.date, event.data?.location].filter(Boolean).join(' · ') || '—'}
+          </p>
+        </div>
+        <Button variant="ghost" onClick={() => remove.mutate()} disabled={remove.isPending}>
+          <Trash2 size={16} />
+          {t('common.delete')}
+        </Button>
+      </div>
+
+      <div className="mt-4">
+        <Tabs tabs={tabs} value={tab} onChange={setTab} />
+      </div>
+
+      {tab === 'videos' ? (
+        <VideoTab eventId={eventId!} />
+      ) : (
+        <p className="mt-6 text-muted-foreground">{t('event.comingSoon')}</p>
+      )}
+    </div>
+  )
+}
+
+const STATUS_VARIANT: Record<string, 'default' | 'secondary' | 'muted' | 'destructive'> = {
+  imported: 'muted',
+  proxy_ready: 'secondary',
+  calibrated: 'secondary',
+  processing: 'default',
+  processed: 'default',
+  failed: 'destructive',
+}
+
+function VideoTab({ eventId }: { eventId: string }) {
+  const { t } = useTranslation()
+  const queryClient = useQueryClient()
+  const fileRef = useRef<HTMLInputElement>(null)
+  const [uploading, setUploading] = useState(false)
+  const [progress, setProgress] = useState(0)
+
+  const videos = useQuery({ queryKey: ['videos', eventId], queryFn: () => videosApi.list(eventId) })
+
+  const upload = useMutation({
+    mutationFn: (file: File) => {
+      setUploading(true)
+      setProgress(0)
+      return videosApi.upload(eventId, file, setProgress)
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['videos', eventId] })
+      setUploading(false)
+      toast.success(t('common.saved'))
+    },
+    onError: (error) => {
+      setUploading(false)
+      toast.error(error.message)
+    },
+  })
+
+  const remove = useMutation({
+    mutationFn: (id: string) => videosApi.remove(id),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['videos', eventId] })
+      toast.success(t('common.deleted'))
+    },
+    onError: (error) => toast.error(error.message),
+  })
+
+  const process = useMutation({
+    mutationFn: (id: string) => videosApi.process(id, 'balanced'),
+    onSuccess: () => toast.success(t('event.processQueued')),
+    onError: (error) => toast.error(error.message),
+  })
+
+  function move(video: Video, direction: -1 | 1) {
+    const list = videos.data ?? []
+    const index = list.findIndex((item) => item.id === video.id)
+    const other = list[index + direction]
+    if (!other) {
+      return
+    }
+    Promise.all([
+      videosApi.update(video.id, other.order_index),
+      videosApi.update(other.id, video.order_index),
+    ]).then(() => queryClient.invalidateQueries({ queryKey: ['videos', eventId] }))
+  }
+
+  return (
+    <div className="mt-4 space-y-4">
+      <div className="flex items-center gap-2">
+        <Button onClick={() => fileRef.current?.click()}>
+          <Upload size={16} />
+          {t('event.upload')}
+        </Button>
+        <input
+          ref={fileRef}
+          type="file"
+          accept="video/*"
+          className="hidden"
+          onChange={(event) => {
+            const file = event.target.files?.[0]
+            if (file) {
+              upload.mutate(file)
+            }
+            event.target.value = ''
+          }}
+        />
+      </div>
+
+      {uploading && <Progress value={progress} />}
+
+      {videos.data && videos.data.length > 0 ? (
+        <div className="space-y-2">
+          {[...videos.data]
+            .sort((a, b) => a.order_index - b.order_index)
+            .map((video, index, list) => (
+              <div key={video.id} className="flex items-center gap-3 rounded-lg border border-border bg-card p-3">
+                <div className="flex flex-col">
+                  <button
+                    type="button"
+                    disabled={index === 0}
+                    onClick={() => move(video, -1)}
+                    className="rounded p-0.5 hover:bg-accent disabled:opacity-30"
+                    aria-label={t('event.moveUp')}
+                  >
+                    <ArrowUp size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={index === list.length - 1}
+                    onClick={() => move(video, 1)}
+                    className="rounded p-0.5 hover:bg-accent disabled:opacity-30"
+                    aria-label={t('event.moveDown')}
+                  >
+                    <ArrowDown size={14} />
+                  </button>
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-sm font-medium">{video.original_filename}</div>
+                  <div className="text-xs text-muted-foreground">
+                    {video.width}×{video.height}
+                    {video.duration_s ? ` · ${video.duration_s.toFixed(1)} s` : ''}
+                  </div>
+                </div>
+                <Badge variant={STATUS_VARIANT[video.status] ?? 'muted'}>{video.status}</Badge>
+                <Button size="sm" variant="secondary" onClick={() => process.mutate(video.id)}>
+                  {t('event.process')}
+                </Button>
+                <button
+                  type="button"
+                  onClick={() => remove.mutate(video.id)}
+                  className="rounded-md p-1 hover:bg-accent"
+                  aria-label={t('common.delete')}
+                >
+                  <Trash2 size={16} />
+                </button>
+              </div>
+            ))}
+        </div>
+      ) : (
+        <div className="flex items-center justify-center rounded-lg border border-dashed border-border p-10 text-center">
+          <p className="text-muted-foreground">{t('event.noVideos')}</p>
+        </div>
+      )}
+    </div>
+  )
+}

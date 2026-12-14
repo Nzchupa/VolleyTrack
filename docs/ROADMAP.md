@@ -78,13 +78,13 @@ uploaded, calibrated, processed and exported to xlsx.
 
 ### M4 — Frontend foundation and data screens
 #### Part M4a — API client, Команди, Події
-- [ ] API client + TanStack Query hooks; error/empty/loading states; toast notifications.
-- [ ] **Команди** screen (SPEC §9.5) without eyedropper.
-- [ ] **Події** list + create/edit dialog (SPEC §9.1).
+- [x] API client + TanStack Query hooks; error/empty/loading states; toast notifications.
+- [x] **Команди** screen (SPEC §9.5) without eyedropper.
+- [x] **Події** list + create/edit dialog (SPEC §9.1).
 #### Part M4b — Подія/Відео, Черга, Налаштування
-- [ ] **Подія** shell with tabs; **Відео** tab list, upload with progress, reorder, actions.
-- [ ] **Черга** screen with live progress via WebSocket.
-- [ ] **Налаштування** screen (SPEC §9.8).
+- [x] **Подія** shell with tabs; **Відео** tab list, upload with progress, reorder, actions.
+- [x] **Черга** screen with live progress via WebSocket.
+- [x] **Налаштування** screen (SPEC §9.8).
 **Accept:** create team → event → upload video → see proxy job progress → video appears; works on
 375 / 768 / 1280 px in both themes.
 
