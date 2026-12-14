@@ -24,7 +24,7 @@ Tick `[x]` when a task meets its acceptance criteria and all checks pass.
       (persisted); react-i18next with `uk.json`; app shell with navigation (desktop sidebar, mobile
       bottom bar); empty pages for all screens; `/api` proxy.
 - [x] `scripts/dev.sh` runs api + worker stub + frontend; `scripts/create-sample-video.py`.
-- [ ] GitHub Actions CI: ruff, pytest, pnpm lint/typecheck/test/build.
+- [x] GitHub Actions CI: ruff, pytest, pnpm lint/typecheck/test/build.
 **Accept:** `./scripts/dev.sh` → app opens at 127.0.0.1:5173 in Ukrainian, theme toggles, `/api/me`
 returns `local`; `check-gpu.py` shows the RTX 4050; CI green.
 
