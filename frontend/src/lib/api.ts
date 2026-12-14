@@ -247,6 +247,51 @@ export const statsApi = {
     ),
 }
 
+export interface TrackInfo {
+  id: string
+  track_no: number
+  frame_from: number
+  frame_to: number
+  hidden: boolean
+  team_id: string | null
+  team_confidence: number | null
+  player_id: string | null
+  number: number | null
+}
+
+export const tracksApi = {
+  list: (videoId: string) => request<TrackInfo[]>(`/videos/${videoId}/tracks`),
+  assign: (videoId: string, trackNo: number, teamId: string, number: number) =>
+    request<{ op: string; track_no: number; player_id: string }>(`/videos/${videoId}/track-edits`, {
+      method: 'POST',
+      body: JSON.stringify({ op: 'assign', payload: { track_no: trackNo, team_id: teamId, number } }),
+    }),
+  merge: (videoId: string, trackNos: number[]) =>
+    request<{ id: string; op: string }>(`/videos/${videoId}/track-edits`, {
+      method: 'POST',
+      body: JSON.stringify({ op: 'merge', payload: { track_nos: trackNos } }),
+    }),
+  split: (videoId: string, trackNo: number, frameIdx: number) =>
+    request<{ id: string; op: string }>(`/videos/${videoId}/track-edits`, {
+      method: 'POST',
+      body: JSON.stringify({ op: 'split', payload: { track_no: trackNo, frame_idx: frameIdx } }),
+    }),
+  delete: (videoId: string, trackNo: number) =>
+    request<{ id: string; op: string }>(`/videos/${videoId}/track-edits`, {
+      method: 'POST',
+      body: JSON.stringify({ op: 'delete', payload: { track_no: trackNo } }),
+    }),
+  restore: (videoId: string, trackNo: number) =>
+    request<{ id: string; op: string }>(`/videos/${videoId}/track-edits`, {
+      method: 'POST',
+      body: JSON.stringify({ op: 'restore', payload: { track_no: trackNo } }),
+    }),
+  undo: (editId: string) =>
+    request<{ id: string; op: string; undone: boolean }>(`/track-edits/${editId}/undo`, {
+      method: 'POST',
+    }),
+}
+
 export const heatmapApi = {
   get: (videoId: string, trackId: string) =>
     request<{ heatmap: number[][] }>(

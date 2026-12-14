@@ -203,6 +203,12 @@ function VideoTab({ eventId }: { eventId: string }) {
                 >
                   {t('event.calibrate')}
                 </Link>
+                <Link
+                  to={`/events/${eventId}/videos/${video.id}/editor`}
+                  className="inline-flex h-9 items-center rounded-md bg-secondary px-3 text-sm hover:bg-secondary/80"
+                >
+                  {t('event.editor')}
+                </Link>
                 <Button size="sm" variant="secondary" onClick={() => process.mutate(video.id)}>
                   {t('event.process')}
                 </Button>

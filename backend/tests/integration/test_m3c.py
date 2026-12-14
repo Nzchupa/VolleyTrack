@@ -159,7 +159,7 @@ def test_rallies_and_track_edits_and_settings(api, sample_video) -> None:
 
     edit = client.post(
         f"/api/videos/{video_id}/track-edits",
-        json={"op": "merge", "payload": {"track_nos": [1, 2]}},
+        json={"op": "delete", "payload": {"track_no": 1}},
     )
     assert edit.status_code == 201
     assert client.post(f"/api/track-edits/{edit.json()['id']}/undo").json()["undone"] is True
@@ -179,3 +179,43 @@ def test_event_stats_and_export(api, sample_video) -> None:
     exported = client.get(f"/api/events/{event_id}/export.xlsx")
     assert exported.status_code == 200
     assert exported.content[:2] == b"PK"  # xlsx is a zip archive
+
+
+def test_assign_track(api, sample_video) -> None:
+    client = api.client
+    _, video_id = _seed(api, sample_video)
+    team_id = client.post("/api/teams", json={"name": "A"}).json()["id"]
+
+    response = client.post(
+        f"/api/videos/{video_id}/track-edits",
+        json={"op": "assign", "payload": {"track_no": 1, "team_id": team_id, "number": 7}},
+    )
+    assert response.status_code == 201
+
+    track = client.get(f"/api/videos/{video_id}/tracks").json()[0]
+    assert track["number"] == 7
+    assert track["team_id"] == team_id
+
+
+def test_merge_tracks_validation(api, sample_video) -> None:
+    client, session = api.client, api.session
+    _, video_id = _seed(api, sample_video)
+
+    from volleytrack.db.models import Track
+
+    session.add(Track(video_id=video_id, track_no=2, frame_from=100, frame_to=120, origin="raw"))
+    session.commit()
+
+    merged = client.post(
+        f"/api/videos/{video_id}/track-edits",
+        json={"op": "merge", "payload": {"track_nos": [1, 2]}},
+    )
+    assert merged.status_code == 201
+
+    session.add(Track(video_id=video_id, track_no=3, frame_from=0, frame_to=10, origin="raw"))
+    session.commit()
+    overlapping = client.post(
+        f"/api/videos/{video_id}/track-edits",
+        json={"op": "merge", "payload": {"track_nos": [1, 3]}},
+    )
+    assert overlapping.status_code == 409
