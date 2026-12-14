@@ -31,5 +31,5 @@ Decided with the owner on 2026-12-14. Change only with the owner's approval; add
 | D25 | Responsive layout from v1; phone access to the server only in v2 (with login) | No auth in v1 → localhost only |
 | D26 | v1 stats: player heatmap + numbers, serve formation, rallies, cross-match comparison | Owner's priorities |
 | D27 | v2 priorities: login (base) → AI analysis → MP4 export + OneDrive → Modal cloud processing | Owner's priorities |
-| D28 | Claude Code works a whole milestone autonomously, branch per milestone + PR, Conventional Commits | Owner's workflow |
+| D28 | Branch per milestone + PR, Conventional Commits; each milestone split into parts (M<N>a, b, …), one Claude Code session per part, PR after the last part | Owner works with a cheaper model (DeepSeek); short sessions with checks in between are more reliable |
 | D29 | Code comments EN + DE, commits EN | Owner's preference |

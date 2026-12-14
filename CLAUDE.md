@@ -143,26 +143,41 @@ All together: `./scripts/dev.sh` (starts api, worker, frontend; Ctrl+C stops all
 - **Conventional Commits**: `feat(cv): add ByteTrack pass`, `fix(api): …`, `test: …`, `docs: …`, `chore: …`.
 - Commit after each finished ROADMAP task (small, green commits). Never commit `data/`, `*.pt`,
   videos, `.env`.
-- At the end of the milestone open a PR to `main` with `gh pr create` (title = milestone name,
+- After the last part of the milestone open a PR to `main` with `gh pr create` (title = milestone name,
   body = the milestone report). Do not merge it yourself.
 
-## 8. How to work on a milestone (autonomous mode)
+## 8. How to work on a milestone (one part per session)
 
-The owner asked you to complete **a whole milestone autonomously**. Do this:
+Each milestone in `docs/ROADMAP.md` is split into **parts** (`#### Part M<N>a`, `M<N>b`, …).
+The owner starts one session per part ("Виконай M1a"). Do **exactly that part**, then stop.
+All parts of a milestone share one branch and one PR.
 
-1. Check out a fresh branch for the milestone (`feat/m<N>-…`).
-2. Write `docs/progress/M<N>-plan.md`: tasks from ROADMAP in order, files you'll touch, risks.
-   No approval needed — then start.
-3. For each task: implement → add/extend tests → run all checks (§4) → tick the checkbox in
-   `docs/ROADMAP.md` → commit.
+**First part of a milestone** (`M<N>a`):
+1. Check out a fresh branch from `main` (`feat/m<N>-…`).
+2. Write `docs/progress/M<N>-plan.md`: all tasks of the milestone grouped by part, files you'll
+   touch, risks. No approval needed — then start.
+
+**Later parts** (`M<N>b`, `M<N>c`, …):
+1. Check out the existing milestone branch and pull it. Read `docs/progress/M<N>-plan.md` and
+   `docs/progress/M<N>-log.md` to see what earlier parts did. Do not redo finished tasks.
+
+**Every part:**
+3. For each task of the part: implement → add/extend tests → run all checks (§4) → tick the
+   checkbox in `docs/ROADMAP.md` → commit. Every part leaves all checks green.
 4. When something in SPEC is ambiguous, choose the option most consistent with SPEC + DECISIONS,
-   implement it, and record it under **Assumptions** in the report. Keep going.
+   implement it, and record it under **Assumptions** in `docs/progress/M<N>-log.md`. Keep going.
 5. **Stop and ask the owner instead of deciding** when a choice would: add a heavy dependency not listed
    in §2, change the DB schema beyond SPEC, change scope/version of a feature, delete user data,
    or require paid services/accounts.
-6. Finish with `docs/progress/M<N>-report.md`: what was done, assumptions, deviations, known issues,
-   **how the owner can verify it manually** (exact commands + what to look at), numbers measured
-   (e.g. processing fps). Then open the PR and **stop**. Do not start the next milestone.
+6. End the part by appending a section `## Part M<N>x` to `docs/progress/M<N>-log.md`: what was
+   done, assumptions, known issues, how the owner can check this part (exact commands). Commit,
+   push the branch, print a short summary and **stop**. Do not start the next part.
+
+**Last part of a milestone** additionally:
+7. Write `docs/progress/M<N>-report.md` (from the log): what was done, assumptions, deviations,
+   known issues, **how the owner can verify the whole milestone manually** (exact commands + what to
+   look at), numbers measured (e.g. processing fps), and check the milestone's **Accept** criteria.
+   Then open the PR to `main` and **stop**. Do not start the next milestone.
 
 ## 9. Definition of Done (every task)
 

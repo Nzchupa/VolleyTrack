@@ -1,6 +1,8 @@
 # VolleyTrack — Roadmap
 
 Rules: work milestones in order. One branch + PR per milestone (CLAUDE.md §7–8).
+Each milestone is split into **parts** (M0a, M0b, …). One Claude Code session does exactly one part,
+then stops (CLAUDE.md §8). The PR is opened only after the last part of the milestone.
 Tick `[x]` when a task meets its acceptance criteria and all checks pass.
 
 ---
@@ -8,6 +10,7 @@ Tick `[x]` when a task meets its acceptance criteria and all checks pass.
 ## v1 — local, single user (owner's laptop)
 
 ### M0 — Project setup
+#### Part M0a — backend
 - [ ] Repo skeleton exactly as CLAUDE.md §3; AGPL-3.0 `LICENSE`; README (what, how to run).
 - [ ] Backend uv project, FastAPI app factory, `/api/health`, config via pydantic-settings
       (`MODE`, `DATA_DIR`, `DATABASE_URL`, `HOST=127.0.0.1`, `PORT`), structured logging.
@@ -16,6 +19,7 @@ Tick `[x]` when a task meets its acceptance criteria and all checks pass.
 - [ ] `Storage` protocol + `LocalStorage`.
 - [ ] PyTorch with CUDA wheels via uv index (cu12x); `scripts/check-gpu.py` prints device + runs a
       tiny YOLO inference.
+#### Part M0b — frontend, scripts, CI
 - [ ] Frontend Vite + React + TS + Tailwind + shadcn/ui; tokens.css from DESIGN.md; dark/light toggle
       (persisted); react-i18next with `uk.json`; app shell with navigation (desktop sidebar, mobile
       bottom bar); empty pages for all screens; `/api` proxy.
@@ -25,9 +29,11 @@ Tick `[x]` when a task meets its acceptance criteria and all checks pass.
 returns `local`; `check-gpu.py` shows the RTX 4050; CI green.
 
 ### M1 — CV core (CLI, no DB)
+#### Part M1a — ingest and detection
 - [ ] `cv/ingest.py`: ffprobe metadata, proxy transcode (SPEC §5.1), thumb, frame extraction.
 - [ ] `cv/detect.py`: `Detector` protocol, `UltralyticsDetector`, `FakeDetector` (for tests);
       presets table (SPEC §5.4); batched reading thread; chunked Parquet + checkpoint/resume.
+#### Part M1b — tracking, CLI, end-to-end tests
 - [ ] `cv/track.py`: ByteTrack pass from detection parts → `tracks_raw.parquet`.
 - [ ] `vt` CLI (Typer): `vt ingest`, `vt detect --preset`, `vt track`, `vt debug-render`
       (dev-only annotated MP4 to eyeball tracking; not a product feature).
@@ -36,9 +42,11 @@ returns `local`; `check-gpu.py` shows the RTX 4050; CI green.
 resumes after Ctrl+C, debug render shows stable IDs; report includes measured fps per preset.
 
 ### M2 — Geometry, post-processing and stats (CLI)
+#### Part M2a — geometry and camera motion
 - [ ] `cv/geometry.py`: court model + point catalog, homography (DLT/RANSAC), reprojection error,
       projected court lines image, visible polygon (SPEC §5.2).
 - [ ] `cv/camera_motion.py` (SPEC §5.3).
+#### Part M2b — post-processing, rallies, stats, CLI
 - [ ] Filtering + referee hiding + jersey colour sampling + team assignment (SPEC §5.6).
 - [ ] `cv/postprocess.py`: edits application (pure function), interpolation, Savitzky–Golay, speed cap,
       visibility (SPEC §5.7).
@@ -52,13 +60,16 @@ resumes after Ctrl+C, debug render shows stable IDs; report includes measured fp
 numbers and a rendered heatmap PNG for one player).
 
 ### M3 — Backend API, DB and worker
+#### Part M3a — models, CRUD, upload, streaming
 - [ ] All models + migrations (SPEC §4.1); owner-scoped repositories; services layer.
 - [ ] Teams/players, events, videos CRUD (SPEC §6) with tests incl. "other owner → 404".
 - [ ] Streaming multipart upload to Storage; creates video + `proxy` job.
 - [ ] `/videos/{id}/stream` with HTTP Range; `/frame`, `/thumb`.
+#### Part M3b — calibration endpoints and worker
 - [ ] Calibration endpoints incl. `preview` and `copy-from`.
 - [ ] Worker: job loop, atomic claim, `LocalGPUProcessor` calling `cv/`, chained jobs, cancel, retry,
       stuck-job recovery, progress; `/ws/jobs`.
+#### Part M3c — overlay/tracks/edits/stats endpoints, Excel export
 - [ ] Overlay + positions windowed endpoints; tracks list + thumbs; track edits + undo; rallies CRUD;
       stats endpoints; settings.
 - [ ] Excel export (SPEC §5.11).
@@ -66,9 +77,11 @@ numbers and a rendered heatmap PNG for one player).
 uploaded, calibrated, processed and exported to xlsx.
 
 ### M4 — Frontend foundation and data screens
+#### Part M4a — API client, Команди, Події
 - [ ] API client + TanStack Query hooks; error/empty/loading states; toast notifications.
 - [ ] **Команди** screen (SPEC §9.5) without eyedropper.
 - [ ] **Події** list + create/edit dialog (SPEC §9.1).
+#### Part M4b — Подія/Відео, Черга, Налаштування
 - [ ] **Подія** shell with tabs; **Відео** tab list, upload with progress, reorder, actions.
 - [ ] **Черга** screen with live progress via WebSocket.
 - [ ] **Налаштування** screen (SPEC §9.8).
@@ -76,34 +89,44 @@ uploaded, calibrated, processed and exported to xlsx.
 375 / 768 / 1280 px in both themes.
 
 ### M5 — Calibration screen
+#### Part M5a — frame picker and point placement
 - [ ] Frame picker, zoom/pan, point placement + catalog naming with mini court diagram (SPEC §9.3).
+#### Part M5b — live preview, copy, save, eyedropper
 - [ ] Live preview (projected lines, error), near-side team, copy from previous video, save.
 - [ ] Eyedropper for team colours from the calibration frame (Команди + calibration).
 **Accept:** owner calibrates a real video in < 2 minutes; lines visibly match the court.
 
 ### M6 — Event analysis views
+#### Part M6a — player, overlay, minimap, timeline
 - [ ] Video player with canvas overlay (windowed overlay fetch + prefetch), toggles, frame step, speed.
 - [ ] Synced minimap (court in theme colours, team colours, selected player trail).
 - [ ] Timeline: rallies (drag/add/delete), camera-motion segments, seek.
+#### Part M6b — Гравці, Розстановка, Розіграші tabs
 - [ ] **Гравці** tab: table + heatmap with masked invisible area + zone grid + numbers.
 - [ ] **Розстановка** tab (SPEC §9.2). **Розіграші** tab with jump-to and mini replay.
 **Accept:** on a processed 20–30 min set the overlay stays in sync at 1×, rally edits update stats.
 
 ### M7 — Track editor
+#### Part M7a — track list and assignment
 - [ ] Track list with thumbnails, filters, keyboard assignment (team + number).
+#### Part M7b — merge/split/delete/undo, stats refresh
 - [ ] Merge, split at frame, delete/restore, undo; validation (no overlapping merges).
 - [ ] Edits trigger `stats` job; UI shows updated numbers.
 **Accept:** owner fixes a typical ID switch and assigns all 12 players of a set in < 10 minutes.
 
 ### M8 — Comparison, export, media cleanup
+#### Part M8a — comparison screen
 - [ ] **Порівняння** screen with charts (SPEC §9.6, §5.10).
+#### Part M8b — Excel download, media cleanup
 - [ ] Excel export button + download.
 - [ ] "Видалити медіа, залишити статистику" with confirmation; storage usage in settings.
 **Accept:** two processed events compare correctly; xlsx opens in Excel/LibreOffice with all 5 sheets.
 
 ### M9 — Hardening and v1.0
+#### Part M9a — 2-hour run, error and empty states
 - [ ] Process a full 2-hour match end-to-end; fix memory/performance issues; record timings.
 - [ ] Error states (corrupt video, no GPU, disk full), empty states, confirmations.
+#### Part M9b — responsive/a11y pass, README, v1.0.0
 - [ ] Responsive + theme pass on every screen; basic accessibility (focus, contrast, labels).
 - [ ] README usage guide (Ukrainian section), docs updated; tag `v1.0.0`.
 **Accept:** owner uses v1 on a real match without developer help.
