@@ -1,0 +1,35 @@
+# VolleyTrack — Decisions log
+
+Decided with the owner on 2026-12-14. Change only with the owner's approval; add a new line with the date.
+
+| # | Decision | Why |
+|---|---|---|
+| D1 | v1 = local web app on the owner's laptop, single user, no login | Fastest path to a working tool; laptop has an RTX 4050 |
+| D2 | Code is multi-user ready from day one (owner_id, get_current_user, Storage, Processor) | v2 adds testers; avoids a rewrite |
+| D3 | Login is mandatory in v2 (accounts created by admin, no self-registration) | Testers must not see each other's videos |
+| D4 | Everything backend in Python (FastAPI + worker + cv) | CV ecosystem is Python; one language |
+| D5 | Frontend: Vite + React + TS (not Next.js) | No SSR needed; easy to wrap in Tauri later |
+| D6 | SQLite + SQLAlchemy + Alembic | Zero setup; switch to PostgreSQL later by URL |
+| D7 | WSL2 Ubuntu for dev and runtime | Linux tooling, CUDA via WSL, same as future servers |
+| D8 | ultralytics for detection, public repo under AGPL-3.0 | Fastest start; detector behind an interface to swap later |
+| D9 | supervision ByteTrack for tracking, separate from detection | Detection is resumable on GPU; tracking re-runnable on CPU |
+| D10 | Static camera only in v1; motion detected and flagged | Club recordings are mostly static; compensation is v2/v3 |
+| D11 | Calibration by any ≥ 4 visible named court points; stats only for visible area | Recordings vary in angle and coverage |
+| D12 | Players identified by team + jersey number only, no names | Simplicity and data protection (DSGVO) |
+| D13 | Structure: Event (match/training) → ordered videos; team library with jersey + libero colours, "my team" flag | Matches often split into several files; cross-match comparison |
+| D14 | Originals copied into the app; "delete media, keep stats" | Reliability; frees disk space later |
+| D15 | Trainings processed like matches (no rally detection by default) | Same pipeline, fewer special cases |
+| D16 | Processing presets fast / balanced / accurate | Trade speed vs accuracy per video |
+| D17 | Rallies: automatic detection + manual correction on a timeline | Needed for formation/tactics; heuristic is imperfect |
+| D18 | Track editor in v1: assign number, merge, split, delete (append-only edit log) | Trackers make mistakes; raw data stays intact |
+| D19 | Overlay drawn in the browser over the proxy video; MP4 export in v2 | No re-encoding needed in v1 |
+| D20 | Ball tracking not in v1 (v3) | Separate hard model; v1 works without it |
+| D21 | AI analysis in v2, not v1 | Accurate stats first |
+| D22 | Excel export (formatted .xlsx) in v1 | Coach-friendly |
+| D23 | UI Ukrainian now, German in v2; i18n from day one | |
+| D24 | Design: dark black/green with white text + light variant; accent #22C55E; court drawn in theme colours | Owner's preference |
+| D25 | Responsive layout from v1; phone access to the server only in v2 (with login) | No auth in v1 → localhost only |
+| D26 | v1 stats: player heatmap + numbers, serve formation, rallies, cross-match comparison | Owner's priorities |
+| D27 | v2 priorities: login (base) → AI analysis → MP4 export + OneDrive → Modal cloud processing | Owner's priorities |
+| D28 | Claude Code works a whole milestone autonomously, branch per milestone + PR, Conventional Commits | Owner's workflow |
+| D29 | Code comments EN + DE, commits EN | Owner's preference |
