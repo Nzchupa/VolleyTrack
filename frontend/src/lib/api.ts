@@ -153,12 +153,34 @@ export const videosApi = {
   update: (id: string, order_index: number) =>
     request<Video>(`/videos/${id}`, { method: 'PATCH', body: JSON.stringify({ order_index }) }),
   remove: (id: string) => request<void>(`/videos/${id}`, { method: 'DELETE' }),
+  deleteMedia: (id: string) => request<Video>(`/videos/${id}/media`, { method: 'DELETE' }),
   process: (id: string, preset: string) =>
     request<{ queued: boolean }>(`/videos/${id}/process`, {
       method: 'POST',
       body: JSON.stringify({ preset }),
     }),
   upload: uploadVideo,
+}
+
+export async function downloadExport(eventId: string): Promise<void> {
+  const response = await fetch(`${BASE}/events/${eventId}/export.xlsx`)
+  if (!response.ok) {
+    throw new ApiError(response.status, response.statusText)
+  }
+  const blob = await response.blob()
+  const url = URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = `event-${eventId}.xlsx`
+  anchor.click()
+  URL.revokeObjectURL(url)
+}
+
+export const storageApi = {
+  usage: () =>
+    request<{ total_bytes: number; events: { event_id: string; title: string; size_bytes: number; videos: number }[] }>(
+      '/settings/storage',
+    ),
 }
 
 export const jobsApi = {
@@ -290,6 +312,22 @@ export const tracksApi = {
     request<{ id: string; op: string; undone: boolean }>(`/track-edits/${editId}/undo`, {
       method: 'POST',
     }),
+}
+
+export interface ComparePlayer {
+  track_id: string
+  avg_distance_per_min: number
+  max_speed_mps: number
+  sprints: number
+  zones_pct: Record<string, number>
+  per_event: Record<string, { distance_per_min: number }>
+}
+
+export const compareApi = {
+  get: (eventIds: string[]) =>
+    request<{ events: { id: string; title: string }[]; players: ComparePlayer[] }>(
+      `/compare${eventIds.length ? `?${eventIds.map((id) => `event_ids=${encodeURIComponent(id)}`).join('&')}` : ''}`,
+    ),
 }
 
 export const heatmapApi = {

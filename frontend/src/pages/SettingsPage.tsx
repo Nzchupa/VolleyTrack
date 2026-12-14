@@ -5,7 +5,7 @@ import { toast } from 'sonner'
 import { useTheme } from '@/app/theme'
 import { Label } from '@/components/ui/label'
 import { Select } from '@/components/ui/select'
-import { settingsApi } from '@/lib/api'
+import { settingsApi, storageApi } from '@/lib/api'
 
 export default function SettingsPage() {
   const { t } = useTranslation()
@@ -13,6 +13,7 @@ export default function SettingsPage() {
   const queryClient = useQueryClient()
 
   const settings = useQuery({ queryKey: ['settings'], queryFn: settingsApi.get })
+  const storage = useQuery({ queryKey: ['storage'], queryFn: storageApi.usage })
 
   const save = useMutation({
     mutationFn: (values: Record<string, unknown>) => settingsApi.put(values),
@@ -54,6 +55,36 @@ export default function SettingsPage() {
           </Select>
         </div>
       </div>
+
+      <div className="mt-8">
+        <h2 className="text-lg font-semibold">{t('settings.storage')}</h2>
+        <p className="mt-2 text-sm text-muted-foreground">
+          {t('settings.totalStorage', { size: formatBytes(storage.data?.total_bytes ?? 0) })}
+        </p>
+        <div className="mt-3 space-y-2">
+          {storage.data?.events.map((event) => (
+            <div
+              key={event.event_id}
+              className="flex items-center justify-between rounded-md border border-border bg-card p-3 text-sm"
+            >
+              <span>{event.title}</span>
+              <span className="tabular-nums text-muted-foreground">
+                {formatBytes(event.size_bytes)}
+              </span>
+            </div>
+          ))}
+        </div>
+      </div>
     </div>
   )
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) {
+    return `${bytes} Б`
+  }
+  if (bytes < 1024 * 1024) {
+    return `${(bytes / 1024).toFixed(1)} КБ`
+  }
+  return `${(bytes / 1024 / 1024).toFixed(1)} МБ`
 }
