@@ -30,8 +30,8 @@ returns `local`; `check-gpu.py` shows the RTX 4050; CI green.
 
 ### M1 — CV core (CLI, no DB)
 #### Part M1a — ingest and detection
-- [ ] `cv/ingest.py`: ffprobe metadata, proxy transcode (SPEC §5.1), thumb, frame extraction.
-- [ ] `cv/detect.py`: `Detector` protocol, `UltralyticsDetector`, `FakeDetector` (for tests);
+- [x] `cv/ingest.py`: ffprobe metadata, proxy transcode (SPEC §5.1), thumb, frame extraction.
+- [x] `cv/detect.py`: `Detector` protocol, `UltralyticsDetector`, `FakeDetector` (for tests);
       presets table (SPEC §5.4); batched reading thread; chunked Parquet + checkpoint/resume.
 #### Part M1b — tracking, CLI, end-to-end tests
 - [ ] `cv/track.py`: ByteTrack pass from detection parts → `tracks_raw.parquet`.
