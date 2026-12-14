@@ -1,0 +1,72 @@
+"""Jobs endpoints and the /ws/jobs progress websocket (SPEC §6–§7).
+
+DE: Job-Endpunkte und das /ws/jobs-Fortschritts-WebSocket (SPEC §6–§7).
+"""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect, status
+from sqlalchemy.orm import Session
+
+from volleytrack.api import schemas
+from volleytrack.core.auth import get_current_user
+from volleytrack.db.models import User
+from volleytrack.db.session import get_db, get_session_factory
+from volleytrack.services import jobs as jobs_service
+
+router = APIRouter(tags=["jobs"])
+
+Db = Annotated[Session, Depends(get_db)]
+CurrentUser = Annotated[User, Depends(get_current_user)]
+
+
+@router.get("/jobs", response_model=list[schemas.JobOut])
+def list_jobs(db: Db, user: CurrentUser, status: str | None = None) -> list:
+    return jobs_service.list_jobs(db, user, status=status)
+
+
+@router.get("/jobs/{job_id}", response_model=schemas.JobOut)
+def get_job(job_id: str, db: Db, user: CurrentUser):
+    job = jobs_service.get_job(db, user, job_id)
+    if job is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "job not found")
+    return job
+
+
+@router.post("/jobs/{job_id}/cancel", response_model=schemas.JobOut)
+def cancel_job(job_id: str, db: Db, user: CurrentUser):
+    job = jobs_service.cancel_job(db, user, job_id)
+    if job is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "job not found")
+    return job
+
+
+@router.post("/jobs/{job_id}/retry", response_model=schemas.JobOut)
+def retry_job(job_id: str, db: Db, user: CurrentUser):
+    job = jobs_service.retry_job(db, user, job_id)
+    if job is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "job not found")
+    return job
+
+
+@router.websocket("/ws/jobs")
+async def ws_jobs(websocket: WebSocket, user: CurrentUser) -> None:
+    await websocket.accept()
+    try:
+        while True:
+            session = get_session_factory()()
+            try:
+                jobs = jobs_service.list_jobs(session, user)
+                payload = [
+                    {"job_id": j.id, "status": j.status, "progress": j.progress, "stage": j.stage}
+                    for j in jobs
+                ]
+                await websocket.send_json(payload)
+            finally:
+                session.close()
+            await asyncio.sleep(1.0)
+    except WebSocketDisconnect:
+        pass

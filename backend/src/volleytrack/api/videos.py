@@ -17,6 +17,7 @@ from volleytrack.core.storage import Storage, get_storage
 from volleytrack.cv.ingest import extract_frame
 from volleytrack.db.models import User
 from volleytrack.db.session import get_db
+from volleytrack.services import jobs as jobs_service
 from volleytrack.services import videos as videos_service
 
 router = APIRouter(tags=["videos"])
@@ -100,3 +101,11 @@ def frame(video_id: str, idx: int, db: Db, user: CurrentUser, storage: StorageDe
     out = storage.path_for(f"{video.storage_dir}/calib_frame.jpg")
     extract_frame(proxy, out, frame_idx=idx, fps=video.fps or 25.0)
     return FileResponse(out, media_type="image/jpeg")
+
+
+@router.post("/videos/{video_id}/process", status_code=status.HTTP_202_ACCEPTED)
+def process_video(video_id: str, payload: schemas.ProcessRequest, db: Db, user: CurrentUser):
+    """Enqueue the detect → track → postprocess → stats chain (SPEC §6)."""
+    if jobs_service.enqueue_process(db, user, video_id, payload.preset) is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "video not found")
+    return {"queued": True}

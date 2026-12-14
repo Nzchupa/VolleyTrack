@@ -66,8 +66,8 @@ numbers and a rendered heatmap PNG for one player).
 - [x] Streaming multipart upload to Storage; creates video + `proxy` job.
 - [x] `/videos/{id}/stream` with HTTP Range; `/frame`, `/thumb`.
 #### Part M3b — calibration endpoints and worker
-- [ ] Calibration endpoints incl. `preview` and `copy-from`.
-- [ ] Worker: job loop, atomic claim, `LocalGPUProcessor` calling `cv/`, chained jobs, cancel, retry,
+- [x] Calibration endpoints incl. `preview` and `copy-from`.
+- [x] Worker: job loop, atomic claim, `LocalGPUProcessor` calling `cv/`, chained jobs, cancel, retry,
       stuck-job recovery, progress; `/ws/jobs`.
 #### Part M3c — overlay/tracks/edits/stats endpoints, Excel export
 - [ ] Overlay + positions windowed endpoints; tracks list + thumbs; track edits + undo; rallies CRUD;
