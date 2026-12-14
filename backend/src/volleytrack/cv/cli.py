@@ -5,14 +5,31 @@ DE: `vt`-Kommando (Typer) — CV-Pipeline von der Kommandozeile.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Annotated
 
+import numpy as np
+import pyarrow.parquet as pq
 import typer
 
 from volleytrack.cv.detect import DEFAULT_PRESET, PRESETS, UltralyticsDetector, detect_video
+from volleytrack.cv.geometry import (
+    COURT_POINTS,
+    estimate_homography,
+    reprojection_error_px,
+    visible_polygon,
+)
 from volleytrack.cv.ingest import ffprobe, transcode_proxy
+from volleytrack.cv.postprocess import (
+    apply_edits,
+    compute_positions,
+    filter_tracks,
+    write_positions,
+)
+from volleytrack.cv.rallies import activity_signal, detect_rallies
 from volleytrack.cv.render import debug_render as _render_tracks
+from volleytrack.cv.stats import compute_stats, heatmap, render_heatmap, serve_formation
 from volleytrack.cv.track import track_video
 
 app = typer.Typer(add_completion=False, no_args_is_help=True)
@@ -73,6 +90,87 @@ def debug_render(
     """Dev-only: draw tracked boxes + IDs over a video."""
     out = _render_tracks(src, tracks_path, dst)
     typer.echo(f"rendered -> {out}")
+
+
+@app.command()
+def calibrate(
+    points_file: Annotated[Path, typer.Argument(help="JSON: {point_name: [x_px, y_px]}")],
+    output: Annotated[Path, typer.Argument(help="output calibration.json")],
+    width: Annotated[int, typer.Option(help="image width in px")],
+    height: Annotated[int, typer.Option(help="image height in px")],
+) -> None:
+    """Estimate the homography from named court points and write calibration.json."""
+    points = json.loads(points_file.read_text())
+    names = list(points)
+    image = np.float32([points[name] for name in names])
+    court = np.float32([COURT_POINTS[name] for name in names])
+    homography = estimate_homography(image, court)
+    error = reprojection_error_px(homography, image, court)
+    polygon = visible_polygon(homography, width, height).tolist()
+    output.write_text(
+        json.dumps(
+            {
+                "homography": homography.tolist(),
+                "reprojection_error_px": error,
+                "visible_polygon": polygon,
+                "width": width,
+                "height": height,
+            }
+        )
+    )
+    typer.echo(f"calibration -> {output} (reprojection error {error:.2f} px)")
+
+
+@app.command()
+def postprocess(
+    tracks_path: Annotated[Path, typer.Argument(help="tracks_raw.parquet")],
+    calibration_path: Annotated[Path, typer.Argument(help="calibration.json")],
+    positions_path: Annotated[Path, typer.Argument(help="output positions.parquet")],
+    fps: Annotated[float, typer.Option(help="proxy fps")],
+    edits_path: Annotated[Path | None, typer.Option(help="optional edits.json")] = None,
+) -> None:
+    """Filter tracks, apply edits and compute positions → positions.parquet (SPEC §5.7)."""
+    calibration = json.loads(calibration_path.read_text())
+    homography = np.array(calibration["homography"])
+    polygon = np.array(calibration["visible_polygon"], dtype=np.float32)
+
+    rows = pq.read_table(tracks_path).to_pylist()
+    filtered = filter_tracks(rows, homography=homography, fps=fps)
+    edits = json.loads(edits_path.read_text()) if edits_path else []
+    edited = apply_edits(filtered.kept_rows, edits)
+    positions = compute_positions(edited, homography=homography, visible_polygon=polygon, fps=fps)
+    write_positions(positions, positions_path)
+    typer.echo(
+        f"positions -> {positions_path} ({len(positions)} rows, "
+        f"{len(filtered.hidden_track_nos)} hidden tracks)"
+    )
+
+
+@app.command()
+def stats(
+    positions_path: Annotated[Path, typer.Argument(help="positions.parquet")],
+    output: Annotated[Path, typer.Argument(help="output stats.json")],
+    fps: Annotated[float, typer.Option(help="proxy fps")],
+    heatmap_dir: Annotated[
+        Path | None, typer.Option(help="render one heatmap PNG per player")
+    ] = None,
+) -> None:
+    """Compute player stats, rallies and serve formation → stats.json (SPEC §5.9)."""
+    positions = pq.read_table(positions_path).to_pylist()
+    rallies = detect_rallies(activity_signal(positions, fps=fps), fps=fps)
+    result = compute_stats(positions, fps=fps)
+    result["rallies"] = [{"frame_start": r.frame_start, "frame_end": r.frame_end} for r in rallies]
+    result["serve_formation"] = serve_formation(positions, rallies, fps=fps)
+
+    if heatmap_dir:
+        by_track: dict[str, list[dict]] = {}
+        for position in positions:
+            by_track.setdefault(position["track_id"], []).append(position)
+        for track_id, track_positions in by_track.items():
+            render_heatmap(heatmap(track_positions), heatmap_dir / f"{track_id}.png")
+
+    output.write_text(json.dumps(result, indent=2, default=str))
+    typer.echo(f"stats -> {output}")
 
 
 def main() -> None:

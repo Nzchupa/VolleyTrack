@@ -47,13 +47,13 @@ resumes after Ctrl+C, debug render shows stable IDs; report includes measured fp
       projected court lines image, visible polygon (SPEC §5.2).
 - [x] `cv/camera_motion.py` (SPEC §5.3).
 #### Part M2b — post-processing, rallies, stats, CLI
-- [ ] Filtering + referee hiding + jersey colour sampling + team assignment (SPEC §5.6).
-- [ ] `cv/postprocess.py`: edits application (pure function), interpolation, Savitzky–Golay, speed cap,
+- [x] Filtering + referee hiding + jersey colour sampling + team assignment (SPEC §5.6).
+- [x] `cv/postprocess.py`: edits application (pure function), interpolation, Savitzky–Golay, speed cap,
       visibility (SPEC §5.7).
-- [ ] `cv/rallies.py` (SPEC §5.8). `cv/stats.py` all definitions of SPEC §5.9 incl. heatmap arrays,
+- [x] `cv/rallies.py` (SPEC §5.8). `cv/stats.py` all definitions of SPEC §5.9 incl. heatmap arrays,
       zones, serve formation.
-- [ ] CLI: `vt calibrate --points points.json`, `vt postprocess`, `vt stats` → `stats.json`.
-- [ ] Tests with synthetic tracks: known homography recovered (< 0.5 px), distance within 2 %,
+- [x] CLI: `vt calibrate --points points.json`, `vt postprocess`, `vt stats` → `stats.json`.
+- [x] Tests with synthetic tracks: known homography recovered (< 0.5 px), distance within 2 %,
       zones correct for scripted paths, rally detection on scripted activity, team assignment with
       known colours, edits (merge/split/delete) correctness.
 **Accept:** full CLI chain on the sample clip produces plausible stats.json (report shows a few
