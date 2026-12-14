@@ -1,0 +1,420 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>VolleyTrack прототип</title>
+<meta name="claude:search" content="Інтерактивний прототип програми для відстеження волейболістів на записаному відео. Показує кадр матчу з рамками та ID гравців, мінікарту майданчика згори, теплову карту й статистику вибраного гравця, таблицю команд і панель ШІ-розбору. Нагадує спортивну аналітику на кшталт футбольного трекінгу; гра й дані змодельовані.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Barlow:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0b1626);--ink:light-dark(#0f1b2d,#e8eef6);--mut:light-dark(#566173,#97a7bc);--pan:light-dark(#f4f4f1,#112238);--line:light-dark(#dde2e8,#22395a);--blue:#1f5fa8;--org:#e8793a;--acc:light-dark(#b4380a,#ffd23f);--a:#e5383b;--b:#14b8a6}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.55 Barlow,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3,.num{font-family:"Barlow Condensed",Barlow,sans-serif;font-weight:700;line-height:1.05;margin:0}
+h2{font-size:clamp(30px,4vw,40px)}h3{font-size:22px}
+.band{padding-block:clamp(22px,3.4vw,44px);padding-left:max(4vw,16px);padding-right:max(4vw,16px)}
+.wrap{max-width:1240px;margin-inline:auto}
+.mut{color:var(--mut)}.small{font-size:14px}
+button,select,input{font:inherit;color:inherit}
+button,select{min-height:44px;border-radius:10px;border:1px solid var(--line);background:var(--pan);padding:0 14px;cursor:pointer;font-size:16px}
+button:focus-visible,select:focus-visible,input:focus-visible,tr:focus-visible,summary:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+.card{background:var(--pan);border:1px solid var(--line);border-radius:14px;padding:12px}
+.scroll{overflow-x:auto}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+@media(max-width:600px){table{font-size:14px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--mut)}.stack td:empty{display:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<header class="band top">
+<style>
+.top{background:var(--blue);color:#fff;padding-block:14px}
+.top .wrap{display:flex;flex-wrap:wrap;gap:10px 24px;align-items:center;justify-content:space-between}
+.top h1{font-size:clamp(32px,5vw,44px)}
+.logo{display:flex;align-items:center;gap:12px}
+.meta{display:flex;flex-wrap:wrap;gap:8px}
+.chip{background:rgba(255,255,255,.15);border-radius:999px;padding:6px 12px;font-size:14px}
+.chip b{color:#ffd23f}
+</style>
+<div class="wrap">
+  <div class="logo">
+    <svg width="44" height="44" viewBox="0 0 44 44" aria-hidden="true"><circle cx="22" cy="22" r="19" fill="#ffd23f" stroke="#fff" stroke-width="3"/><path d="M22 3c-4 8-4 17 0 19s13 0 19-4M22 22c-4 4-12 10-17 9M22 22c3 6 3 13 0 19" fill="none" stroke="#1f5fa8" stroke-width="3"/></svg>
+    <div><h1>VolleyTrack</h1><div class="small" style="opacity:.88">Сокіл — Буревій · сет 2 · фрагмент 1:30</div></div>
+  </div>
+  <div class="meta"><span class="chip"><b>●</b> Оброблено 100%</span><span class="chip">2250 кадрів · 25 fps</span><span class="chip">YOLO11s + ByteTrack</span></div>
+</div>
+</header>
+
+<main class="band">
+<style>
+.stage{display:grid;grid-template-columns:minmax(0,2.3fr) minmax(0,1fr);gap:16px}
+@media(max-width:820px){.stage{grid-template-columns:minmax(0,1fr)}}
+.vid{position:relative;border-radius:10px;overflow:hidden;aspect-ratio:16/9;background:#152a45}
+.vid canvas{width:100%;height:100%;display:block;cursor:pointer}
+.ov{position:absolute;left:10px;top:10px;display:flex;gap:6px;flex-wrap:wrap;pointer-events:none}
+.tag{background:rgba(5,12,24,.74);color:#fff;font-size:13px;border-radius:6px;padding:3px 8px}
+.ctl{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:10px}
+#play{width:48px;padding:0;display:grid;place-items:center;background:var(--org);border-color:var(--org);color:#fff}
+#tm{font-size:22px;min-width:104px}
+.tl{flex:1 1 220px}
+.tl input{width:100%;accent-color:var(--org);height:30px;margin:0;display:block}
+.marks{position:relative;height:6px;border-radius:3px;background:var(--line);margin-top:4px}
+.marks i{position:absolute;top:0;height:6px;background:var(--org);border-radius:3px}
+.tog{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}
+.tog label{display:flex;align-items:center;gap:8px;min-height:44px;padding:0 12px;border:1px solid var(--line);border-radius:10px;cursor:pointer;font-size:15px;background:var(--bg)}
+.tog input{width:18px;height:18px;accent-color:var(--org);margin:0}
+.mini{display:flex;flex-direction:column;gap:8px}
+.mini canvas{width:100%;display:block;aspect-ratio:1/1.6;border-radius:10px;cursor:pointer}
+@media(max-width:820px){.mini canvas{max-width:340px;margin-inline:auto}}
+.leg{display:flex;gap:6px 14px;font-size:14px;flex-wrap:wrap}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;vertical-align:middle}
+</style>
+<div class="wrap stage">
+  <div class="card">
+    <div class="vid"><canvas id="cv" aria-label="Кадр матчу з рамками гравців"></canvas>
+      <div class="ov"><span class="tag" id="ft">Кадр 0</span><span class="tag">Демо: гру змодельовано</span></div>
+    </div>
+    <div class="ctl">
+      <button id="play" aria-label="Пауза"></button>
+      <span id="tm" class="num">0:00 / 1:30</span>
+      <div class="tl"><input type="range" id="seek" min="0" max="2249" value="0" aria-label="Позиція у відео"><div class="marks" id="marks" title="Розіграші"></div></div>
+      <select id="spd" aria-label="Швидкість"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select>
+    </div>
+    <div class="tog">
+      <label><input type="checkbox" id="oBox" checked>Рамки</label>
+      <label><input type="checkbox" id="oId" checked>ID гравців</label>
+      <label><input type="checkbox" id="oBall" checked>М'яч</label>
+      <label><input type="checkbox" id="oCal">Калібрування</label>
+    </div>
+  </div>
+  <div class="card mini">
+    <h3>Мінікарта</h3>
+    <canvas id="mm" aria-label="Мінікарта майданчика згори"></canvas>
+    <div class="leg"><span><i class="dot" style="background:var(--a)"></i>Сокіл</span><span><i class="dot" style="background:var(--b)"></i>Буревій</span><span><i class="dot" style="background:#ffd23f"></i>М'яч</span></div>
+    <div class="small mut">Помаранчеві смуги під відео — розіграші. Клік по гравцю на відео чи мапі вибирає його.</div>
+  </div>
+</div>
+</main>
+
+<section class="band pl" style="border-top:1px solid var(--line)">
+<style>
+.ph{display:flex;flex-wrap:wrap;gap:8px 20px;align-items:baseline;justify-content:space-between}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-block:14px 18px}
+.chips button{min-width:56px;padding:0 10px;display:flex;align-items:center;gap:6px;background:var(--bg)}
+.chips button[aria-pressed=true]{color:#fff;border-color:transparent}
+.pg{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.5fr);gap:18px;align-items:start}
+@media(max-width:760px){.pg{grid-template-columns:minmax(0,1fr)}}
+.hm canvas{width:100%;display:block;aspect-ratio:1/1.6;border-radius:10px;max-width:360px;margin-inline:auto}
+.kpis{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.kpi{border-top:2px solid var(--line);padding-top:8px}
+.kpi .num{font-size:clamp(34px,5vw,46px)}
+.kpi .num span{font-size:18px;color:var(--mut);font-family:Barlow,sans-serif;font-weight:500}
+.zg{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;margin-top:10px;max-width:420px}
+.zg div{border-radius:6px;padding:10px 8px;color:#fff;background:#e8793a;text-shadow:0 1px 2px rgba(0,0,0,.35)}
+.zg b{display:block;font:700 26px/1 "Barlow Condensed",sans-serif}
+.net{grid-column:1/-1;height:6px;background:var(--ink);border-radius:3px;margin-bottom:2px}
+</style>
+<div class="wrap">
+  <div class="ph"><h2 id="pt">Гравець</h2><span class="small mut">Статистика за фрагмент 1:30</span></div>
+  <div class="chips" id="chips" role="group" aria-label="Вибір гравця"></div>
+  <div class="pg">
+    <div class="card hm"><h3 style="margin-bottom:8px">Теплова карта</h3><canvas id="hm" aria-label="Теплова карта вибраного гравця"></canvas></div>
+    <div>
+      <div class="kpis" id="kpis"></div>
+      <h3 style="margin-top:22px">Час у зонах</h3>
+      <div class="small mut">Сітка зверху, як дивиться гравець своєї половини</div>
+      <div class="zg" id="zones"></div>
+    </div>
+  </div>
+</div>
+</section>
+
+<section class="band" style="background:var(--pan);border-block:1px solid var(--line)">
+<style>
+table{border-collapse:collapse;width:100%;font-size:16px}
+th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line)}
+th{font-weight:600;color:var(--mut);font-size:14px}
+td.n{font-variant-numeric:tabular-nums}
+tbody tr{cursor:pointer}
+tbody tr:hover,tbody tr.on{background:var(--bg)}
+.bar{height:8px;border-radius:4px;background:var(--org);margin-top:4px}
+</style>
+<div class="wrap">
+  <div class="ph"><h2>Обидві команди</h2><span class="small mut">Відсортовано за дистанцією · клік вибирає гравця</span></div>
+  <div style="margin-top:14px">
+    <table class="stack"><thead><tr><th>Гравець</th><th>Команда</th><th>Дистанція</th><th>Макс. швидкість</th><th>Торкання</th></tr></thead><tbody id="tb"></tbody></table>
+  </div>
+</div>
+</section>
+
+<section class="band">
+<style>
+.aig{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr);gap:20px;align-items:start}
+@media(max-width:820px){.aig{grid-template-columns:minmax(0,1fr)}}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:12px;padding:3px;gap:3px;background:var(--pan);margin-block:14px 10px}
+.seg button{border:0;background:transparent}
+.seg button[aria-pressed=true]{background:var(--blue);color:#fff}
+#gen{background:var(--org);border-color:var(--org);color:#fff;font-weight:600;display:block}
+.qs{display:flex;flex-wrap:wrap;gap:6px;margin-top:16px}
+.qs button{background:var(--bg);font-size:15px;text-align:left;padding:8px 12px;line-height:1.3}
+.out{white-space:pre-wrap;min-height:300px;font-size:16px;line-height:1.6;padding:16px}
+.out::after{content:"▍";color:var(--org)}
+.out.done::after{content:""}
+details{margin-top:18px}
+summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-weight:600}
+pre{background:var(--pan);border:1px solid var(--line);border-radius:10px;padding:12px;font-size:13px;max-height:300px;overflow:auto;margin:8px 0 0}
+</style>
+<div class="wrap aig">
+  <div>
+    <h2>ШІ-розбір</h2>
+    <p class="mut" style="margin:10px 0 0">Модель не бачить відео. Вона отримує готову статистику в JSON і пише з неї висновки.</p>
+    <div class="seg" role="group" aria-label="Модель"><button data-p="deepseek" aria-pressed="true">DeepSeek</button><button data-p="claude" aria-pressed="false">Claude</button></div>
+    <button id="gen">Згенерувати розбір</button>
+    <div class="qs" id="qs"></div>
+    <details><summary>JSON, який отримує модель</summary><button id="cp" style="margin-top:6px">Копіювати</button><pre id="js"></pre></details>
+  </div>
+  <div>
+    <div class="card out" id="out" aria-live="polite"></div>
+    <p class="small mut" style="margin:8px 0 0">Демо: текст складено шаблоном зі статистики, справжній API не викликається.</p>
+  </div>
+</div>
+</section>
+
+<footer class="band" style="background:var(--blue);color:#fff">
+<style>
+.flow{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:18px 0;margin-top:18px}
+.st{position:relative;padding:28px 14px 0 0}
+.st::before{content:"";position:absolute;top:8px;left:0;right:0;height:4px;background:#ffd23f}
+.st::after{content:"";position:absolute;top:1px;left:0;width:18px;height:18px;border-radius:50%;background:var(--blue);border:4px solid #ffd23f}
+.st b{font:700 22px/1.1 "Barlow Condensed",sans-serif;display:block}
+.st span{font-size:15px;opacity:.88}
+</style>
+<div class="wrap">
+  <h2>Що відбувається всередині</h2>
+  <div class="flow" id="flow"></div>
+  <p class="small" style="opacity:.8;margin:22px 0 0">Прототип інтерфейсу. Команди, гравці, рух і статистика змодельовані в браузері.</p>
+</div>
+</footer>
+
+<script>
+{
+const FPS=25,DUR=90,N=FPS*DUR;
+const R=(s=>()=>{s|=0;s=s+0x6D2B79F5|0;let t=Math.imul(s^s>>>15,1|s);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296})(11);
+const rr=(a,b)=>a+R()*(b-a);
+const TEAMS=[{n:'Сокіл',c:'#e5383b'},{n:'Буревій',c:'#14b8a6'}];
+const BASE=[[7.5,2.5],[7.5,7.4],[4.5,7.4],[1.5,7.4],[1.5,2.5],[4.5,2.5]];
+const NUMS=[[7,12,3,9,1,15],[4,10,8,2,11,6]];
+const P=[];
+for(let t=0;t<2;t++)for(let z=0;z<6;z++){const[bx,by]=BASE[z];P.push({id:P.length+1,t,z:z+1,num:NUMS[t][z],base:t?[9-bx,18-by]:[bx,by],ph:R()*6.28,w:rr(.6,1.2),skin:R()<.5?'#e2b48c':'#9a6a45',vm:rr(.19,.27)})}
+const X=P.map(()=>new Float32Array(N)),Y=P.map(()=>new Float32Array(N));
+const BX=new Float32Array(N),BY=new Float32Array(N),BZ=new Float32Array(N);
+const touches=P.map(()=>0),rallies=[];
+const SET=[[5.6,8.2],[3.4,9.8]],SERVE=[[7.5,-0.9],[1.5,18.9]];
+const land=t=>[rr(.8,8.2),t?rr(10.4,17.2):rr(.8,7.6)];
+const atkSpot=t=>[R()<.5?1.2:7.8,t?9.7:8.3];
+const cur=P.map(p=>[...p.base]);
+let seg=null,serveTeam=0,pause=40,ex=0,exMax=2,rStart=0,f=0;
+function nearest(t,x,y,excl){let b=-1,bd=1e9;P.forEach((p,i)=>{if(p.t!==t||i===excl)return;const d=Math.hypot(cur[i][0]-x,cur[i][1]-y);if(d<bd){bd=d;b=i}});return b}
+function mk(kind,team,from,to,z0,z1,peak,dur,tch){seg={kind,team,f0:f,dur,from,to,z0,z1,peak,tch}}
+function endSeg(){const s=seg,r=s.team;
+  if(s.kind==='attack'&&s.tch<0){rallies.push([rStart,f]);serveTeam=1-r;seg=null;pause=75;return}
+  touches[s.tch]++;
+  if(s.kind==='serve'||s.kind==='attack'){mk('pass',r,s.to,SET[r],.8,2.6,5,30,nearest(r,SET[r][0],SET[r][1],s.tch))}
+  else if(s.kind==='pass'){const a=atkSpot(r);mk('set',r,SET[r],a,2.6,3.1,5.4,24,nearest(r,a[0],a[1],s.tch))}
+  else{ex++;const o=1-r,l=land(o),dug=ex<exMax;mk('attack',o,s.to,l,3.1,dug?.7:0,null,13,dug?nearest(o,l[0],l[1]):-1)}
+}
+function startServe(){const t=serveTeam,s=P.findIndex(p=>p.t===t&&p.z===1),o=1-t,l=land(o);rStart=f;ex=0;exMax=1+Math.floor(R()*4);touches[s]++;mk('serve',o,[cur[s][0],cur[s][1]],l,2.6,.8,4.8,40,nearest(o,l[0],l[1]))}
+for(f=0;f<N;f++){
+  if(seg&&f>=seg.f0+seg.dur)endSeg();
+  if(!seg&&--pause<=0)startServe();
+  if(seg){const u=(f-seg.f0)/seg.dur,s=seg;BX[f]=s.from[0]+(s.to[0]-s.from[0])*u;BY[f]=s.from[1]+(s.to[1]-s.from[1])*u;let z=s.z0+(s.z1-s.z0)*u;if(s.peak!=null)z+=4*(s.peak-(s.z0+s.z1)/2)*u*(1-u);BZ[f]=z}
+  else{const sv=P.findIndex(p=>p.t===serveTeam&&p.z===1);if(pause<45||f===0){BX[f]=cur[sv][0]+.3;BY[f]=cur[sv][1];BZ[f]=1.1}else{BX[f]=BX[f-1];BY[f]=BY[f-1];BZ[f]=0}}
+  const tch=seg?seg.tch:-1;
+  P.forEach((p,i)=>{let tx,ty;
+    if(i===tch){[tx,ty]=seg.to}
+    else if(!seg&&p.t===serveTeam&&p.z===1&&pause<62){[tx,ty]=SERVE[serveTeam]}
+    else{tx=p.base[0]+(BX[f]-4.5)*.22+Math.sin(f/25*p.w+p.ph)*.35;ty=p.base[1]+Math.cos(f/31*p.w+p.ph)*.3}
+    const dx=tx-cur[i][0],dy=ty-cur[i][1],d=Math.hypot(dx,dy),st=Math.min(d,i===tch?p.vm:Math.max(.015,d*.08),p.vm);
+    if(d>1e-4){cur[i][0]+=dx/d*st;cur[i][1]+=dy/d*st}
+    cur[i][0]=Math.max(-1.5,Math.min(10.5,cur[i][0]));
+    cur[i][1]=p.t?Math.max(9.15,Math.min(20,cur[i][1])):Math.max(-2,Math.min(8.85,cur[i][1]));
+    X[i][f]=cur[i][0];Y[i][f]=cur[i][1]});
+}
+if(seg)rallies.push([rStart,N-1]);
+
+function zoneOf(t,x,y){if(t){x=9-x;y=18-y}const c=x<3?0:x>6?2:1;return y>=6?[4,3,2][c]:[5,6,1][c]}
+const ST=P.map((p,i)=>{let d=0,mx=0;const zt=[0,0,0,0,0,0];
+  for(let k=1;k<N;k++)d+=Math.hypot(X[i][k]-X[i][k-1],Y[i][k]-Y[i][k-1]);
+  for(let k=5;k<N;k++){const v=Math.hypot(X[i][k]-X[i][k-5],Y[i][k]-Y[i][k-5])*FPS/5;if(v>mx)mx=v}
+  for(let k=0;k<N;k++)zt[zoneOf(p.t,X[i][k],Y[i][k])-1]++;
+  return{d,mx:mx*3.6,avg:d/DUR*3.6,zt:zt.map(v=>v/N*100),tc:touches[i]}});
+
+const $=id=>document.getElementById(id);
+const rm=matchMedia('(prefers-reduced-motion: reduce)').matches;
+let sel=3,fr=0,playing=!rm,spd=1,dirty=true,prov='deepseek';
+const opt={box:true,id:true,ball:true,cal:false};
+let vc,vw,vh,mc,mw,mh,hc,hw,hh,hits=[];
+function fit(cv){const r=cv.getBoundingClientRect(),d=devicePixelRatio||1;cv.width=Math.max(1,Math.round(r.width*d));cv.height=Math.max(1,Math.round(r.height*d));const c=cv.getContext('2d');c.setTransform(d,0,0,d,0,0);return[c,r.width,r.height]}
+const crowd=Array.from({length:520},()=>[Math.random(),Math.random(),['#3b4a63','#55617a','#7a3b3b','#2f5f6b','#8a7a5a','#46526b'][Math.floor(Math.random()*6)]]);
+
+function proj(x,y,z,W){const F=.6*W,d=y+7;return[W/2+(x-4.5)*F/d,.06*W+(4.6-z)*F/d,F/d]}
+function poly(c,pts,fill){c.beginPath();pts.forEach(([x,y],i)=>i?c.lineTo(x,y):c.moveTo(x,y));c.closePath();c.fillStyle=fill;c.fill()}
+function ln(c,a,b,e,d){c.beginPath();c.moveTo(a,b);c.lineTo(e,d);c.stroke()}
+function rrect(c,x,y,w,h,r){c.beginPath();if(c.roundRect)c.roundRect(x,y,w,h,r);else c.rect(x,y,w,h)}
+
+function drawPlayer(c,i,k,W){const p=P[i],x=X[i][k],y=Y[i][k],[sx,sy,s]=proj(x,y,0,W),col=TEAMS[p.t].c;
+  const kp=Math.max(0,k-2),sp=Math.min(1,Math.hypot(x-X[i][kp],y-Y[i][kp])*6),sw=Math.sin(k*.7+p.ph)*sp*.14*s;
+  c.fillStyle='#1b2230';c.fillRect(sx-.16*s+sw,sy-.9*s,.12*s,.9*s);c.fillRect(sx+.04*s-sw,sy-.9*s,.12*s,.9*s);
+  c.fillStyle='#232b3b';c.fillRect(sx-.2*s,sy-1.02*s,.4*s,.2*s);
+  c.strokeStyle=p.skin;c.lineWidth=Math.max(1,.09*s);c.lineCap='round';
+  const up=Math.abs(BX[k]-x)<1.4&&Math.abs(BY[k]-y)<1.4&&BZ[k]>1.5;
+  ln(c,sx-.21*s,sy-1.45*s,sx-.3*s+(up?.05*s:0),sy-(up?2.05:1.0)*s);ln(c,sx+.21*s,sy-1.45*s,sx+.3*s-(up?.05*s:0),sy-(up?2.05:1.0)*s);
+  c.fillStyle=col;rrect(c,sx-.23*s,sy-1.52*s,.46*s,.56*s,.08*s);c.fill();
+  c.fillStyle=p.skin;c.beginPath();c.arc(sx,sy-1.72*s,.13*s,0,7);c.fill();
+  c.fillStyle='#1a1410';c.beginPath();c.arc(sx,sy-1.75*s,.13*s,Math.PI,0);c.fill();
+  if(s>18){c.fillStyle='#fff';c.font=`700 ${.27*s}px "Barlow Condensed",sans-serif`;c.textAlign='center';c.textBaseline='middle';c.fillText(p.num,sx,sy-1.24*s)}
+  const bx0=sx-.45*s,by0=sy-2.05*s,bw=.9*s,bh=2.1*s,on=i===sel;
+  if(opt.box||on){c.strokeStyle=on?'#ffd23f':col;c.lineWidth=on?3:1.6;c.strokeRect(bx0,by0,bw,bh)}
+  if(opt.id||on){const fs=Math.max(11,Math.min(14,.2*s)),tx=`ID ${p.id} · №${p.num}`;c.font=`600 ${fs}px Barlow,sans-serif`;const tw=c.measureText(tx).width+8;
+    c.fillStyle=on?'#ffd23f':col;c.fillRect(bx0,by0-fs-6,tw,fs+6);c.fillStyle=on?'#0b1626':'#fff';c.textAlign='left';c.textBaseline='middle';c.fillText(tx,bx0+4,by0-(fs+6)/2)}
+  hits.push([i,bx0,by0,bw,bh]);
+}
+function drawNet(c,W){const pj=(x,z)=>proj(x,9,z,W);
+  c.fillStyle='rgba(10,14,22,.38)';poly(c,[pj(-.6,2.43),pj(9.6,2.43),pj(9.6,1.43),pj(-.6,1.43)],'rgba(10,14,22,.38)');
+  c.strokeStyle='rgba(255,255,255,.18)';c.lineWidth=1;for(let x=-.6;x<=9.6;x+=.4){const[a,b]=pj(x,2.43),[e,d]=pj(x,1.43);ln(c,a,b,e,d)}
+  c.strokeStyle='#f4f4f4';c.lineWidth=Math.max(2,W/300);let[a,b]=pj(-.6,2.43),[e,d]=pj(9.6,2.43);ln(c,a,b,e,d);
+  c.strokeStyle='#cfd6df';c.lineWidth=Math.max(2,W/260);[-.8,9.8].forEach(x=>{const[p,q]=pj(x,0),[r,s]=pj(x,2.55);ln(c,p,q,r,s)});
+  c.lineWidth=Math.max(1.5,W/500);[0,9].forEach(x=>{for(let j=0;j<4;j++){c.strokeStyle=j%2?'#fff':'#e5383b';const[p,q]=pj(x,2.43+j*.2),[r,s]=pj(x,2.63+j*.2);ln(c,p,q,r,s)}});
+}
+function drawBall(c,k,W){const[x,y,s]=proj(BX[k],BY[k],BZ[k],W),r=Math.max(3.5,.14*s);
+  c.fillStyle='#ffd23f';c.beginPath();c.arc(x,y,r,0,7);c.fill();c.strokeStyle='#1f5fa8';c.lineWidth=r*.35;c.beginPath();c.arc(x,y,r*.62,-.6,1.9);c.stroke();
+  if(opt.box){c.save();c.setLineDash([4,3]);c.strokeStyle='#fff';c.lineWidth=1.2;c.strokeRect(x-r-4,y-r-4,2*r+8,2*r+8);c.restore();c.fillStyle='#fff';c.font='600 12px Barlow,sans-serif';c.textAlign='left';c.textBaseline='bottom';c.fillText("м'яч",x+r+6,y-r)}
+}
+function drawVid(k){if(!vc)return;const c=vc,W=vw,H=vh,pj=(x,y,z=0)=>proj(x,y,z,W);hits=[];
+  c.fillStyle='#16304f';c.fillRect(0,0,W,H);
+  const sb=pj(0,21)[1];let g=c.createLinearGradient(0,0,0,sb);g.addColorStop(0,'#070f1c');g.addColorStop(1,'#1b2b45');c.fillStyle=g;c.fillRect(0,0,W,sb);
+  crowd.forEach(([u,v,col])=>{c.fillStyle=col;c.fillRect(u*W,v*(sb-W*.03),W*.007,W*.009)});
+  const bh=W*.02;for(let j=0;j<14;j++){c.fillStyle=j%2?'#e8793a':'#f1eee6';c.fillRect(j*W/14,sb-bh,W/14+1,bh)}
+  poly(c,[pj(-3,-2.5),pj(12,-2.5),pj(12,21),pj(-3,21)],'#1f5fa8');
+  poly(c,[pj(0,0),pj(9,0),pj(9,18),pj(0,18)],'#e8793a');
+  c.strokeStyle='#fff';c.lineWidth=Math.max(1.5,W/420);
+  [[0,0,9,0],[0,18,9,18],[0,0,0,18],[9,0,9,18],[0,9,9,9],[0,6,9,6],[0,12,9,12]].forEach(([a,b,e,d])=>{const p=pj(a,b),q=pj(e,d);ln(c,p[0],p[1],q[0],q[1])});
+  const[sx,sy,ss]=pj(BX[k],BY[k]);c.fillStyle='rgba(0,0,0,.3)';c.beginPath();c.ellipse(sx,sy,.2*ss,.08*ss,0,0,7);c.fill();
+  const items=P.map((p,i)=>[Y[i][k],()=>drawPlayer(c,i,k,W)]);items.push([9,()=>drawNet(c,W)]);if(opt.ball)items.push([BY[k]+.01,()=>drawBall(c,k,W)]);
+  items.sort((a,b)=>b[0]-a[0]).forEach(it=>it[1]());
+  if(opt.cal){const cs=[[0,0],[9,0],[9,18],[0,18]].map(([x,y])=>pj(x,y));c.save();c.setLineDash([6,4]);c.strokeStyle='#ffd23f';c.lineWidth=2;c.beginPath();cs.forEach(([x,y],j)=>j?c.lineTo(x,y):c.moveTo(x,y));c.closePath();c.stroke();c.restore();
+    cs.forEach(([x,y],j)=>{c.fillStyle='#ffd23f';c.strokeStyle='#0b1626';c.lineWidth=2;c.beginPath();c.arc(x,y,7,0,7);c.fill();c.stroke();c.fillStyle='#fff';c.font='600 13px Barlow,sans-serif';c.textAlign='center';c.textBaseline='bottom';c.fillText(`Кут ${j+1}`,x,y-10)})}
+}
+function topMap(w,h){const k=Math.min(w/12,h/21),ox=(w-9*k)/2,oy=(h-18*k)/2;return{k,m:(x,y)=>[ox+x*k,oy+(18-y)*k]}}
+function court(c,w,h,M){c.fillStyle='#1f5fa8';c.fillRect(0,0,w,h);const[a,b]=M.m(0,18),[e,d]=M.m(9,0);c.fillStyle='#e8793a';c.fillRect(a,b,e-a,d-b);
+  c.strokeStyle='#fff';c.lineWidth=2;c.strokeRect(a,b,e-a,d-b);[6,12].forEach(y=>{const[p,q]=M.m(0,y),[r]=M.m(9,y);ln(c,p,q,r,q)});
+  c.lineWidth=4;c.strokeStyle='#f4f4f4';const[p,q]=M.m(-.7,9),[r]=M.m(9.7,9);ln(c,p,q,r,q);
+  c.fillStyle='rgba(255,255,255,.85)';c.font='600 13px Barlow,sans-serif';c.textAlign='center';c.textBaseline='middle';c.fillText('Буревій',w/2,(b)/2);c.fillText('Сокіл',w/2,(d+h)/2)}
+function drawMini(k){if(!mc)return;const c=mc,M=topMap(mw,mh);court(c,mw,mh,M);
+  const s=sel,k0=Math.max(0,k-60);c.strokeStyle='rgba(255,210,63,.85)';c.lineWidth=2.5;c.beginPath();for(let j=k0;j<=k;j++){const[u,v]=M.m(X[s][j],Y[s][j]);j===k0?c.moveTo(u,v):c.lineTo(u,v)}c.stroke();
+  const r=Math.max(8,.42*M.k);
+  P.forEach((p,i)=>{const[u,v]=M.m(X[i][k],Y[i][k]);if(i===sel){c.strokeStyle='#ffd23f';c.lineWidth=3;c.beginPath();c.arc(u,v,r+4,0,7);c.stroke()}
+    c.fillStyle=TEAMS[p.t].c;c.strokeStyle='#fff';c.lineWidth=2;c.beginPath();c.arc(u,v,r,0,7);c.fill();c.stroke();
+    c.fillStyle='#fff';c.font=`700 ${r*1.05}px "Barlow Condensed",sans-serif`;c.textAlign='center';c.textBaseline='middle';c.fillText(p.num,u,v+1)});
+  const[u,v]=M.m(BX[k],BY[k]);c.fillStyle='#ffd23f';c.strokeStyle='#0b1626';c.lineWidth=2;c.beginPath();c.arc(u,v,3.5+BZ[k]*.7,0,7);c.fill();c.stroke();
+}
+let lut=null;
+function getLut(){if(lut)return lut;const cv=document.createElement('canvas');cv.width=256;cv.height=1;const c=cv.getContext('2d'),g=c.createLinearGradient(0,0,256,0);
+  [[0,'rgba(43,108,176,0)'],[.15,'rgba(43,108,176,.55)'],[.4,'rgba(20,184,166,.75)'],[.65,'rgba(255,210,63,.88)'],[1,'rgba(229,56,59,.96)']].forEach(([o,col])=>g.addColorStop(o,col));
+  c.fillStyle=g;c.fillRect(0,0,256,1);return lut=c.getImageData(0,0,256,1).data}
+function drawHeat(){if(!hc)return;const c=hc,w=hw,h=hh,M=topMap(w,h);c.save();court(c,w,h,M);c.fillStyle='rgba(11,22,38,.35)';c.fillRect(0,0,w,h);c.restore();
+  const d=devicePixelRatio||1,off=document.createElement('canvas');off.width=Math.round(w*d);off.height=Math.round(h*d);const o=off.getContext('2d');o.scale(d,d);
+  const rad=1.15*M.k;for(let k=0;k<N;k+=3){const[u,v]=M.m(X[sel][k],Y[sel][k]),g=o.createRadialGradient(u,v,0,u,v,rad);g.addColorStop(0,'rgba(0,0,0,.07)');g.addColorStop(1,'rgba(0,0,0,0)');o.fillStyle=g;o.fillRect(u-rad,v-rad,2*rad,2*rad)}
+  const im=o.getImageData(0,0,off.width,off.height),a=im.data,L=getLut();let mx=1;for(let j=3;j<a.length;j+=4)if(a[j]>mx)mx=a[j];
+  for(let j=0;j<a.length;j+=4){const q=Math.min(255,Math.round(a[j+3]/mx*255))*4;a[j]=L[q];a[j+1]=L[q+1];a[j+2]=L[q+2];a[j+3]=L[q+3]}
+  o.putImageData(im,0,0);c.drawImage(off,0,0,w,h);
+  const[u,v]=M.m(P[sel].base[0],P[sel].base[1]);c.strokeStyle='#fff';c.lineWidth=2;c.setLineDash([3,3]);c.beginPath();c.arc(u,v,8,0,7);c.stroke();c.setLineDash([]);
+}
+const fmt=v=>Math.round(v).toLocaleString('uk-UA');
+const nm=i=>`№${P[i].num} (${TEAMS[P[i].t].n})`;
+function renderChips(){$('chips').innerHTML=P.map((p,i)=>`<button data-i="${i}" aria-pressed="${i===sel}" style="${i===sel?`background:${TEAMS[p.t].c}`:''}"><i class="dot" style="background:${TEAMS[p.t].c};margin:0"></i>№${p.num}</button>`).join('')}
+function renderPlayer(){const p=P[sel],s=ST[sel];$('pt').textContent=`Гравець №${p.num} · ${TEAMS[p.t].n} · ID ${p.id}`;
+  $('kpis').innerHTML=[['Дистанція',fmt(s.d),'м'],['Макс. швидкість',s.mx.toFixed(1),'км/год'],['Середня швидкість',s.avg.toFixed(1),'км/год'],["Торкання м'яча",s.tc,'']].map(([l,v,u])=>`<div class="kpi"><div class="small mut">${l}</div><div class="num">${v}<span> ${u}</span></div></div>`).join('');
+  const mz=Math.max(...s.zt);$('zones').innerHTML='<div class="net" title="Сітка"></div>'+[4,3,2,5,6,1].map(z=>{const v=s.zt[z-1],a=.18+.82*(v/mz);return`<div style="background:rgba(232,121,58,${a.toFixed(2)})"><b>${v.toFixed(0)}%</b>зона ${z}</div>`}).join('');
+  drawHeat();renderChips();
+  document.querySelectorAll('#tb tr').forEach(tr=>tr.classList.toggle('on',+tr.dataset.i===sel));
+}
+function renderTable(){const mx=Math.max(...ST.map(s=>s.d));$('tb').innerHTML=P.map((p,i)=>i).sort((a,b)=>ST[b].d-ST[a].d).map(i=>{const p=P[i],s=ST[i];
+  return`<tr data-i="${i}" tabindex="0"><td><i class="dot" style="background:${TEAMS[p.t].c}"></i><b>№${p.num}</b> <span class="mut small">ID ${p.id}</span></td><td>${TEAMS[p.t].n}</td><td class="n">${fmt(s.d)} м<div class="bar" style="width:${(s.d/mx*100).toFixed(1)}%"></div></td><td class="n">${s.mx.toFixed(1)} км/год</td><td class="n">${s.tc}</td></tr>`}).join('')}
+const json={match:'Сокіл — Буревій',set:2,fragment_s:DUR,fps:FPS,players:P.map((p,i)=>({id:p.id,team:TEAMS[p.t].n,number:p.num,distance_m:+ST[i].d.toFixed(1),max_speed_kmh:+ST[i].mx.toFixed(1),avg_speed_kmh:+ST[i].avg.toFixed(1),touches:ST[i].tc,zones_pct:Object.fromEntries(ST[i].zt.map((v,j)=>[j+1,+v.toFixed(1)]))}))};
+$('js').textContent=JSON.stringify(json,null,1);
+
+const all=P.map((p,i)=>i);
+const byD=[...all].sort((a,b)=>ST[b].d-ST[a].d),byV=[...all].sort((a,b)=>ST[b].mx-ST[a].mx);
+const avgD=ST.reduce((a,s)=>a+s.d,0)/12;
+const td=t=>all.filter(i=>P[i].t===t).reduce((a,i)=>a+ST[i].d,0);
+const tt=t=>all.filter(i=>P[i].t===t).reduce((a,i)=>a+ST[i].tc,0);
+const weak=t=>{const z=[0,0,0,0,0,0];all.filter(i=>P[i].t===t).forEach(i=>ST[i].zt.forEach((v,j)=>z[j]+=v));let m=0;z.forEach((v,j)=>{if(v<z[m])m=j});return{z:m+1,v:z[m]/6}};
+const topZ=i=>{const z=ST[i].zt;let m=0;z.forEach((v,j)=>{if(v>z[m])m=j});return{z:m+1,v:z[m]}};
+function analysis(){const w0=weak(0),w1=weak(1),d0=td(0),d1=td(1),diff=(d0/d1-1)*100,lo=byD[11],tz=topZ(sel);
+  if(prov==='deepseek')return`Короткий розбір фрагмента (1:30)
+
+• Найбільше пробіг ${nm(byD[0])}: ${fmt(ST[byD[0]].d)} м при середньому ${fmt(avgD)} м.
+• Найвища швидкість у ${nm(byV[0])}: ${ST[byV[0]].mx.toFixed(1)} км/год.
+• Сокіл сумарно пробіг ${fmt(d0)} м, Буревій — ${fmt(d1)} м.
+• Торкання м'яча: Сокіл ${tt(0)}, Буревій ${tt(1)}.
+• Найменше прикрита зона: у Сокола ${w0.z}, у Буревія ${w1.z}.`;
+  return`Загальна картина
+За півтори хвилини гри Сокіл пробіг ${fmt(d0)} м, це на ${Math.abs(diff).toFixed(0)}% ${diff>=0?'більше':'менше'}, ніж Буревій (${fmt(d1)} м). Торкань м'яча: ${tt(0)} проти ${tt(1)}, тобто ${tt(0)>=tt(1)?'Сокіл':'Буревій'} частіше розігрує м'яч на своїй половині.
+
+Що помітно
+• ${nm(byD[0])} рухається найбільше (${fmt(ST[byD[0]].d)} м) і, схоже, закриває багато прийомів.
+• ${nm(lo)} пробіг лише ${fmt(ST[lo].d)} м. Варто переглянути, чи він не випадає з прийому.
+• У Сокола найменше часу проводять у зоні ${w0.z} (${w0.v.toFixed(0)}% часу команди), у Буревія — у зоні ${w1.z} (${w1.v.toFixed(0)}%).
+
+Що спробувати на тренуванні
+• Соколу подавати в зону ${w1.z} суперника і перевірити, чи там справді частіше помилки.
+• Для ${nm(sel)}: найбільше часу в зоні ${tz.z} (${tz.v.toFixed(0)}%). Подивіться на теплову карту, чи збігається це з його роллю.`}
+const QS=[["Хто пробіг найбільше?",()=>`Найбільше пробіг ${nm(byD[0])}: ${fmt(ST[byD[0]].d)} м. Це на ${((ST[byD[0]].d/avgD-1)*100).toFixed(0)}% більше за середнє по майданчику.`],
+  ["Хто найшвидший?",()=>`Найвищу швидкість показав ${nm(byV[0])}: ${ST[byV[0]].mx.toFixed(1)} км/год. Друге місце — ${nm(byV[1])}, ${ST[byV[1]].mx.toFixed(1)} км/год.`],
+  ["Куди подавати Буревію?",()=>{const w=weak(1);return`У Буревія найменше присутності в зоні ${w.z}: гравці проводять там лише ${w.v.toFixed(0)}% часу. Подачі в цю зону найімовірніше змусять когось бігти на прийом.`}],
+  ["Розкажи про вибраного гравця",()=>{const s=ST[sel],tz=topZ(sel);return`${nm(sel)}: ${fmt(s.d)} м, максимум ${s.mx.toFixed(1)} км/год, ${s.tc} торкань. Найбільше часу в зоні ${tz.z} (${tz.v.toFixed(0)}%).`}]];
+$('qs').innerHTML=QS.map(([q],i)=>`<button data-q="${i}">${q}</button>`).join('');
+let typer;function type(txt){clearInterval(typer);const el=$('out');el.classList.remove('done');const head=(prov==='deepseek'?'DeepSeek':'Claude')+'\n\n';
+  if(rm){el.textContent=head+txt;el.classList.add('done');return}let i=0;typer=setInterval(()=>{i+=4;el.textContent=head+txt.slice(0,i);if(i>=txt.length){clearInterval(typer);el.classList.add('done')}},16)}
+
+$('flow').innerHTML=[['Відео','MP4 з телефона на штативі'],['YOLO','рамки людей на кожному кадрі'],['ByteTrack','стабільний ID для кожного гравця'],['Гомографія','пікселі стають метрами на майданчику'],['Статистика','дистанція, швидкість, зони, теплові карти'],['LLM','текстовий розбір і відповіді на питання']].map(([a,b])=>`<div class="st"><b>${a}</b><span>${b}</span></div>`).join('');
+$('marks').innerHTML=rallies.map(([a,b])=>`<i style="left:${(a/N*100).toFixed(2)}%;width:${((b-a)/N*100).toFixed(2)}%"></i>`).join('');
+
+const IC={play:'<svg width="20" height="20" viewBox="0 0 20 20"><path d="M5 3l12 7-12 7z" fill="currentColor"/></svg>',pause:'<svg width="20" height="20" viewBox="0 0 20 20"><path d="M4 3h4v14H4zM12 3h4v14h-4z" fill="currentColor"/></svg>'};
+function setPlay(v){playing=v;$('play').innerHTML=v?IC.pause:IC.play;$('play').setAttribute('aria-label',v?'Пауза':'Відтворити')}
+const mmss=s=>`${Math.floor(s/60)}:${String(Math.floor(s%60)).padStart(2,'0')}`;
+function select(i){if(i<0||i===sel)return;sel=i;renderPlayer();dirty=true}
+let last=0;
+function tick(t){if(playing){fr+=Math.min(.1,(t-last)/1000)*FPS*spd;if(fr>=N)fr=0;dirty=true}last=t;
+  if(dirty){const k=Math.floor(fr);drawVid(k);drawMini(k);$('seek').value=k;$('tm').textContent=`${mmss(k/FPS)} / ${mmss(DUR)}`;$('ft').textContent=`Кадр ${k} · 12 гравців`;dirty=false}
+  requestAnimationFrame(tick)}
+
+$('play').onclick=()=>setPlay(!playing);
+$('seek').oninput=e=>{fr=+e.target.value;dirty=true};
+$('spd').onchange=e=>{spd=+e.target.value};
+[['oBox','box'],['oId','id'],['oBall','ball'],['oCal','cal']].forEach(([id,k])=>{$(id).onchange=e=>{opt[k]=e.target.checked;dirty=true}});
+$('chips').onclick=e=>{const b=e.target.closest('button');if(b)select(+b.dataset.i)};
+$('tb').onclick=e=>{const tr=e.target.closest('tr');if(tr)select(+tr.dataset.i)};
+$('tb').onkeydown=e=>{if(e.key==='Enter'||e.key===' '){const tr=e.target.closest('tr');if(tr){e.preventDefault();select(+tr.dataset.i)}}};
+$('cv').onclick=e=>{const r=e.target.getBoundingClientRect(),x=e.clientX-r.left,y=e.clientY-r.top;let b=-1;hits.forEach(([i,a,c,w,h])=>{if(x>=a&&x<=a+w&&y>=c&&y<=c+h)b=i});select(b)};
+$('mm').onclick=e=>{const r=e.target.getBoundingClientRect(),x=e.clientX-r.left,y=e.clientY-r.top,M=topMap(mw,mh),k=Math.floor(fr);let b=-1,bd=24;P.forEach((p,i)=>{const[u,v]=M.m(X[i][k],Y[i][k]),d=Math.hypot(u-x,v-y);if(d<bd){bd=d;b=i}});select(b)};
+document.querySelectorAll('.seg button').forEach(b=>b.onclick=()=>{prov=b.dataset.p;document.querySelectorAll('.seg button').forEach(x=>x.setAttribute('aria-pressed',x===b));type(analysis())});
+$('gen').onclick=()=>type(analysis());
+$('qs').onclick=e=>{const b=e.target.closest('button');if(b){const[q,fn]=QS[+b.dataset.q];type('Питання: '+q+'\n\n'+fn())}};
+$('cp').onclick=async()=>{try{await navigator.clipboard.writeText($('js').textContent);$('cp').textContent='Скопійовано'}catch(err){$('cp').textContent='Не вдалося скопіювати'}setTimeout(()=>$('cp').textContent='Копіювати',1800)};
+
+const ro=new ResizeObserver(es=>{es.forEach(en=>{const t=en.target;if(t.id==='cv')[vc,vw,vh]=fit(t);if(t.id==='mm')[mc,mw,mh]=fit(t);if(t.id==='hm'){[hc,hw,hh]=fit(t);drawHeat()}});dirty=true});
+['cv','mm','hm'].forEach(id=>ro.observe($(id)));
+setPlay(playing);renderTable();renderPlayer();type(analysis());
+document.fonts&&document.fonts.ready.then(()=>{dirty=true});
+requestAnimationFrame(tick);
+}
+</script>
+</body>
+</html>

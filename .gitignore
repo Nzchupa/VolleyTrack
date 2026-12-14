@@ -1,0 +1,28 @@
+# Runtime data — never commit
+data/
+*.pt
+*.onnx
+*.engine
+*.mp4
+*.mov
+*.mkv
+.env
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Node
+node_modules/
+dist/
+.vite/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

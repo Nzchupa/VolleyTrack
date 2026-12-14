@@ -1,0 +1,372 @@
+# VolleyTrack — Specification (v1)
+
+Status: approved by owner, 2026-12-14. Scope per version: `docs/ROADMAP.md`. Visuals: `docs/DESIGN.md`.
+
+## 1. Goal and users
+
+Turn recorded volleyball videos (club recordings of own matches, opponents' matches, trainings) into
+player and team statistics for a player/coach.
+
+v1 user: the owner only, on his laptop. Goals in priority order:
+1. Player statistics (heatmap, distance, speed, zones).
+2. Team tactics (serve formation, zone coverage, rallies).
+3. A tool a coach can use to review matches.
+
+## 2. Input assumptions and constraints
+
+| Topic | v1 behaviour |
+|---|---|
+| Video source | Club/hall recordings, phone recordings, varied angles, sometimes other teams' matches |
+| Camera | **Static** camera supported. Camera movement is **detected and flagged**, not compensated (v2) |
+| Court visibility | Whole court or only part. Stats computed only for the visible area (§6.4) |
+| Length | 1 min … 2 h per file. Several files per event (e.g. one per set) |
+| Formats | Anything ffmpeg reads (MP4/MOV, H.264/HEVC, VFR). Converted to a proxy (§5.1) |
+| Players | Identified by team + jersey number, assigned manually (OCR is v3). No names |
+| Ball | Not tracked in v1 (v3) |
+| Trainings | Processed like matches: tracking, heatmaps, distances. No serve formation |
+
+## 3. Domain model
+
+- **Team** — name, primary jersey colour, libero jersey colour (optional), `is_mine` flag.
+- **Player** — `(team, jersey number)`. No name.
+- **Event** — a match or a training: kind, title, date, location, team A, team B (team B optional for trainings).
+- **Video** — a file belonging to an event, ordered (`order_index`). Each video has its own calibration.
+- **Track** — one tracked person in one video (from the tracker), later assigned to a Player.
+- **Rally** — time span in a video when play is active.
+
+Statistics of an Event = aggregate over all its videos. Statistics of a Player across Events = comparison.
+
+## 4. Data storage
+
+### 4.1 Database (SQLite, SQLAlchemy, Alembic)
+
+All tables: `id TEXT PK (uuid4)`, `created_at`, `updated_at` unless stated. `owner_id` = FK users.id.
+
+```
+users          id, username UNIQUE, password_hash NULL, role ('admin'|'user'), created_at
+               -- v1: one row, username 'local', role 'admin', created by migration
+teams          id, owner_id, name, color_primary (#RRGGBB), color_libero NULL, is_mine BOOL
+players        id, owner_id, team_id, number INT, UNIQUE(team_id, number)
+events         id, owner_id, kind ('match'|'training'), title, date (DATE), location NULL,
+               team_a_id NULL, team_b_id NULL, notes NULL
+videos         id, owner_id, event_id, order_index INT, original_filename, storage_dir,
+               duration_s REAL, fps REAL, width INT, height INT, codec, size_bytes INT,
+               status ('imported'|'proxy_ready'|'calibrated'|'processing'|'processed'|'failed'),
+               media_deleted BOOL default false
+calibrations   id, video_id UNIQUE, frame_idx INT, points JSON, homography JSON (3x3),
+               reprojection_error_px REAL, visible_polygon JSON (court metres),
+               near_side_team_id NULL
+jobs           id, owner_id, video_id, kind ('proxy'|'detect'|'track'|'postprocess'|'stats'),
+               preset NULL, status ('queued'|'running'|'done'|'failed'|'cancelled'),
+               progress REAL 0..1, stage TEXT, error TEXT NULL, checkpoint JSON NULL,
+               started_at NULL, finished_at NULL
+tracks         id, video_id, track_no INT, frame_from INT, frame_to INT,
+               team_id NULL, team_confidence REAL NULL, player_id NULL,
+               origin ('raw'|'split'|'merged'), hidden BOOL
+track_edits    id, video_id, op ('assign'|'merge'|'split'|'delete'|'restore'),
+               payload JSON, undone BOOL default false, created_at
+rallies        id, video_id, frame_start INT, frame_end INT, source ('auto'|'manual'),
+               serving_team_id NULL, deleted BOOL
+camera_motion  id, video_id, frame_start INT, frame_end INT, shift_px REAL
+settings       owner_id, key, value JSON, PK(owner_id, key)
+```
+
+Every repository function receives `current_user` and filters by `owner_id` (for child tables via the
+parent's owner). See CLAUDE.md §5.
+
+### 4.2 Files
+
+```
+data/
+├─ app.db
+├─ models/                                    downloaded weights (gitignored)
+├─ samples/                                   owner's test videos (gitignored)
+└─ users/{user_id}/events/{event_id}/videos/{video_id}/
+   ├─ original.<ext>                          copied on import (deleted by "delete media")
+   ├─ proxy.mp4                               H.264, CFR, ≤1920 px wide (deleted by "delete media")
+   ├─ thumb.jpg
+   ├─ calib_frame.jpg
+   ├─ detections/part-00000.parquet …         raw detections, immutable
+   ├─ detections/checkpoint.json
+   ├─ tracks_raw.parquet                      tracker output, immutable
+   ├─ team_colors.parquet                     per-track colour samples
+   ├─ positions.parquet                       derived: metres, smoothed (recomputable)
+   └─ stats.json                              derived cache (recomputable)
+```
+
+All file access goes through `Storage` (`save`, `open`, `path_for`, `delete_tree`, `exists`).
+v1 implementation: `LocalStorage(root=DATA_DIR)`.
+
+"Delete media, keep stats" removes `original.*`, `proxy.mp4`, `calib_frame.jpg` only; keeps Parquet,
+JSON and DB rows; sets `videos.media_deleted = true`. Video playback is then disabled in the UI,
+statistics remain.
+
+### 4.3 Parquet schemas
+
+- `detections/part-*.parquet`: `frame_idx i32, t_s f64, x1 f32, y1 f32, x2 f32, y2 f32, conf f32`
+  (pixel coords of the proxy, class = person only).
+- `tracks_raw.parquet`: `frame_idx i32, t_s f64, track_no i32, x1, y1, x2, y2 f32, conf f32`.
+- `positions.parquet`: `frame_idx i32, t_s f64, track_id str, x_m f32, y_m f32, speed_mps f32,
+  visible bool, interpolated bool` — after edits applied, filtering, interpolation, smoothing.
+
+## 5. Processing pipeline
+
+A video goes through jobs in order: `proxy → (user calibrates) → detect → track → postprocess → stats`.
+`detect` needs the GPU; the others are CPU. One GPU job at a time (queue, FIFO).
+
+### 5.1 Ingest / proxy
+- ffprobe → duration, fps (avg), size, codec, rotation.
+- Transcode to `proxy.mp4`: H.264 (libx264 `-preset veryfast -crf 20`), constant fps = round(source
+  avg fps) capped at 30, width ≤ 1920 (keep aspect), rotation applied, audio dropped, `+faststart`.
+- Extract `thumb.jpg` (10 % into video) and frames on demand for calibration (`/frame?idx=`).
+- If NVENC is available it may be used; must fall back to libx264.
+
+### 5.2 Calibration (UI, §9.3)
+- Court model: 9 × 18 m. Coordinate system: `x_m ∈ [0,9]` across, `y_m ∈ [0,18]` along, net at
+  `y_m = 9`. Side A = `y < 9`, side B = `y > 9`.
+- Named court points (catalog): 4 corners, 4 attack-line × sideline intersections (`y = 6`, `y = 12`),
+  2 centre-line × sideline intersections (`y = 9`), and the 2 net-post floor points are **not** used
+  (posts stand off-court). User places **≥ 4** points; more is better.
+- Homography by `cv2.findHomography(..., RANSAC, 3.0)` when ≥ 5 points, plain DLT for 4.
+- Store `reprojection_error_px` (mean). UI warns if > 8 px.
+- Validation: draw all court lines projected onto the frame; user confirms visually.
+- Visible polygon: project the image rectangle (shrunk by 2 % margin) to court metres via H⁻¹, clip to
+  the extended court (−4 … 13 × −8 … 26 m). Stored in court metres.
+- User sets which team is on the **near** side in the calibration frame (helps team assignment, §5.6).
+- "Copy calibration from previous video of this event" button (then re-validate on this video's frame).
+
+### 5.3 Camera motion check
+- After calibration, sample one frame every 2 s. Match ORB features (masking out person boxes once
+  detections exist; before that, mask the court interior) to the calibration frame; estimate a
+  similarity transform; `shift_px` = median keypoint displacement.
+- Segments where `shift_px > 6` for ≥ 2 consecutive samples are stored in `camera_motion`.
+- v1: warn in UI, mark stats from those segments as unreliable (excluded from aggregates by default,
+  toggle to include). Compensation is v2.
+
+### 5.4 Detection (GPU, resumable)
+- `Detector` protocol: `detect(frames: list[np.ndarray]) -> list[Detections]`, person class only.
+- `UltralyticsDetector(model_name, imgsz, conf=0.25, device='cuda:0', half=True)`.
+- Presets (model names must be verified against the installed ultralytics version; use the newest
+  stable detection family available, e.g. YOLO11 or YOLO26):
+
+| Preset | Model | imgsz | Frame stride | Use |
+|---|---|---|---|---|
+| `fast` | nano | 960 | every 2nd frame | quick look |
+| `balanced` (default) | small | 1280 | every frame | normal use |
+| `accurate` | medium | 1280 | every frame | important matches |
+
+- Batch frames (batch size 8, adjustable to VRAM 6 GB). Read frames with PyAV in a background thread.
+- Write a Parquet part every 1000 processed frames + `checkpoint.json {last_frame_idx, part_no}`.
+  On restart continue from the checkpoint. Progress = frames done / total.
+- Log measured processing fps to job `stage` text and to the milestone report.
+
+### 5.5 Tracking (CPU)
+- supervision `ByteTrack` fed with detections in frame order (`frame_rate` = proxy fps / stride).
+- Output `tracks_raw.parquet`. Re-runnable without re-detection (different tracker params).
+- For stride > 1, positions between processed frames are interpolated later (§5.7).
+
+### 5.6 Track filtering and team assignment
+- Foot point = bottom-centre of box → court metres via H.
+- Keep a track if ≥ 70 % of its foot points lie inside the "play area": court extended by 1.5 m at
+  the sides and 6 m behind each end line (servers). Drop tracks shorter than 1.0 s.
+- Tracks whose median position is outside the sidelines within ±2 m of the net line are marked
+  `hidden` (likely referees) — the user can restore them.
+- Jersey colour: for up to 30 sampled frames per track, crop the torso (box height 20–50 %, width
+  25–75 %), take the median colour in CIELAB, store samples. Track colour = median of samples.
+- Assignment: compare to `color_primary` / `color_libero` of team A and B (ΔE2000). Nearest wins;
+  `team_confidence = 1 − d_best / d_second`. If team colours are missing, k-means (k=2) on track colours,
+  libero = outlier closest to a cluster with side consistency.
+- Side consistency: during each rally all players of one team are on one side. Use it to fix
+  low-confidence assignments (< 0.3). Teams switch sides between sets — never assign by side alone.
+
+### 5.7 Post-processing (positions in metres)
+Applied on read of raw tracks + `track_edits`:
+1. Apply edits (assign/merge/split/delete) to get final tracks.
+2. Project foot points to metres.
+3. Fill gaps ≤ 0.5 s linearly (`interpolated = true`); longer gaps stay missing.
+4. Savitzky–Golay smoothing on x and y: window = 0.5 s (odd number of samples), polyorder 2.
+5. Speed from smoothed positions; samples with speed > 9.0 m/s are marked invalid (excluded from
+   distance and speed stats).
+6. `visible` = position inside visible polygon and not in a `camera_motion` segment.
+Result: `positions.parquet`.
+
+### 5.8 Rally detection
+- Activity signal: median speed of all on-court players per frame, smoothed over 1 s.
+- Hysteresis: start when activity > 1.2 m/s for ≥ 1.0 s; end when < 0.6 m/s for ≥ 2.0 s.
+  Rally start is moved back to the last frame where a player stood behind an end line (serve), if
+  within 3 s. Min rally 3 s; merge gaps < 1.5 s.
+- Thresholds live in settings (advanced). Auto rallies are editable (move boundaries, add, delete).
+- `serving_team_id`: team of the player behind an end line at rally start, if any.
+- Trainings: rally detection is skipped (can be enabled manually per video).
+
+### 5.9 Statistics (definitions — use exactly these)
+All per final Player (team + number) and also per unassigned track.
+- **Visible time** `visible_s`: time with valid, visible samples.
+- **Distance** `distance_m`: sum of step lengths over valid visible samples.
+- **Distance per minute** `distance_per_min = distance_m / (visible_s / 60)` — used for comparisons.
+- **Max speed** `max_speed_mps`: max of speed averaged over 0.5 s windows (valid samples only).
+- **Avg speed** `avg_speed_mps = distance_m / visible_s`.
+- **Sprints** `sprints`: episodes with speed > 4.0 m/s lasting ≥ 0.5 s.
+- **Zones** 1–6 per half, relative to the team facing the net: front row = within 3 m of the net,
+  back row = rest of the half; columns 3 m wide. Zone 1 = right-back, 2 = right-front, 3 = middle-front,
+  4 = left-front, 5 = left-back, 6 = middle-back (right/left as seen by the team facing the net).
+  `zone_pct[z]` = share of visible time in the own half's zone z. Time behind the end line counts
+  to the nearest back-row zone.
+- **Heatmap**: 2D histogram 0.25 m cells over the extended court, Gaussian blur σ = 0.5 m, normalised
+  per player; invisible area masked.
+- **Serve formation**: for every rally, positions of all players at `frame_start`. Per player: mean
+  position + all points. Group by serving team; when a server of the team is identified, group by that
+  server's jersey number ("rotation key").
+- **Rally stats**: duration, distance per player within the rally, serving team.
+- **Event stats** = aggregate over the event's videos (time-weighted), excluding unreliable segments by
+  default.
+
+### 5.10 Comparison
+For players of the team with `is_mine = true`, across selected events: `distance_per_min`,
+`max_speed_mps`, `sprints per rally`, zone distribution. Shown as charts (§9.6).
+
+### 5.11 Excel export (`/events/{id}/export.xlsx`, openpyxl)
+Sheets (Ukrainian headers, bold, frozen first row, number formats, column widths):
+1. `Подія` — title, date, kind, teams, videos, total duration, processed time, preset.
+2. `Гравці` — team, number, visible min, distance m, distance/min, avg km/h, max km/h, sprints,
+   zone 1–6 %.
+3. `Розіграші` — no., video, start (mm:ss), end, duration s, serving team.
+4. `Розстановка` — rally no., team, number, x_m, y_m at rally start.
+5. `Довідка` — definitions from §5.9 in Ukrainian.
+
+## 6. API (FastAPI, prefix `/api`, JSON, all owner-scoped)
+
+```
+GET    /health
+GET    /me                                   -> current user (v1: local)
+
+GET/POST          /teams
+GET/PATCH/DELETE  /teams/{id}
+GET/POST          /teams/{id}/players
+DELETE            /players/{id}
+
+GET/POST          /events                    ?kind=&q=&from=&to=
+GET/PATCH/DELETE  /events/{id}
+GET               /events/{id}/stats         ?include_unreliable=false
+GET               /events/{id}/export.xlsx
+
+POST   /events/{id}/videos                   multipart streaming upload -> video + proxy job
+GET    /videos/{id}
+PATCH  /videos/{id}                          order_index
+DELETE /videos/{id}                          everything
+DELETE /videos/{id}/media                    delete media, keep stats
+GET    /videos/{id}/stream                   proxy.mp4 with HTTP Range
+GET    /videos/{id}/frame?idx=               JPEG
+GET    /videos/{id}/thumb
+
+GET/PUT /videos/{id}/calibration
+POST    /videos/{id}/calibration/preview     points -> homography, error, projected lines (no save)
+POST    /videos/{id}/calibration/copy-from/{other_video_id}
+
+POST   /videos/{id}/process                  {preset} -> enqueues detect→track→postprocess→stats
+GET    /jobs                                 ?status=
+GET    /jobs/{id}
+POST   /jobs/{id}/cancel
+POST   /jobs/{id}/retry
+WS     /ws/jobs                              push {job_id, status, progress, stage}
+
+GET    /videos/{id}/overlay?from_s=&to_s=    boxes for a time window (≤ 20 s), compact arrays
+GET    /videos/{id}/positions?from_s=&to_s=  metres for minimap
+GET    /videos/{id}/tracks                   list with thumbnails, team, player, duration
+GET    /tracks/{id}/thumb
+POST   /videos/{id}/track-edits              {op, payload}
+POST   /track-edits/{id}/undo
+GET/POST          /videos/{id}/rallies
+PATCH/DELETE      /rallies/{id}
+
+GET    /players/{id}/stats                   ?event_ids=
+GET    /compare                              ?team_id=&event_ids=
+
+GET/PUT /settings
+```
+
+Overlay response format: `{fps, frames: [[frame_idx, [[track_id, x1, y1, x2, y2], …]], …]}` with
+track metadata (`team`, `number`, `color`) sent once per response.
+
+Errors: RFC 7807-style `{type, title, detail}`; 404 also for objects of other owners.
+
+## 7. Worker
+
+- Separate process: `python -m volleytrack.worker`. Polls `jobs` every 1 s, takes the oldest `queued`
+  job atomically (`UPDATE … WHERE status='queued' … RETURNING`), runs it via `Processor`.
+- `Processor` protocol with `LocalGPUProcessor` (v1). `ModalProcessor` is v2.
+- Cancellation: worker checks a cancel flag between batches; cleans partial files except completed
+  Parquet parts.
+- On worker start: jobs stuck in `running` → `queued` (resume from checkpoint).
+- Progress updates at most every 1 s; API pushes them over `/ws/jobs`.
+
+## 8. Settings (per owner)
+
+`default_preset`, `theme` (`dark`|`light`|`system`), `language` (`uk`), `include_unreliable`,
+advanced: rally thresholds, sprint threshold, speed cap, smoothing window. Defaults from §5.
+
+## 9. Screens (UI language: Ukrainian)
+
+Navigation (sidebar on desktop, bottom bar on mobile): **Події**, **Команди**, **Порівняння**,
+**Черга**, **Налаштування**. Responsive from day one (DESIGN.md §6).
+
+### 9.1 Події (list)
+Cards/rows: date, title, kind badge (Матч/Тренування), teams with colour dots, number of videos,
+processing status. Filters: kind, team, date range, search. Button **Нова подія** → dialog (kind, title,
+date, location, team A/B from team list or "створити нову").
+
+### 9.2 Подія (detail)
+Header: title, date, teams, Excel export button, edit/delete.
+Tabs:
+- **Відео** — ordered list of videos (drag to reorder) with status and actions (Калібрувати, Обробити
+  [preset], Редактор треків, Видалити медіа). Upload zone (drag & drop, multiple files, progress).
+  Below: **player view** for the selected video: video with canvas overlay (boxes, ID/number labels,
+  toggles), synced minimap, timeline with rallies (drag boundaries, add/delete) and camera-motion
+  segments highlighted, playback speed 0.5/1/2×, frame step.
+- **Гравці** — table of players (team, number, stats from §5.9); select a player → heatmap with
+  invisible area masked + zone grid + numbers.
+- **Розстановка** — court with serve-formation points per player; filter by serving team and rotation
+  key; per-rally scrubber.
+- **Розіграші** — list (no., duration, serving team); click → jump in player view; mini-court replay.
+
+### 9.3 Калібрування
+Left: video frame (choose frame via slider), zoom/pan, click to place a point, then pick its name from
+the catalog (dropdown with a small court diagram highlighting the point). Right: court diagram
+showing placed points, reprojection error, "Показати лінії" overlay toggle, near-side team selector,
+"Скопіювати з попереднього відео", **Зберегти**. Requires ≥ 4 points. Warn if error > 8 px.
+
+### 9.4 Редактор треків
+List of tracks (thumbnail, duration, team guess + confidence, assigned number, hidden flag).
+Actions: assign team + number (keyboard friendly), merge selected (must not overlap in time),
+split at current frame, delete/restore, undo last edit. A mini player shows the selected track
+highlighted. Unassigned tracks are sorted first. Stats recompute after edits (job `stats`).
+
+### 9.5 Команди
+List of teams; edit name, colours (colour picker + "взяти колір з кадру" eyedropper on a frame),
+`моя команда` toggle, jersey numbers list.
+
+### 9.6 Порівняння
+Pick my team's players and events. Charts: distance/min per event (line), max speed (bar), sprints
+per rally (bar), zone distribution (stacked bar per event). Empty state if < 2 processed events.
+
+### 9.7 Черга
+Jobs list: video, kind, preset, status, progress bar with stage text and ETA, cancel/retry.
+
+### 9.8 Налаштування
+Theme, default preset, include unreliable segments, advanced thresholds (collapsed), storage usage per
+event with "Видалити медіа" shortcuts, data folder path (read-only), app version.
+
+## 10. Non-functional
+
+- Laptop: RTX 4050 6 GB, WSL2. `balanced` preset target: ≥ 1× real time on 1080p input (measure
+  and report; if lower, document).
+- A 2-hour video must process without running out of RAM (stream frames, chunked Parquet).
+- UI stays responsive during processing (worker is a separate process).
+- Overlay playback smooth at 1× on a 2-hour video (windowed fetch + prefetch).
+- All destructive actions confirm in a dialog.
+
+## 11. Multi-user readiness (built in v1, used in v2)
+
+owner_id everywhere, `get_current_user`, ownership-checked media endpoints, `Storage` abstraction,
+`Processor` abstraction, settings per owner, UUIDs, `MODE=local|server` in config.
+v2 adds: login, sessions, user admin, network exposure. See ROADMAP v2.
