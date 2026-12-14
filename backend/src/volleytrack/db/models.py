@@ -1,14 +1,27 @@
-"""SQLAlchemy ORM models.
+"""SQLAlchemy ORM models (SPEC §4.1).
 
-DE: SQLAlchemy-ORM-Modelle.
+Every user-owned table has ``owner_id`` and is filtered by it (CLAUDE.md §5.1). IDs are
+UUID v4 stored as TEXT; timestamps are UTC.
+DE: SQLAlchemy-ORM-Modelle (SPEC §4.1). Jede nutzereigene Tabelle hat ``owner_id``.
 """
 
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
-from sqlalchemy import DateTime, String
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    Date,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -35,12 +48,17 @@ class Base(DeclarativeBase):
     """
 
 
-class User(Base):
-    """A VolleyTrack user.
+class TimestampMixin:
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
 
-    v1 has a single row: username ``local``, role ``admin``, no password.
-    DE: v1 hat eine einzelne Zeile: Benutzername ``local``, Rolle ``admin``, ohne Passwort.
-    """
+
+class User(Base):
+    """A VolleyTrack user. v1 has a single row: username ``local``, role ``admin``."""
 
     __tablename__ = "users"
 
@@ -51,3 +69,175 @@ class User(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow
     )
+
+
+class Team(Base, TimestampMixin):
+    __tablename__ = "teams"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    owner_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    color_primary: Mapped[str] = mapped_column(String(7), nullable=False, default="#22C55E")
+    color_libero: Mapped[str | None] = mapped_column(String(7), nullable=True)
+    is_mine: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+
+
+class Player(Base, TimestampMixin):
+    __tablename__ = "players"
+    __table_args__ = (UniqueConstraint("team_id", "number", name="uq_players_team_number"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    owner_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id"), nullable=False, index=True
+    )
+    team_id: Mapped[str] = mapped_column(String(36), ForeignKey("teams.id"), nullable=False)
+    number: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
+class Event(Base, TimestampMixin):
+    __tablename__ = "events"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    owner_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id"), nullable=False, index=True
+    )
+    kind: Mapped[str] = mapped_column(String(16), nullable=False, default="match")
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    location: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    team_a_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("teams.id"), nullable=True)
+    team_b_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("teams.id"), nullable=True)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class Video(Base, TimestampMixin):
+    __tablename__ = "videos"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    owner_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id"), nullable=False, index=True
+    )
+    event_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("events.id"), nullable=False, index=True
+    )
+    order_index: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    original_filename: Mapped[str] = mapped_column(String(512), nullable=False)
+    storage_dir: Mapped[str] = mapped_column(String(512), nullable=False)
+    duration_s: Mapped[float | None] = mapped_column(Float, nullable=True)
+    fps: Mapped[float | None] = mapped_column(Float, nullable=True)
+    width: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    height: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    codec: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    size_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="imported")
+    media_deleted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+
+
+class Calibration(Base):
+    __tablename__ = "calibrations"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    video_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("videos.id"), unique=True, nullable=False
+    )
+    frame_idx: Mapped[int] = mapped_column(Integer, nullable=False)
+    points: Mapped[dict] = mapped_column(JSON, nullable=False)
+    homography: Mapped[list] = mapped_column(JSON, nullable=False)
+    reprojection_error_px: Mapped[float] = mapped_column(Float, nullable=False)
+    visible_polygon: Mapped[list] = mapped_column(JSON, nullable=False)
+    near_side_team_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("teams.id"), nullable=True
+    )
+
+
+class Job(Base, TimestampMixin):
+    __tablename__ = "jobs"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    owner_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id"), nullable=False, index=True
+    )
+    video_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("videos.id"), nullable=False, index=True
+    )
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    preset: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="queued")
+    progress: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    stage: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    checkpoint: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class Track(Base, TimestampMixin):
+    __tablename__ = "tracks"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    video_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("videos.id"), nullable=False, index=True
+    )
+    track_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    frame_from: Mapped[int] = mapped_column(Integer, nullable=False)
+    frame_to: Mapped[int] = mapped_column(Integer, nullable=False)
+    team_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("teams.id"), nullable=True)
+    team_confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+    player_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("players.id"), nullable=True
+    )
+    origin: Mapped[str] = mapped_column(String(16), nullable=False, default="raw")
+    hidden: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+
+
+class TrackEdit(Base):
+    __tablename__ = "track_edits"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    video_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("videos.id"), nullable=False, index=True
+    )
+    op: Mapped[str] = mapped_column(String(16), nullable=False)
+    payload: Mapped[dict] = mapped_column(JSON, nullable=False)
+    undone: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
+
+
+class Rally(Base, TimestampMixin):
+    __tablename__ = "rallies"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    video_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("videos.id"), nullable=False, index=True
+    )
+    frame_start: Mapped[int] = mapped_column(Integer, nullable=False)
+    frame_end: Mapped[int] = mapped_column(Integer, nullable=False)
+    source: Mapped[str] = mapped_column(String(16), nullable=False, default="auto")
+    serving_team_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("teams.id"), nullable=True
+    )
+    deleted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+
+
+class CameraMotion(Base, TimestampMixin):
+    __tablename__ = "camera_motion"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    video_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("videos.id"), nullable=False, index=True
+    )
+    frame_start: Mapped[int] = mapped_column(Integer, nullable=False)
+    frame_end: Mapped[int] = mapped_column(Integer, nullable=False)
+    shift_px: Mapped[float] = mapped_column(Float, nullable=False)
+
+
+class Setting(Base):
+    __tablename__ = "settings"
+
+    owner_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id"), primary_key=True)
+    key: Mapped[str] = mapped_column(String(255), primary_key=True)
+    value: Mapped[dict] = mapped_column(JSON, nullable=False)
