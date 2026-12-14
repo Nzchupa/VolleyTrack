@@ -13,6 +13,15 @@ dependencies = [
     "alembic>=1.13",
 ]
 
+[project.optional-dependencies]
+# GPU/CV toolchain — installed with `uv sync --extra gpu`. torch/torchvision are
+# pinned to the PyTorch CUDA index (see [[tool.uv.index]] and [tool.uv.sources]).
+gpu = [
+    "torch",
+    "torchvision",
+    "ultralytics>=8.3",
+]
+
 [dependency-groups]
 dev = [
     "pytest>=8.0",
@@ -30,6 +39,15 @@ packages = ["src/volleytrack"]
 [tool.uv]
 # Include dev tools by default so a plain `uv sync` can run ruff + pytest.
 default-groups = ["dev"]
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu128" }
+torchvision = { index = "pytorch-cu128" }
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
 
 [tool.ruff]
 target-version = "py312"
