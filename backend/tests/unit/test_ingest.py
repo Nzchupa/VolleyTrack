@@ -5,6 +5,8 @@ DE: Tests für cv/ingest.py.
 
 from __future__ import annotations
 
+import subprocess
+
 import pytest
 
 from volleytrack.cv.ingest import extract_frame, extract_thumb, ffprobe, transcode_proxy
@@ -37,3 +39,49 @@ def test_extract_thumb_and_frame(sample_video, tmp_path) -> None:
     frame = tmp_path / "frame.jpg"
     extract_frame(sample_video, frame, frame_idx=10, fps=25.0)
     assert frame.exists() and frame.stat().st_size > 0
+
+
+def _make_vfr(path) -> None:
+    """Concatenate a 10 fps and a 30 fps segment into one variable-frame-rate file."""
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=160x120:rate=10:duration=1",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=160x120:rate=30:duration=1",
+            "-filter_complex",
+            "[0:v][1:v]concat=n=2:v=1:a=0[v]",
+            "-map",
+            "[v]",
+            "-c:v",
+            "libx264",
+            "-vsync",
+            "vfr",
+            "-movflags",
+            "+faststart",
+            str(path),
+        ],
+        check=True,
+        capture_output=True,
+    )
+
+
+def test_vfr_source_probes_and_transcodes_to_cfr(tmp_path) -> None:
+    vfr = tmp_path / "vfr.mp4"
+    _make_vfr(vfr)
+
+    meta = ffprobe(vfr)
+    assert meta.fps > 0
+    assert meta.duration_s == pytest.approx(2.0, abs=0.3)
+
+    proxy = tmp_path / "proxy.mp4"
+    transcode_proxy(vfr, proxy)
+    assert proxy.exists() and proxy.stat().st_size > 0
+    proxy_meta = ffprobe(proxy)
+    assert proxy_meta.fps == pytest.approx(round(meta.fps))
