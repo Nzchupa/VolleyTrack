@@ -29,6 +29,19 @@ class TrackEditCreate(BaseModel):
 
 @router.post("/videos/{video_id}/track-edits", status_code=status.HTTP_201_CREATED)
 def add_edit(video_id: str, payload: TrackEditCreate, db: Db, user: CurrentUser):
+    if payload.op == "assign":
+        track = edits_service.assign_track(
+            db,
+            user,
+            video_id=video_id,
+            track_no=payload.payload["track_no"],
+            team_id=payload.payload["team_id"],
+            number=payload.payload["number"],
+        )
+        if track is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "video or track not found")
+        return {"op": "assign", "track_no": track.track_no, "player_id": track.player_id}
+
     edit = edits_service.add_edit(
         db, user, video_id=video_id, op=payload.op, payload=payload.payload
     )

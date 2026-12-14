@@ -8,6 +8,7 @@ import EventsPage from '@/pages/EventsPage'
 import QueuePage from '@/pages/QueuePage'
 import SettingsPage from '@/pages/SettingsPage'
 import TeamsPage from '@/pages/TeamsPage'
+import TrackEditorPage from '@/pages/TrackEditorPage'
 
 export default function App() {
   return (
@@ -18,6 +19,10 @@ export default function App() {
         <Route
           path="events/:eventId/videos/:videoId/calibrate"
           element={<CalibrationPage />}
+        />
+        <Route
+          path="events/:eventId/videos/:videoId/editor"
+          element={<TrackEditorPage />}
         />
         <Route path="teams" element={<TeamsPage />} />
         <Route path="compare" element={<ComparePage />} />

@@ -247,6 +247,27 @@ export const statsApi = {
     ),
 }
 
+export interface TrackInfo {
+  id: string
+  track_no: number
+  frame_from: number
+  frame_to: number
+  hidden: boolean
+  team_id: string | null
+  team_confidence: number | null
+  player_id: string | null
+  number: number | null
+}
+
+export const tracksApi = {
+  list: (videoId: string) => request<TrackInfo[]>(`/videos/${videoId}/tracks`),
+  assign: (videoId: string, trackNo: number, teamId: string, number: number) =>
+    request<{ op: string; track_no: number; player_id: string }>(`/videos/${videoId}/track-edits`, {
+      method: 'POST',
+      body: JSON.stringify({ op: 'assign', payload: { track_no: trackNo, team_id: teamId, number } }),
+    }),
+}
+
 export const heatmapApi = {
   get: (videoId: string, trackId: string) =>
     request<{ heatmap: number[][] }>(

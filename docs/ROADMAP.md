@@ -108,7 +108,7 @@ uploaded, calibrated, processed and exported to xlsx.
 
 ### M7 — Track editor
 #### Part M7a — track list and assignment
-- [ ] Track list with thumbnails, filters, keyboard assignment (team + number).
+- [x] Track list with thumbnails, filters, keyboard assignment (team + number).
 #### Part M7b — merge/split/delete/undo, stats refresh
 - [ ] Merge, split at frame, delete/restore, undo; validation (no overlapping merges).
 - [ ] Edits trigger `stats` job; UI shows updated numbers.

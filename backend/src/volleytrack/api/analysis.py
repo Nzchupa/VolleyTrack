@@ -62,6 +62,14 @@ def list_tracks(video_id: str, db: Db, user: CurrentUser):
     tracks = tracks_service.list_tracks(db, user, video_id)
     if tracks is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "video not found")
+    from volleytrack.db.models import Player
+
+    player_ids = {t.player_id for t in tracks if t.player_id}
+    numbers = (
+        {p.id: p.number for p in db.scalars(select(Player).where(Player.id.in_(player_ids)))}
+        if player_ids
+        else {}
+    )
     return [
         {
             "id": t.id,
@@ -69,6 +77,10 @@ def list_tracks(video_id: str, db: Db, user: CurrentUser):
             "frame_from": t.frame_from,
             "frame_to": t.frame_to,
             "hidden": t.hidden,
+            "team_id": t.team_id,
+            "team_confidence": t.team_confidence,
+            "player_id": t.player_id,
+            "number": numbers.get(t.player_id),
         }
         for t in tracks
     ]

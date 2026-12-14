@@ -179,3 +179,19 @@ def test_event_stats_and_export(api, sample_video) -> None:
     exported = client.get(f"/api/events/{event_id}/export.xlsx")
     assert exported.status_code == 200
     assert exported.content[:2] == b"PK"  # xlsx is a zip archive
+
+
+def test_assign_track(api, sample_video) -> None:
+    client = api.client
+    _, video_id = _seed(api, sample_video)
+    team_id = client.post("/api/teams", json={"name": "A"}).json()["id"]
+
+    response = client.post(
+        f"/api/videos/{video_id}/track-edits",
+        json={"op": "assign", "payload": {"track_no": 1, "team_id": team_id, "number": 7}},
+    )
+    assert response.status_code == 201
+
+    track = client.get(f"/api/videos/{video_id}/tracks").json()[0]
+    assert track["number"] == 7
+    assert track["team_id"] == team_id
