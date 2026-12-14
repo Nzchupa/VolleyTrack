@@ -61,10 +61,10 @@ numbers and a rendered heatmap PNG for one player).
 
 ### M3 — Backend API, DB and worker
 #### Part M3a — models, CRUD, upload, streaming
-- [ ] All models + migrations (SPEC §4.1); owner-scoped repositories; services layer.
-- [ ] Teams/players, events, videos CRUD (SPEC §6) with tests incl. "other owner → 404".
-- [ ] Streaming multipart upload to Storage; creates video + `proxy` job.
-- [ ] `/videos/{id}/stream` with HTTP Range; `/frame`, `/thumb`.
+- [x] All models + migrations (SPEC §4.1); owner-scoped repositories; services layer.
+- [x] Teams/players, events, videos CRUD (SPEC §6) with tests incl. "other owner → 404".
+- [x] Streaming multipart upload to Storage; creates video + `proxy` job.
+- [x] `/videos/{id}/stream` with HTTP Range; `/frame`, `/thumb`.
 #### Part M3b — calibration endpoints and worker
 - [ ] Calibration endpoints incl. `preview` and `copy-from`.
 - [ ] Worker: job loop, atomic claim, `LocalGPUProcessor` calling `cv/`, chained jobs, cancel, retry,

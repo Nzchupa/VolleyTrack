@@ -13,6 +13,8 @@ import shutil
 from pathlib import Path
 from typing import IO, Protocol
 
+from volleytrack.core.config import get_settings
+
 
 class Storage(Protocol):
     """File operations keyed by a relative path within the storage root."""
@@ -68,3 +70,11 @@ class LocalStorage:
 
     def exists(self, key: str) -> bool:
         return self._resolve(key).exists()
+
+
+def get_storage() -> Storage:
+    """FastAPI dependency returning a ``LocalStorage`` rooted at ``DATA_DIR``.
+
+    DE: FastAPI-Dependency, die einen ``LocalStorage`` mit Wurzel ``DATA_DIR`` liefert.
+    """
+    return LocalStorage(get_settings().DATA_DIR)
