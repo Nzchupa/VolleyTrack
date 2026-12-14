@@ -173,3 +173,46 @@ export const settingsApi = {
   put: (values: Record<string, unknown>) =>
     request<Record<string, unknown>>('/settings', { method: 'PUT', body: JSON.stringify(values) }),
 }
+
+export interface Calibration {
+  video_id: string
+  frame_idx: number
+  points: Record<string, [number, number]>
+  homography: number[][]
+  reprojection_error_px: number
+  visible_polygon: number[][]
+  near_side_team_id: string | null
+}
+
+export interface CalibrationPreview {
+  homography: number[][]
+  reprojection_error_px: number
+  visible_polygon: number[][]
+  lines: number[][][]
+}
+
+export interface CalibrationInput {
+  frame_idx: number
+  points: Record<string, [number, number]>
+  width: number
+  height: number
+  near_side_team_id?: string | null
+}
+
+export const calibrationApi = {
+  get: (videoId: string) => request<Calibration>(`/videos/${videoId}/calibration`),
+  preview: (videoId: string, data: CalibrationInput) =>
+    request<CalibrationPreview>(`/videos/${videoId}/calibration/preview`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  save: (videoId: string, data: CalibrationInput) =>
+    request<Calibration>(`/videos/${videoId}/calibration`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    }),
+  copyFrom: (videoId: string, otherVideoId: string) =>
+    request<Calibration>(`/videos/${videoId}/calibration/copy-from/${otherVideoId}`, {
+      method: 'POST',
+    }),
+}

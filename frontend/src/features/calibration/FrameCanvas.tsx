@@ -9,6 +9,7 @@ interface FrameCanvasProps {
   src: string
   placedPoints: Record<string, PlacedPoint>
   selectedName: string | null
+  lines?: number[][][]
   onPlace: (x_px: number, y_px: number) => void
 }
 
@@ -22,7 +23,7 @@ function cssVar(name: string): string {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim()
 }
 
-export function FrameCanvas({ src, placedPoints, selectedName, onPlace }: FrameCanvasProps) {
+export function FrameCanvas({ src, placedPoints, selectedName, lines, onPlace }: FrameCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [image, setImage] = useState<HTMLImageElement | null>(null)
   const [transform, setTransform] = useState<Transform>({ scale: 1, ox: 0, oy: 0 })
@@ -77,8 +78,17 @@ export function FrameCanvas({ src, placedPoints, selectedName, onPlace }: FrameC
       ctx.lineTo(point.x_px, point.y_px + 10 / transform.scale)
       ctx.stroke()
     }
+    for (const line of lines ?? []) {
+      const [a, b] = line
+      ctx.strokeStyle = cssVar('--warning')
+      ctx.lineWidth = 2 / transform.scale
+      ctx.beginPath()
+      ctx.moveTo(a[0], a[1])
+      ctx.lineTo(b[0], b[1])
+      ctx.stroke()
+    }
     ctx.restore()
-  }, [image, transform, placedPoints])
+  }, [image, transform, placedPoints, lines])
 
   useEffect(() => {
     const canvas = canvasRef.current

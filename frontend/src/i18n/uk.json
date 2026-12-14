@@ -54,7 +54,12 @@
     "colorPrimary": "Основний колір",
     "colorLibero": "Колір ліберо",
     "isMine": "Моя команда",
-    "number": "№"
+    "number": "№",
+    "eyedropper": "Взяти колір з кадру"
+  },
+  "eyedropper": {
+    "video": "Відео",
+    "frame": "Кадр"
   },
   "events": {
     "create": "Нова подія",
@@ -112,6 +117,10 @@
     "frame": "Кадр",
     "court": "Майданчик",
     "placedCount": "Розставлено точок: {{count}}",
+    "error": "Похибка: {{value}} px",
+    "nearSideTeam": "Команда на ближньому боці",
+    "copyFrom": "Скопіювати з відео",
+    "copied": "Калібрування скопійовано",
     "points": {
       "corner_tl": "Кут зліва зверху",
       "corner_tr": "Кут справа зверху",

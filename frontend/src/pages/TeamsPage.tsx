@@ -11,6 +11,7 @@ import { Card } from '@/components/ui/card'
 import { Dialog } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { Eyedropper } from '@/features/teams/Eyedropper'
 import { playersApi, teamsApi, type Team } from '@/lib/api'
 
 interface TeamForm {
@@ -28,6 +29,7 @@ export default function TeamsPage() {
   const [open, setOpen] = useState(false)
   const [editing, setEditing] = useState<Team | null>(null)
   const [form, setForm] = useState<TeamForm>(EMPTY)
+  const [eyedropperOpen, setEyedropperOpen] = useState(false)
 
   const teams = useQuery({ queryKey: ['teams'], queryFn: teamsApi.list })
 
@@ -129,6 +131,9 @@ export default function TeamsPage() {
                 value={form.color_primary}
                 onChange={(event) => setForm({ ...form, color_primary: event.target.value })}
               />
+              <Button type="button" variant="outline" size="sm" onClick={() => setEyedropperOpen(true)}>
+                {t('teams.eyedropper')}
+              </Button>
             </div>
             <div className="space-y-2">
               <Label>{t('teams.colorLibero')}</Label>
@@ -158,6 +163,12 @@ export default function TeamsPage() {
           </div>
         </form>
       </Dialog>
+
+      <Eyedropper
+        open={eyedropperOpen}
+        onClose={() => setEyedropperOpen(false)}
+        onPick={(color) => setForm({ ...form, color_primary: color })}
+      />
     </div>
   )
 }

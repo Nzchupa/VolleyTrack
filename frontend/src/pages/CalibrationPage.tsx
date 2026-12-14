@@ -1,12 +1,16 @@
 import { useMemo, useState } from 'react'
 
-import { useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { useParams } from 'react-router-dom'
+import { toast } from 'sonner'
 
 import { CourtDiagram } from '@/features/calibration/CourtDiagram'
 import { FrameCanvas } from '@/features/calibration/FrameCanvas'
-import { videosApi } from '@/lib/api'
+import { Button } from '@/components/ui/button'
+import { Label } from '@/components/ui/label'
+import { Select } from '@/components/ui/select'
+import { calibrationApi, teamsApi, videosApi } from '@/lib/api'
 import { COURT_POINTS } from '@/lib/court'
 
 interface PlacedPoint {
@@ -15,21 +19,57 @@ interface PlacedPoint {
 }
 
 export default function CalibrationPage() {
-  const { videoId } = useParams<{ videoId: string }>()
+  const { eventId, videoId } = useParams<{ eventId: string; videoId: string }>()
   const { t } = useTranslation()
   const [frameIdx, setFrameIdx] = useState(0)
   const [selectedName, setSelectedName] = useState<string | null>(null)
   const [placedPoints, setPlacedPoints] = useState<Record<string, PlacedPoint>>({})
+  const [nearSideTeamId, setNearSideTeamId] = useState('')
 
   const video = useQuery({ queryKey: ['video', videoId], queryFn: () => videosApi.get(videoId!) })
+  const teams = useQuery({ queryKey: ['teams'], queryFn: teamsApi.list })
+  const eventVideos = useQuery({ queryKey: ['videos', eventId], queryFn: () => videosApi.list(eventId!) })
 
-  const maxFrames = useMemo(() => {
-    const duration = video.data?.duration_s ?? 0
-    const fps = video.data?.fps ?? 25
-    return Math.max(0, Math.round(duration * fps))
-  }, [video.data])
+  const width = video.data?.width ?? 1280
+  const height = video.data?.height ?? 720
+  const maxFrames = Math.max(0, Math.round((video.data?.duration_s ?? 0) * (video.data?.fps ?? 25)))
 
-  const frameUrl = `/api/videos/${videoId}/frame?idx=${frameIdx}`
+  const pointsDict = useMemo(() => {
+    const result: Record<string, [number, number]> = {}
+    for (const [name, point] of Object.entries(placedPoints)) {
+      result[name] = [point.x_px, point.y_px]
+    }
+    return result
+  }, [placedPoints])
+
+  const preview = useQuery({
+    queryKey: ['calibration-preview', videoId, pointsDict, width, height],
+    queryFn: () =>
+      calibrationApi.preview(videoId!, { frame_idx: frameIdx, points: pointsDict, width, height }),
+    enabled: Object.keys(pointsDict).length >= 4,
+  })
+
+  const save = useMutation({
+    mutationFn: () =>
+      calibrationApi.save(videoId!, {
+        frame_idx: frameIdx,
+        points: pointsDict,
+        width,
+        height,
+        near_side_team_id: nearSideTeamId || null,
+      }),
+    onSuccess: () => toast.success(t('common.saved')),
+    onError: (error) => toast.error(error.message),
+  })
+
+  const copyFrom = useMutation({
+    mutationFn: (otherVideoId: string) => calibrationApi.copyFrom(videoId!, otherVideoId),
+    onSuccess: () => toast.success(t('calibration.copied')),
+    onError: (error) => toast.error(error.message),
+  })
+
+  const error = preview.data?.reprojection_error_px
+  const otherVideos = (eventVideos.data ?? []).filter((item) => item.id !== videoId)
 
   function placePoint(x_px: number, y_px: number) {
     if (!selectedName) {
@@ -59,9 +99,10 @@ export default function CalibrationPage() {
           </div>
 
           <FrameCanvas
-            src={frameUrl}
+            src={`/api/videos/${videoId}/frame?idx=${frameIdx}`}
             placedPoints={placedPoints}
             selectedName={selectedName}
+            lines={preview.data?.lines}
             onPlace={placePoint}
           />
 
@@ -80,6 +121,63 @@ export default function CalibrationPage() {
                 {t(`calibration.points.${point.name}`)}
               </button>
             ))}
+          </div>
+
+          <div className="mt-4 flex flex-wrap items-center gap-4">
+            {error !== undefined && (
+              <span
+                className={
+                  error > 8 ? 'text-sm text-destructive' : 'text-sm text-muted-foreground'
+                }
+              >
+                {t('calibration.error', { value: error.toFixed(2) })}
+              </span>
+            )}
+            <div className="flex items-center gap-2">
+              <Label className="whitespace-nowrap">{t('calibration.nearSideTeam')}</Label>
+              <Select
+                className="w-44"
+                value={nearSideTeamId}
+                onChange={(event) => setNearSideTeamId(event.target.value)}
+              >
+                <option value="">{t('events.noTeam')}</option>
+                {teams.data?.map((team) => (
+                  <option key={team.id} value={team.id}>
+                    {team.name}
+                  </option>
+                ))}
+              </Select>
+            </div>
+          </div>
+
+          <div className="mt-4 flex flex-wrap items-center gap-2">
+            <Button
+              onClick={() => save.mutate()}
+              disabled={Object.keys(pointsDict).length < 4 || save.isPending}
+            >
+              {t('common.save')}
+            </Button>
+            {otherVideos.length > 0 && (
+              <>
+                <span className="text-sm text-muted-foreground">{t('calibration.copyFrom')}</span>
+                <Select
+                  className="w-44"
+                  defaultValue=""
+                  onChange={(event) => {
+                    if (event.target.value) {
+                      copyFrom.mutate(event.target.value)
+                    }
+                  }}
+                >
+                  <option value="">{t('events.noTeam')}</option>
+                  {otherVideos.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.original_filename}
+                    </option>
+                  ))}
+                </Select>
+              </>
+            )}
           </div>
         </div>
 
