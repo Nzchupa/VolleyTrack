@@ -110,8 +110,8 @@ uploaded, calibrated, processed and exported to xlsx.
 #### Part M7a — track list and assignment
 - [x] Track list with thumbnails, filters, keyboard assignment (team + number).
 #### Part M7b — merge/split/delete/undo, stats refresh
-- [ ] Merge, split at frame, delete/restore, undo; validation (no overlapping merges).
-- [ ] Edits trigger `stats` job; UI shows updated numbers.
+- [x] Merge, split at frame, delete/restore, undo; validation (no overlapping merges).
+- [x] Edits trigger `stats` job; UI shows updated numbers.
 **Accept:** owner fixes a typical ID switch and assigns all 12 players of a set in < 10 minutes.
 
 ### M8 — Comparison, export, media cleanup

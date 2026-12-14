@@ -37,6 +37,37 @@ export default function TrackEditorPage() {
     onError: (error) => toast.error(error.message),
   })
 
+  const [lastEditId, setLastEditId] = useState<string | null>(null)
+
+  const edit = useMutation({
+    mutationFn: (fn: () => Promise<{ id?: string }>) => fn(),
+    onSuccess: (result) => {
+      if (result?.id) {
+        setLastEditId(result.id)
+      }
+      queryClient.invalidateQueries({ queryKey: ['tracks', videoId] })
+    },
+    onError: (error) => toast.error(error.message),
+  })
+
+  function mergeWithNext() {
+    const index = filtered.findIndex((track) => track.track_no === selected)
+    const current = filtered[index]
+    const next = filtered[index + 1]
+    if (current && next) {
+      edit.mutate(() => tracksApi.merge(videoId!, [current.track_no, next.track_no]))
+    }
+  }
+
+  function splitAtMiddle() {
+    const track = filtered.find((item) => item.track_no === selected)
+    if (track) {
+      edit.mutate(() =>
+        tracksApi.split(videoId!, track.track_no, Math.round((track.frame_from + track.frame_to) / 2)),
+      )
+    }
+  }
+
   const filtered = (tracks.data ?? []).filter((track) => {
     if (filter === 'unassigned') return track.number == null
     if (filter === 'assigned') return track.number != null
@@ -146,6 +177,37 @@ export default function TrackEditorPage() {
           >
             {t('editor.assign')}
           </Button>
+
+          <div className="grid grid-cols-2 gap-2">
+            <Button
+              variant="outline"
+              disabled={selected == null}
+              onClick={() => edit.mutate(() => tracksApi.delete(videoId!, selected!))}
+            >
+              {t('editor.delete')}
+            </Button>
+            <Button
+              variant="outline"
+              disabled={selected == null}
+              onClick={() => edit.mutate(() => tracksApi.restore(videoId!, selected!))}
+            >
+              {t('editor.restore')}
+            </Button>
+            <Button variant="outline" disabled={selected == null} onClick={mergeWithNext}>
+              {t('editor.merge')}
+            </Button>
+            <Button variant="outline" disabled={selected == null} onClick={splitAtMiddle}>
+              {t('editor.split')}
+            </Button>
+            <Button
+              variant="outline"
+              className="col-span-2"
+              disabled={!lastEditId}
+              onClick={() => edit.mutate(() => tracksApi.undo(lastEditId!))}
+            >
+              {t('editor.undo')}
+            </Button>
+          </div>
         </div>
       </div>
     </div>

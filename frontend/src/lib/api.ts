@@ -266,6 +266,30 @@ export const tracksApi = {
       method: 'POST',
       body: JSON.stringify({ op: 'assign', payload: { track_no: trackNo, team_id: teamId, number } }),
     }),
+  merge: (videoId: string, trackNos: number[]) =>
+    request<{ id: string; op: string }>(`/videos/${videoId}/track-edits`, {
+      method: 'POST',
+      body: JSON.stringify({ op: 'merge', payload: { track_nos: trackNos } }),
+    }),
+  split: (videoId: string, trackNo: number, frameIdx: number) =>
+    request<{ id: string; op: string }>(`/videos/${videoId}/track-edits`, {
+      method: 'POST',
+      body: JSON.stringify({ op: 'split', payload: { track_no: trackNo, frame_idx: frameIdx } }),
+    }),
+  delete: (videoId: string, trackNo: number) =>
+    request<{ id: string; op: string }>(`/videos/${videoId}/track-edits`, {
+      method: 'POST',
+      body: JSON.stringify({ op: 'delete', payload: { track_no: trackNo } }),
+    }),
+  restore: (videoId: string, trackNo: number) =>
+    request<{ id: string; op: string }>(`/videos/${videoId}/track-edits`, {
+      method: 'POST',
+      body: JSON.stringify({ op: 'restore', payload: { track_no: trackNo } }),
+    }),
+  undo: (editId: string) =>
+    request<{ id: string; op: string; undone: boolean }>(`/track-edits/${editId}/undo`, {
+      method: 'POST',
+    }),
 }
 
 export const heatmapApi = {
