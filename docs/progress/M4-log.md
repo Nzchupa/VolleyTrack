@@ -31,3 +31,34 @@ cd frontend && pnpm install
 pnpm lint && pnpm typecheck && pnpm test && pnpm build   # all pass
 # against the backend (./scripts/dev.sh), create a team and an event in the UI
 ```
+
+## Part M4b
+
+Same branch (`feat/m4-frontend`). Two commits: API+components, screens.
+
+### What was done
+
+1. **Подія/Відео** — `EventPage` (header + tabs: Відео/Гравці/Розстановка/Розіграші) with a video tab:
+   list, upload with XHR progress bar, up/down reorder (`order_index`), process (preset) and delete.
+   Added `GET /events/{id}/videos` to the backend.
+2. **Черга** — jobs list with status badges, progress bar + stage text, cancel/retry, live updates via
+   the `/api/ws/jobs` WebSocket (falls back to the query cache).
+3. **Налаштування** — theme select + default preset (persisted via the settings API).
+
+### Assumptions
+
+- Reorder uses up/down buttons (not drag-and-drop) — a simpler, keyboard-friendly equivalent.
+- Upload uses `XMLHttpRequest` (fetch has no upload progress); the Vite proxy has `ws: true`.
+- Settings are stored with the convention `{ key: { value: … } }` to match the `Setting.value` JSON dict.
+
+### Known issues
+
+- Three `react-refresh/only-export-components` warnings (theme.tsx, button.tsx, badge.tsx) — harmless.
+
+### How to check this part
+
+```bash
+cd frontend && pnpm install
+pnpm lint && pnpm typecheck && pnpm test && pnpm build   # all pass (3 tests)
+# end-to-end (./scripts/dev.sh): team → event → upload → Черга shows the proxy job → video appears
+```
