@@ -43,9 +43,9 @@ resumes after Ctrl+C, debug render shows stable IDs; report includes measured fp
 
 ### M2 — Geometry, post-processing and stats (CLI)
 #### Part M2a — geometry and camera motion
-- [ ] `cv/geometry.py`: court model + point catalog, homography (DLT/RANSAC), reprojection error,
+- [x] `cv/geometry.py`: court model + point catalog, homography (DLT/RANSAC), reprojection error,
       projected court lines image, visible polygon (SPEC §5.2).
-- [ ] `cv/camera_motion.py` (SPEC §5.3).
+- [x] `cv/camera_motion.py` (SPEC §5.3).
 #### Part M2b — post-processing, rallies, stats, CLI
 - [ ] Filtering + referee hiding + jersey colour sampling + team assignment (SPEC §5.6).
 - [ ] `cv/postprocess.py`: edits application (pure function), interpolation, Savitzky–Golay, speed cap,
