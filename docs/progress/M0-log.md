@@ -55,3 +55,50 @@ uv run uvicorn volleytrack.main:app --reload --host 127.0.0.1 --port 8000
 #   curl http://127.0.0.1:8000/api/me      -> {"id":"…","username":"local","role":"admin"}
 uv run python ../scripts/check-gpu.py      # RTX 4050 + tiny YOLO inference
 ```
+
+## Part M0b
+
+Same branch (`feat/m0-project-setup`). Three commits, one per ROADMAP task.
+
+### What was done
+
+1. **Frontend** — Vite + React 18 + TypeScript + Tailwind v3 + shadcn/ui (Button). `tokens.css`
+   (DESIGN.md §1, dark default + light via `data-theme`). Theme toggle `dark/light/system` persisted in
+   localStorage; `react-i18next` with `uk.json`; app shell with desktop sidebar + mobile bottom bar;
+   five empty screens (`/`, `/teams`, `/compare`, `/queue`, `/settings`); Vite `/api` proxy.
+   Tests: `App.test.tsx` renders the Ukrainian shell (with a jsdom `matchMedia`/`localStorage` stub).
+2. **Scripts** — `scripts/dev.sh` (alembic upgrade → api + worker stub + frontend, Ctrl+C stops all);
+   `scripts/create-sample-video.py` (moving rectangles on a court → H.264 MP4 via ffmpeg, stdlib-only);
+   `backend/src/volleytrack/worker/__main__.py` (no-op stub until M3).
+3. **CI** — `.github/workflows/ci.yml`: backend (uv sync --locked → ruff + pytest, no CUDA) and
+   frontend (pnpm install --frozen-lockfile → lint/typecheck/test/build).
+
+### Assumptions
+
+- **React 18 / React Router v6** (per CLAUDE.md §2), not React 19 / Router v7.
+- **pnpm 12.29.0** pinned via `packageManager` (matches the owner's env); pnpm 12 reads the
+  `allowBuilds` key from `pnpm-workspace.yaml` (not `onlyBuiltDependencies`), so esbuild is approved there.
+- **Tailwind v3 + CSS variables** for a stable non-interactive shadcn setup; shadcn semantic colours
+  (primary/background/destructive/…) map to the DESIGN tokens in `tailwind.config.ts`.
+- **Theme** = `data-theme` on `<html>`; `system` resolves via `prefers-color-scheme`.
+- **create-sample-video.py** is stdlib + ffmpeg only (no numpy/opencv), so it runs on the core venv.
+- **CI Node 22** (LTS), matching pnpm 12's requirements.
+
+### Known issues
+
+- Two `react-refresh/only-export-components` warnings (theme.tsx mixes a Provider+hook; button.tsx
+  exports `buttonVariants`). Harmless — lint passes.
+- react-router v6 prints future-flag warnings in tests.
+
+### How to check this part
+
+```bash
+cd frontend && pnpm install
+pnpm lint && pnpm typecheck && pnpm test && pnpm build
+
+./scripts/dev.sh                 # starts api + worker + frontend; Ctrl+C stops all
+#   open http://127.0.0.1:5173  -> Ukrainian shell, theme toggle works
+#   curl http://127.0.0.1:5173/api/me  -> {"username":"local",...}
+
+cd backend && uv run python ../scripts/create-sample-video.py   # -> data/samples/sample.mp4
+```
