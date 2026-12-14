@@ -96,3 +96,53 @@ class VideoOut(BaseModel):
     codec: str | None
     size_bytes: int | None
     media_deleted: bool
+
+
+class CalibrationPreviewRequest(BaseModel):
+    points: dict[str, tuple[float, float]]
+    width: int
+    height: int
+
+
+class CalibrationPreviewResponse(BaseModel):
+    homography: list[list[float]]
+    reprojection_error_px: float
+    visible_polygon: list[list[float]]
+    lines: list[list[list[float]]]
+
+
+class CalibrationSaveRequest(BaseModel):
+    frame_idx: int
+    points: dict[str, tuple[float, float]]
+    width: int
+    height: int
+    near_side_team_id: str | None = None
+
+
+class CalibrationOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    video_id: str
+    frame_idx: int
+    points: dict
+    homography: list
+    reprojection_error_px: float
+    visible_polygon: list
+    near_side_team_id: str | None
+
+
+class ProcessRequest(BaseModel):
+    preset: str = "balanced"
+
+
+class JobOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    video_id: str
+    kind: str
+    preset: str | None
+    status: str
+    progress: float
+    stage: str | None
+    error: str | None
