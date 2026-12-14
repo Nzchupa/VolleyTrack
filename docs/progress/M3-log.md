@@ -40,3 +40,41 @@ uv run alembic upgrade head
 uv run ruff check . && uv run ruff format --check .
 uv run pytest -q                              # 55 passed
 ```
+
+## Part M3b
+
+Same branch (`feat/m3-api-db`). Three commits: calibration, worker, tests.
+
+### What was done
+
+1. **Calibration endpoints** — `GET/PUT /videos/{id}/calibration`, `POST /videos/{id}/calibration/preview`
+   (points → homography/error/polygon/lines), `POST /videos/{id}/calibration/copy-from/{other}`. The
+   service computes the homography (RANSAC/DLT) + reprojection error + visible polygon via `cv/geometry`.
+2. **Worker** — `worker/loop.py` (poll + atomic claim + stuck-job recovery), `worker/processor.py`
+   (`Processor` protocol + `LocalGPUProcessor` calling `cv/` for proxy/detect/track/postprocess/stats),
+   `worker/__main__.py`. Jobs endpoints (`GET /jobs`, `GET/POST /jobs/{id}/cancel|retry`), `POST
+   /videos/{id}/process` (enqueues detect→track→postprocess→stats), and a polling `/ws/jobs`.
+
+### Assumptions
+
+- `PUT /calibration` receives points + frame_idx + width/height (+ near-side team) and computes the
+  homography/error/polygon server-side.
+- `POST /process` enqueues four jobs in order; the preset is stored on the detect and track jobs (the
+  track step needs the stride for `frame_rate = fps / stride`).
+- `/ws/jobs` polls the DB every 1 s (the worker is a separate process, so it cannot push directly).
+- post-processing uses the stored calibration and an empty edit list; track edits are wired in M3c.
+
+### Known issues
+
+- Downstream jobs are not auto-cancelled when a job fails (they fail on missing inputs).
+- `/frame` still uses the original fps; the proxy fps is written by the proxy job.
+
+### How to check this part
+
+```bash
+cd backend && uv sync
+uv run alembic upgrade head
+uv run ruff check . && uv run ruff format --check .
+uv run pytest -q                              # 59 passed
+uv run python -c "import volleytrack.worker.processor"   # imports without the gpu extra
+```
