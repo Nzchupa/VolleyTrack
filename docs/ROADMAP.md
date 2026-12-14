@@ -16,7 +16,7 @@ Tick `[x]` when a task meets its acceptance criteria and all checks pass.
       (`MODE`, `DATA_DIR`, `DATABASE_URL`, `HOST=127.0.0.1`, `PORT`), structured logging.
 - [x] SQLAlchemy base, Alembic initialised, first migration with `users` + seed user `local`.
 - [x] `get_current_user` dependency (returns `local` in `MODE=local`), `/api/me`.
-- [ ] `Storage` protocol + `LocalStorage`.
+- [x] `Storage` protocol + `LocalStorage`.
 - [ ] PyTorch with CUDA wheels via uv index (cu12x); `scripts/check-gpu.py` prints device + runs a
       tiny YOLO inference.
 #### Part M0b — frontend, scripts, CI
