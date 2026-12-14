@@ -102,3 +102,44 @@ def delete_video(db: Session, user: User, storage: Storage, video_id: str) -> bo
         return False
     storage.delete_tree(video.storage_dir)
     return videos_repo.delete_video(db, user.id, video_id)
+
+
+def delete_media(db: Session, user: User, storage: Storage, video_id: str) -> Video | None:
+    """Remove the media files but keep statistics (SPEC §4.2)."""
+    video = videos_repo.get_video(db, user.id, video_id)
+    if video is None:
+        return None
+    for key in (
+        original_key(video),
+        proxy_key(video),
+        thumb_key(video),
+        f"{video.storage_dir}/calib_frame.jpg",
+    ):
+        if storage.exists(key):
+            storage.delete_tree(key)
+    video.media_deleted = True
+    db.commit()
+    db.refresh(video)
+    return video
+
+
+def _dir_size(path: Path) -> int:
+    if not path.exists():
+        return 0
+    if path.is_file():
+        return path.stat().st_size
+    return sum(f.stat().st_size for f in path.rglob("*") if f.is_file())
+
+
+def storage_usage(db: Session, user: User, storage: Storage) -> dict:
+    """Per-event storage usage (SPEC §9.8)."""
+    result: list[dict] = []
+    total = 0
+    for event in events_repo.list_events(db, user.id):
+        videos = videos_repo.list_videos(db, user.id, event.id)
+        size = sum(_dir_size(storage.path_for(video.storage_dir)) for video in videos)
+        total += size
+        result.append(
+            {"event_id": event.id, "title": event.title, "size_bytes": size, "videos": len(videos)}
+        )
+    return {"total_bytes": total, "events": result}

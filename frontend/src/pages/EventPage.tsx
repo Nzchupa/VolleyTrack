@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react'
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowDown, ArrowUp, Play, Trash2, Upload } from 'lucide-react'
+import { ArrowDown, ArrowUp, Download, Play, Trash2, Upload } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { toast } from 'sonner'
@@ -14,7 +14,7 @@ import { FormationTab } from '@/features/analysis/FormationTab'
 import { PlayersTab } from '@/features/analysis/PlayersTab'
 import { RalliesTab } from '@/features/analysis/RalliesTab'
 import { PlayerView } from '@/features/player/PlayerView'
-import { eventsApi, videosApi, type Video } from '@/lib/api'
+import { downloadExport, eventsApi, videosApi, type Video } from '@/lib/api'
 
 export default function EventPage() {
   const { eventId } = useParams<{ eventId: string }>()
@@ -49,10 +49,19 @@ export default function EventPage() {
             {[event.data?.date, event.data?.location].filter(Boolean).join(' · ') || '—'}
           </p>
         </div>
-        <Button variant="ghost" onClick={() => remove.mutate()} disabled={remove.isPending}>
-          <Trash2 size={16} />
-          {t('common.delete')}
-        </Button>
+        <div className="flex gap-2">
+          <Button
+            variant="outline"
+            onClick={() => downloadExport(eventId!).catch((error) => toast.error(error.message))}
+          >
+            <Download size={16} />
+            {t('event.export')}
+          </Button>
+          <Button variant="ghost" onClick={() => remove.mutate()} disabled={remove.isPending}>
+            <Trash2 size={16} />
+            {t('common.delete')}
+          </Button>
+        </div>
       </div>
 
       <div className="mt-4">
@@ -108,6 +117,15 @@ function VideoTab({ eventId }: { eventId: string }) {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['videos', eventId] })
       toast.success(t('common.deleted'))
+    },
+    onError: (error) => toast.error(error.message),
+  })
+
+  const deleteMedia = useMutation({
+    mutationFn: (id: string) => videosApi.deleteMedia(id),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['videos', eventId] })
+      toast.success(t('event.mediaDeleted'))
     },
     onError: (error) => toast.error(error.message),
   })
@@ -212,6 +230,19 @@ function VideoTab({ eventId }: { eventId: string }) {
                 <Button size="sm" variant="secondary" onClick={() => process.mutate(video.id)}>
                   {t('event.process')}
                 </Button>
+                {!video.media_deleted && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      if (window.confirm(t('event.confirmDeleteMedia'))) {
+                        deleteMedia.mutate(video.id)
+                      }
+                    }}
+                  >
+                    {t('event.deleteMedia')}
+                  </Button>
+                )}
                 <button
                   type="button"
                   onClick={() => remove.mutate(video.id)}

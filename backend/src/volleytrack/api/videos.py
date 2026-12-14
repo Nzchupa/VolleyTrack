@@ -82,6 +82,14 @@ def delete_video(video_id: str, db: Db, user: CurrentUser, storage: StorageDep) 
         raise HTTPException(status.HTTP_404_NOT_FOUND, "video not found")
 
 
+@router.delete("/videos/{video_id}/media", response_model=schemas.VideoOut)
+def delete_media(video_id: str, db: Db, user: CurrentUser, storage: StorageDep):
+    video = videos_service.delete_media(db, user, storage, video_id)
+    if video is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "video not found")
+    return video
+
+
 @router.get("/videos/{video_id}/stream")
 def stream_video(video_id: str, db: Db, user: CurrentUser, storage: StorageDep):
     video = _get_video_or_404(db, user, video_id)

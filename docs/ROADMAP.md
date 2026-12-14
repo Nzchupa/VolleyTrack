@@ -118,8 +118,8 @@ uploaded, calibrated, processed and exported to xlsx.
 #### Part M8a — comparison screen
 - [x] **Порівняння** screen with charts (SPEC §9.6, §5.10).
 #### Part M8b — Excel download, media cleanup
-- [ ] Excel export button + download.
-- [ ] "Видалити медіа, залишити статистику" with confirmation; storage usage in settings.
+- [x] Excel export button + download.
+- [x] "Видалити медіа, залишити статистику" with confirmation; storage usage in settings.
 **Accept:** two processed events compare correctly; xlsx opens in Excel/LibreOffice with all 5 sheets.
 
 ### M9 — Hardening and v1.0
