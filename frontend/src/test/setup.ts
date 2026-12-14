@@ -1,5 +1,13 @@
 import '@testing-library/jest-dom/vitest'
 
+import { vi } from 'vitest'
+
+// jsdom does not implement fetch; stub it so TanStack Query calls resolve to empty data.
+vi.stubGlobal(
+  'fetch',
+  vi.fn(async () => ({ ok: true, status: 200, json: async () => [] })),
+)
+
 // jsdom does not reliably expose localStorage (opaque-origin); provide a stub.
 const localStorageStore = new Map<string, string>()
 Object.defineProperty(window, 'localStorage', {

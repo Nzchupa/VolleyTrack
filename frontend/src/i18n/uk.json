@@ -15,6 +15,15 @@
     "system": "Як у системі",
     "toggle": "Змінити тему"
   },
+  "common": {
+    "cancel": "Скасувати",
+    "save": "Зберегти",
+    "saved": "Збережено",
+    "deleted": "Видалено",
+    "edit": "Редагувати",
+    "delete": "Видалити",
+    "loading": "Завантаження…"
+  },
   "pages": {
     "events": {
       "title": "Події",
@@ -37,5 +46,29 @@
     "settings": {
       "title": "Налаштування"
     }
+  },
+  "teams": {
+    "create": "Нова команда",
+    "edit": "Редагувати команду",
+    "name": "Назва",
+    "colorPrimary": "Основний колір",
+    "colorLibero": "Колір ліберо",
+    "isMine": "Моя команда",
+    "number": "№"
+  },
+  "events": {
+    "create": "Нова подія",
+    "edit": "Редагувати подію",
+    "kind": "Тип",
+    "kindMatch": "Матч",
+    "kindTraining": "Тренування",
+    "titleField": "Назва",
+    "date": "Дата",
+    "location": "Місце",
+    "teamA": "Команда A",
+    "teamB": "Команда B",
+    "search": "Пошук…",
+    "allKinds": "Усі типи",
+    "noTeam": "—"
   }
 }
