@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Pencil, Plus, Trash2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
+import { Link } from 'react-router-dom'
 import { toast } from 'sonner'
 
 import { Badge } from '@/components/ui/badge'
@@ -140,7 +141,9 @@ export default function EventsPage() {
             <Card key={event.id} className="flex items-center gap-3">
               <div className="w-24 shrink-0 text-sm text-muted-foreground">{event.date ?? '—'}</div>
               <div className="min-w-0 flex-1">
-                <div className="truncate font-semibold">{event.title}</div>
+                <Link to={`/events/${event.id}`} className="truncate font-semibold hover:underline">
+                  {event.title}
+                </Link>
                 <div className="truncate text-sm text-muted-foreground">
                   {event.location ?? ''}
                   {event.location && (event.team_a_id || event.team_b_id) ? ' · ' : ''}

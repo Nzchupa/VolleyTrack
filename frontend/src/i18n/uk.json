@@ -70,5 +70,40 @@
     "search": "Пошук…",
     "allKinds": "Усі типи",
     "noTeam": "—"
+  },
+  "event": {
+    "tabs": {
+      "videos": "Відео",
+      "players": "Гравці",
+      "formation": "Розстановка",
+      "rallies": "Розіграші"
+    },
+    "upload": "Завантажити відео",
+    "process": "Обробити",
+    "processQueued": "Додано до черги",
+    "moveUp": "Вгору",
+    "moveDown": "Вниз",
+    "noVideos": "Ще немає відео",
+    "comingSoon": "Цей розділ зʼявиться в наступних версіях"
+  },
+  "job": {
+    "kind": {
+      "proxy": "Проксі",
+      "detect": "Детекція",
+      "track": "Трекінг",
+      "postprocess": "Постобробка",
+      "stats": "Статистика"
+    },
+    "cancel": "Скасувати",
+    "retry": "Повторити"
+  },
+  "preset": {
+    "fast": "Швидкий",
+    "balanced": "Збалансований",
+    "accurate": "Точний"
+  },
+  "settings": {
+    "theme": "Тема",
+    "defaultPreset": "Пресет за замовчуванням"
   }
 }
