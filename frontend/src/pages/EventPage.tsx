@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react'
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowDown, ArrowUp, Trash2, Upload } from 'lucide-react'
+import { ArrowDown, ArrowUp, Play, Trash2, Upload } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { toast } from 'sonner'
@@ -10,6 +10,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Progress } from '@/components/ui/progress'
 import { Tabs } from '@/components/ui/tabs'
+import { PlayerView } from '@/features/player/PlayerView'
 import { eventsApi, videosApi, type Video } from '@/lib/api'
 
 export default function EventPage() {
@@ -79,6 +80,7 @@ function VideoTab({ eventId }: { eventId: string }) {
   const fileRef = useRef<HTMLInputElement>(null)
   const [uploading, setUploading] = useState(false)
   const [progress, setProgress] = useState(0)
+  const [selectedVideoId, setSelectedVideoId] = useState<string | null>(null)
 
   const videos = useQuery({ queryKey: ['videos', eventId], queryFn: () => videosApi.list(eventId) })
 
@@ -185,6 +187,14 @@ function VideoTab({ eventId }: { eventId: string }) {
                   </div>
                 </div>
                 <Badge variant={STATUS_VARIANT[video.status] ?? 'muted'}>{video.status}</Badge>
+                <button
+                  type="button"
+                  onClick={() => setSelectedVideoId(video.id)}
+                  className="rounded-md p-1 hover:bg-accent"
+                  aria-label={t('event.play')}
+                >
+                  <Play size={16} />
+                </button>
                 <Link
                   to={`/events/${eventId}/videos/${video.id}/calibrate`}
                   className="inline-flex h-9 items-center rounded-md bg-secondary px-3 text-sm hover:bg-secondary/80"
@@ -210,6 +220,8 @@ function VideoTab({ eventId }: { eventId: string }) {
           <p className="text-muted-foreground">{t('event.noVideos')}</p>
         </div>
       )}
+
+      {selectedVideoId && <PlayerView videoId={selectedVideoId} />}
     </div>
   )
 }
