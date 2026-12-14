@@ -5,6 +5,9 @@ DE: Gemeinsame pytest-Fixtures.
 
 from __future__ import annotations
 
+import subprocess
+from pathlib import Path
+
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
@@ -57,3 +60,31 @@ def db_session(db_engine) -> Session:
     session = factory()
     yield session
     session.close()
+
+
+@pytest.fixture
+def sample_video(tmp_path) -> Path:
+    """A tiny synthetic MP4 (ffmpeg testsrc, 25 frames) — no network, no GPU."""
+    path = tmp_path / "sample.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=320x240:rate=25",
+            "-frames:v",
+            "25",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-movflags",
+            "+faststart",
+            str(path),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    return path

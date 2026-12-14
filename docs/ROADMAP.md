@@ -30,14 +30,14 @@ returns `local`; `check-gpu.py` shows the RTX 4050; CI green.
 
 ### M1 — CV core (CLI, no DB)
 #### Part M1a — ingest and detection
-- [ ] `cv/ingest.py`: ffprobe metadata, proxy transcode (SPEC §5.1), thumb, frame extraction.
-- [ ] `cv/detect.py`: `Detector` protocol, `UltralyticsDetector`, `FakeDetector` (for tests);
+- [x] `cv/ingest.py`: ffprobe metadata, proxy transcode (SPEC §5.1), thumb, frame extraction.
+- [x] `cv/detect.py`: `Detector` protocol, `UltralyticsDetector`, `FakeDetector` (for tests);
       presets table (SPEC §5.4); batched reading thread; chunked Parquet + checkpoint/resume.
 #### Part M1b — tracking, CLI, end-to-end tests
-- [ ] `cv/track.py`: ByteTrack pass from detection parts → `tracks_raw.parquet`.
-- [ ] `vt` CLI (Typer): `vt ingest`, `vt detect --preset`, `vt track`, `vt debug-render`
+- [x] `cv/track.py`: ByteTrack pass from detection parts → `tracks_raw.parquet`.
+- [x] `vt` CLI (Typer): `vt ingest`, `vt detect --preset`, `vt track`, `vt debug-render`
       (dev-only annotated MP4 to eyeball tracking; not a product feature).
-- [ ] Tests: synthetic video + FakeDetector end-to-end; resume after simulated crash; VFR input.
+- [x] Tests: synthetic video + FakeDetector end-to-end; resume after simulated crash; VFR input.
 **Accept:** on one SportsMOT volleyball clip and one owner video: proxy plays in Chrome, detection
 resumes after Ctrl+C, debug render shows stable IDs; report includes measured fps per preset.
 
