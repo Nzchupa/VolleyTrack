@@ -10,6 +10,9 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Progress } from '@/components/ui/progress'
 import { Tabs } from '@/components/ui/tabs'
+import { FormationTab } from '@/features/analysis/FormationTab'
+import { PlayersTab } from '@/features/analysis/PlayersTab'
+import { RalliesTab } from '@/features/analysis/RalliesTab'
 import { PlayerView } from '@/features/player/PlayerView'
 import { eventsApi, videosApi, type Video } from '@/lib/api'
 
@@ -56,11 +59,10 @@ export default function EventPage() {
         <Tabs tabs={tabs} value={tab} onChange={setTab} />
       </div>
 
-      {tab === 'videos' ? (
-        <VideoTab eventId={eventId!} />
-      ) : (
-        <p className="mt-6 text-muted-foreground">{t('event.comingSoon')}</p>
-      )}
+      {tab === 'videos' && <VideoTab eventId={eventId!} />}
+      {tab === 'players' && <PlayersTab eventId={eventId!} />}
+      {tab === 'formation' && <FormationTab eventId={eventId!} />}
+      {tab === 'rallies' && <RalliesTab eventId={eventId!} />}
     </div>
   )
 }

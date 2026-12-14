@@ -228,6 +228,32 @@ export const positionsApi = {
     request<PositionsFrame>(`/videos/${videoId}/positions?from_s=${from_s}&to_s=${to_s}`),
 }
 
+export interface PlayerStats {
+  track_id: string
+  visible_s: number
+  distance_m: number
+  distance_per_min: number
+  avg_speed_mps: number
+  max_speed_mps: number
+  sprints: number
+  zones_pct: Record<number, number>
+  videos?: number
+}
+
+export const statsApi = {
+  event: (eventId: string) =>
+    request<{ event_id: string; videos: number; players: Record<string, PlayerStats> }>(
+      `/events/${eventId}/stats`,
+    ),
+}
+
+export const heatmapApi = {
+  get: (videoId: string, trackId: string) =>
+    request<{ heatmap: number[][] }>(
+      `/videos/${videoId}/heatmap?track_id=${encodeURIComponent(trackId)}`,
+    ),
+}
+
 export const ralliesApi = {
   list: (videoId: string) => request<Rally[]>(`/videos/${videoId}/rallies`),
   create: (videoId: string, frame_start: number, frame_end: number) =>

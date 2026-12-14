@@ -7,12 +7,14 @@ from __future__ import annotations
 
 from typing import Annotated
 
+import pyarrow.parquet as pq
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from volleytrack.core.auth import get_current_user
 from volleytrack.core.storage import Storage, get_storage
+from volleytrack.cv.stats import heatmap as compute_heatmap
 from volleytrack.db.models import Track, User, Video
 from volleytrack.db.session import get_db
 from volleytrack.services import analysis as analysis_service
@@ -70,6 +72,17 @@ def list_tracks(video_id: str, db: Db, user: CurrentUser):
         }
         for t in tracks
     ]
+
+
+@router.get("/videos/{video_id}/heatmap")
+def video_heatmap(video_id: str, track_id: str, db: Db, user: CurrentUser, storage: StorageDep):
+    video = _video_or_404(db, user, video_id)
+    positions_path = storage.path_for(f"{video.storage_dir}/positions.parquet")
+    if not positions_path.exists():
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "positions not ready")
+    rows = pq.read_table(positions_path).to_pylist()
+    track_rows = [row for row in rows if row["track_id"] == track_id]
+    return {"heatmap": compute_heatmap(track_rows).tolist()}
 
 
 @router.get("/tracks/{track_id}/thumb")
