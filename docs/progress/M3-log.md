@@ -78,3 +78,37 @@ uv run ruff check . && uv run ruff format --check .
 uv run pytest -q                              # 59 passed
 uv run python -c "import volleytrack.worker.processor"   # imports without the gpu extra
 ```
+
+## Part M3c
+
+Same branch (`feat/m3-api-db`). Two commits: endpoints + Excel, tests + smoke script.
+
+### What was done
+
+1. **Analysis endpoints** — `GET /videos/{id}/overlay` + `/positions` (windowed), `/tracks` (list),
+   `/tracks/{id}/thumb`. **Track edits** (`POST /videos/{id}/track-edits`, `POST /track-edits/{id}/undo`),
+   **rallies CRUD**, **settings** (`GET/PUT /settings`), **stats** (`GET /events/{id}/stats`,
+   `GET /players/{id}/stats`, `GET /compare`).
+2. **Excel export** — `GET /events/{id}/export.xlsx` builds the 5-sheet workbook (SPEC §5.11) via
+   openpyxl. The worker now also populates the `tracks` and `rallies` tables.
+3. **`scripts/api-smoke.sh`** — HTTP flow upload → calibrate → process → export (Accept criteria).
+
+### Assumptions
+
+- Overlay returns pixel boxes from `tracks_raw.parquet`; positions return metres from `positions.parquet`.
+- The `tracks`/`rallies` tables are populated by the worker during postprocess/stats.
+- Player→track assignment is not wired yet, so `GET /players/{id}/stats` and `GET /compare` return empty
+  shells (filled in M7/M8); `event_stats` aggregates the per-video `stats.json`.
+
+### Known issues
+
+- Overlay's `tracks` metadata map is empty until track assignment exists.
+- `GET /tracks/{id}/thumb` needs the proxy and a populated `tracks` table.
+
+### How to check this part
+
+```bash
+cd backend && uv sync
+uv run ruff check . && uv run ruff format --check . && uv run pytest -q   # 63 passed
+./scripts/api-smoke.sh                                                    # full HTTP flow (needs GPU)
+```
