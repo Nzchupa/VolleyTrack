@@ -41,3 +41,55 @@ uv run ruff check . && uv run ruff format --check .
 uv run pytest -q                              # 21 passed (no GPU/network)
 uv run python -c "import volleytrack.cv.detect"   # imports without the gpu extra
 ```
+
+## Part M1b
+
+Same branch (`feat/m1-cv-core`). Three commits: ByteTrack+render, CLI, tests.
+
+### What was done
+
+1. **`cv/track.py`** — `track_video` runs supervision ByteTrack over `detections/part-*.parquet` and
+   writes `tracks_raw.parquet` (SPEC §5.5). **`cv/render.py`** — `debug_render` draws boxes + track IDs
+   over a video (dev-only).
+2. **`cv/cli.py`** — Typer `vt` command: `vt ingest`, `vt detect --preset`, `vt track --frame-rate`,
+   `vt debug-render`; registered as a console script in `pyproject.toml`.
+3. **Tests** — `test_track.py` (FakeDetector → ByteTrack stable-ID + debug-render smoke), `test_cli.py`
+   (Typer CliRunner), VFR ingest test in `test_ingest.py`.
+
+### Assumptions / deviations
+
+- **supervision pinned to `>=0.24,<0.25`.** supervision ≥ 0.25 removed ByteTrack entirely; 0.24.x is the
+  last release that ships it, so this keeps the documented "supervision ByteTrack" stack. Verified
+  0.24.0's ByteTrack works with the current numpy/opencv.
+- `frame_rate` passed to ByteTrack is `proxy fps / stride` (SPEC §5.5). A processed frame with zero
+  detections is absent from the parquet and is not fed as an empty frame — a minor accuracy limitation
+  for heavily occluded clips.
+- `debug-render` writes via OpenCV `VideoWriter` (tries `avc1` then `mp4v`).
+
+### Known issues
+
+- ultralytics 8.4 prints `'half' is deprecated, use 'quantize'` (harmless; fp16 still applied).
+- `detect_video` timer includes first-batch CUDA warmup, so short clips under-report steady-state fps.
+
+### Measured fps per preset (synthetic 640×360 video, 0 persons, cold start)
+
+| Preset | Model | imgsz | stride | frames | fps |
+|---|---|---|---|---|---|
+| fast | yolo11n | 960 | 2 | 188 | 13.4 |
+| balanced | yolo11s | 1280 | 1 | 375 | 19.8 |
+| accurate | yolo11m | 1280 | 1 | 375 | 16.8 |
+
+Real-video (SportsMOT + owner clip) numbers are part of the manual Accept check.
+
+### How to check this part
+
+```bash
+cd backend && uv sync --extra gpu
+uv run ruff check . && uv run ruff format --check . && uv run pytest -q   # 27 passed
+uv run vt --help
+uv run python ../scripts/create-sample-video.py                          # data/samples/sample.mp4
+uv run vt ingest data/samples/sample.mp4 /tmp/proxy.mp4
+uv run vt detect /tmp/proxy.mp4 /tmp/det --preset balanced
+uv run vt track /tmp/det /tmp/tracks.parquet --frame-rate 25
+uv run vt debug-render /tmp/proxy.mp4 /tmp/tracks.parquet /tmp/annotated.mp4
+```
