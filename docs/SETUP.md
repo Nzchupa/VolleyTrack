@@ -36,6 +36,7 @@ uv --version
 Node.js: встанови nvm за інструкцією на github.com/nvm-sh/nvm, потім:
 ```bash
 nvm install --lts
+npm install -g corepack         # з Node 25+ corepack не входить у комплект
 corepack enable                 # вмикає pnpm
 pnpm --version
 ```
@@ -47,18 +48,23 @@ git config --global user.email "твій@email"
 gh auth login
 ```
 
-Claude Code: встанови **всередині Ubuntu** за офіційною інструкцією (docs.claude.com) і перевір,
-що команда `claude` запускається в терміналі Ubuntu.
+Claude Code: встанови **всередині Ubuntu** і перевір, що `claude` запускається:
+```bash
+curl -fsSL https://claude.ai/install.sh | bash
+claude --version
+```
+Модель: або вхід через підписку Claude (`/login`), або DeepSeek через `~/.claude/settings.json`
+(блок `env` з `ANTHROPIC_BASE_URL=https://api.deepseek.com/anthropic`, `ANTHROPIC_AUTH_TOKEN`,
+`ANTHROPIC_MODEL=deepseek-v4-pro[1m]`; див. інструкцію DeepSeek для Claude Code). Ключ живе лише
+в цьому файлі, ніколи в репозиторії.
 
 ## 3. Репозиторій
 
+Репозиторій уже є на GitHub, тому клонуємо його у файлову систему WSL (не в `/mnt/c` чи `/mnt/d`,
+там усе в рази повільніше):
 ```bash
 mkdir -p ~/projects && cd ~/projects
-unzip /mnt/c/Users/<ти>/Downloads/volleytrack-docs.zip   # архів зі скачаних у Windows
-cd volleytrack
-git init -b main
-git add . && git commit -m "docs: initial specification"
-gh repo create volleytrack --public --source=. --push
+gh repo clone Nzchupa/VolleyTrack volleytrack
 ```
 
 Файли WSL у провіднику Windows: `\\wsl$\Ubuntu-24.04\home\<користувач>\projects\volleytrack`.
@@ -77,14 +83,21 @@ cd ~/projects/volleytrack
 claude
 ```
 
-Перший запит:
-> Прочитай CLAUDE.md і всі файли в docs/. Виконай мілестоун M0 з docs/ROADMAP.md за правилами
-> CLAUDE.md §8. Наприкінці відкрий PR і зупинись.
+Кожен мілестоун розбитий на частини (M0a, M0b, …, див. ROADMAP). **Одна сесія = одна частина.**
+Перед кожною частиною починай нову сесію (`/clear` або новий `claude`).
 
-Після кожного мілестоуну:
+Запит для частини:
+> Прочитай CLAUDE.md і всі файли в docs/. Виконай частину M0a з docs/ROADMAP.md за правилами
+> CLAUDE.md §8 і зупинись.
+
+Після кожної частини:
+1. Прочитай новий розділ у `docs/progress/M<N>-log.md` і перевір команди звідти.
+2. Наступний запит: «Виконай частину M<N>b …».
+
+Після останньої частини мілестоуну:
 1. Прочитай `docs/progress/M<N>-report.md` (розділ «how to verify»).
 2. Перевір руками, що працює.
 3. Змердж PR на GitHub (`gh pr merge`), потім `git checkout main && git pull`.
-4. Наступний запит: «Виконай M<N+1> …».
+4. Наступний запит: «Виконай частину M<N+1>a …».
 
 Застосунок відкривається у браузері Windows: http://localhost:5173.
