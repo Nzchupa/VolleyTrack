@@ -219,3 +219,19 @@ def test_merge_tracks_validation(api, sample_video) -> None:
         json={"op": "merge", "payload": {"track_nos": [1, 3]}},
     )
     assert overlapping.status_code == 409
+
+
+def test_compare_events(api, sample_video) -> None:
+    client = api.client
+    event1, _ = _seed(api, sample_video)
+    event2, _ = _seed(api, sample_video)
+
+    response = client.get(
+        "/api/compare", params=[("event_ids", event1), ("event_ids", event2)]
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert len(data["events"]) == 2
+    assert len(data["players"]) == 1
+    assert data["players"][0]["track_id"] == "1"
+    assert "distance_per_min" in data["players"][0]["per_event"][event1]

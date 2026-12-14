@@ -1,13 +1,144 @@
+import { useState } from 'react'
+
+import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Legend,
+  Line,
+  LineChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts'
+
+import { Card } from '@/components/ui/card'
+import { compareApi, eventsApi } from '@/lib/api'
+
+const ZONE_KEYS = ['1', '2', '3', '4', '5', '6']
+const PLAYER_COLORS = ['#22C55E', '#38BDF8', '#F59E0B', '#F97316', '#A78BFA', '#FB7185']
 
 export default function ComparePage() {
   const { t } = useTranslation()
+  const [selected, setSelected] = useState<string[]>([])
+
+  const events = useQuery({ queryKey: ['events'], queryFn: () => eventsApi.list() })
+  const compare = useQuery({
+    queryKey: ['compare', selected],
+    queryFn: () => compareApi.get(selected),
+    enabled: selected.length >= 2,
+  })
+
+  function toggle(id: string) {
+    setSelected((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]))
+  }
+
+  const players = compare.data?.players ?? []
+  const lineData = (compare.data?.events ?? []).map((event) => {
+    const row: Record<string, string | number> = { name: event.title }
+    for (const player of players) {
+      row[player.track_id] = player.per_event[event.id]?.distance_per_min ?? 0
+    }
+    return row
+  })
+  const speedData = players.map((player) => ({
+    name: player.track_id,
+    speed: Math.round(player.max_speed_mps * 3.6 * 10) / 10,
+  }))
+  const zoneData = players.map((player) => {
+    const row: Record<string, string | number> = { name: player.track_id }
+    for (const zone of ZONE_KEYS) {
+      row[`z${zone}`] = Math.round((player.zones_pct[zone] ?? 0) * 100)
+    }
+    return row
+  })
+
   return (
     <div>
       <h1 className="text-2xl font-bold md:text-3xl">{t('pages.compare.title')}</h1>
-      <div className="mt-6 flex items-center justify-center rounded-lg border border-dashed border-border p-10 text-center">
-        <p className="text-muted-foreground">{t('pages.compare.empty')}</p>
+
+      <div className="mt-4 flex flex-wrap gap-2">
+        {events.data?.map((event) => (
+          <button
+            key={event.id}
+            type="button"
+            onClick={() => toggle(event.id)}
+            className={
+              selected.includes(event.id)
+                ? 'rounded-full bg-primary px-3 py-1 text-sm text-primary-foreground'
+                : 'rounded-full bg-secondary px-3 py-1 text-sm'
+            }
+          >
+            {event.title}
+          </button>
+        ))}
       </div>
+
+      {selected.length < 2 ? (
+        <div className="mt-6 flex items-center justify-center rounded-lg border border-dashed border-border p-10 text-center">
+          <p className="text-muted-foreground">{t('pages.compare.empty')}</p>
+        </div>
+      ) : (
+        <div className="mt-6 space-y-4">
+          <Card>
+            <h2 className="mb-3 font-semibold">{t('compare.distancePerMin')}</h2>
+            <ResponsiveContainer width="100%" height={240}>
+              <LineChart data={lineData}>
+                <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
+                <XAxis dataKey="name" stroke="var(--text-muted)" />
+                <YAxis stroke="var(--text-muted)" />
+                <Tooltip />
+                <Legend />
+                {players.map((player, index) => (
+                  <Line
+                    key={player.track_id}
+                    type="monotone"
+                    dataKey={player.track_id}
+                    stroke={PLAYER_COLORS[index % PLAYER_COLORS.length]}
+                  />
+                ))}
+              </LineChart>
+            </ResponsiveContainer>
+          </Card>
+
+          <Card>
+            <h2 className="mb-3 font-semibold">{t('compare.maxSpeed')}</h2>
+            <ResponsiveContainer width="100%" height={200}>
+              <BarChart data={speedData}>
+                <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
+                <XAxis dataKey="name" stroke="var(--text-muted)" />
+                <YAxis stroke="var(--text-muted)" />
+                <Tooltip />
+                <Bar dataKey="speed" fill="var(--accent)" />
+              </BarChart>
+            </ResponsiveContainer>
+          </Card>
+
+          <Card>
+            <h2 className="mb-3 font-semibold">{t('compare.zones')}</h2>
+            <ResponsiveContainer width="100%" height={240}>
+              <BarChart data={zoneData}>
+                <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
+                <XAxis dataKey="name" stroke="var(--text-muted)" />
+                <YAxis stroke="var(--text-muted)" />
+                <Tooltip />
+                <Legend />
+                {ZONE_KEYS.map((zone, index) => (
+                  <Bar
+                    key={zone}
+                    dataKey={`z${zone}`}
+                    stackId="zones"
+                    fill={PLAYER_COLORS[index % PLAYER_COLORS.length]}
+                  />
+                ))}
+              </BarChart>
+            </ResponsiveContainer>
+          </Card>
+        </div>
+      )}
     </div>
   )
 }

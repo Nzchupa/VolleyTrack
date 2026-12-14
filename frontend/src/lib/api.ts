@@ -292,6 +292,22 @@ export const tracksApi = {
     }),
 }
 
+export interface ComparePlayer {
+  track_id: string
+  avg_distance_per_min: number
+  max_speed_mps: number
+  sprints: number
+  zones_pct: Record<string, number>
+  per_event: Record<string, { distance_per_min: number }>
+}
+
+export const compareApi = {
+  get: (eventIds: string[]) =>
+    request<{ events: { id: string; title: string }[]; players: ComparePlayer[] }>(
+      `/compare${eventIds.length ? `?${eventIds.map((id) => `event_ids=${encodeURIComponent(id)}`).join('&')}` : ''}`,
+    ),
+}
+
 export const heatmapApi = {
   get: (videoId: string, trackId: string) =>
     request<{ heatmap: number[][] }>(

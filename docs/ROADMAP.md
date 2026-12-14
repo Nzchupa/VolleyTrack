@@ -116,7 +116,7 @@ uploaded, calibrated, processed and exported to xlsx.
 
 ### M8 — Comparison, export, media cleanup
 #### Part M8a — comparison screen
-- [ ] **Порівняння** screen with charts (SPEC §9.6, §5.10).
+- [x] **Порівняння** screen with charts (SPEC §9.6, §5.10).
 #### Part M8b — Excel download, media cleanup
 - [ ] Excel export button + download.
 - [ ] "Видалити медіа, залишити статистику" with confirmation; storage usage in settings.
