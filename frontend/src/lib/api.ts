@@ -199,6 +199,73 @@ export interface CalibrationInput {
   near_side_team_id?: string | null
 }
 
+export interface OverlayFrame {
+  fps: number
+  frames: [number, [string, number, number, number, number][]][]
+  tracks: Record<string, unknown>
+}
+
+export interface PositionsFrame {
+  fps: number
+  frames: [number, [string, number, number][]][]
+}
+
+export interface Rally {
+  id: string
+  video_id: string
+  frame_start: number
+  frame_end: number
+  source: string
+}
+
+export const overlayApi = {
+  get: (videoId: string, from_s: number, to_s: number) =>
+    request<OverlayFrame>(`/videos/${videoId}/overlay?from_s=${from_s}&to_s=${to_s}`),
+}
+
+export const positionsApi = {
+  get: (videoId: string, from_s: number, to_s: number) =>
+    request<PositionsFrame>(`/videos/${videoId}/positions?from_s=${from_s}&to_s=${to_s}`),
+}
+
+export interface PlayerStats {
+  track_id: string
+  visible_s: number
+  distance_m: number
+  distance_per_min: number
+  avg_speed_mps: number
+  max_speed_mps: number
+  sprints: number
+  zones_pct: Record<number, number>
+  videos?: number
+}
+
+export const statsApi = {
+  event: (eventId: string) =>
+    request<{ event_id: string; videos: number; players: Record<string, PlayerStats> }>(
+      `/events/${eventId}/stats`,
+    ),
+}
+
+export const heatmapApi = {
+  get: (videoId: string, trackId: string) =>
+    request<{ heatmap: number[][] }>(
+      `/videos/${videoId}/heatmap?track_id=${encodeURIComponent(trackId)}`,
+    ),
+}
+
+export const ralliesApi = {
+  list: (videoId: string) => request<Rally[]>(`/videos/${videoId}/rallies`),
+  create: (videoId: string, frame_start: number, frame_end: number) =>
+    request<Rally>(`/videos/${videoId}/rallies`, {
+      method: 'POST',
+      body: JSON.stringify({ frame_start, frame_end }),
+    }),
+  update: (rallyId: string, data: Partial<{ frame_start: number; frame_end: number }>) =>
+    request<Rally>(`/rallies/${rallyId}`, { method: 'PATCH', body: JSON.stringify(data) }),
+  remove: (rallyId: string) => request<void>(`/rallies/${rallyId}`, { method: 'DELETE' }),
+}
+
 export const calibrationApi = {
   get: (videoId: string) => request<Calibration>(`/videos/${videoId}/calibration`),
   preview: (videoId: string, data: CalibrationInput) =>

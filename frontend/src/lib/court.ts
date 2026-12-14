@@ -23,6 +23,23 @@ export const COURT_POINTS: CourtPoint[] = [
   { name: 'center_r', x_m: 9, y_m: 9 },
 ]
 
+export const EXTENDED_COURT = { x_min: -4, x_max: 13, y_min: -8, y_max: 26 }
+
+/** Map extended-court metres (x∈[-4,13], y∈[-8,26]) to canvas pixels (y flipped). */
+export function extendedToCanvas(
+  x_m: number,
+  y_m: number,
+  width: number,
+  height: number,
+): { x: number; y: number; scale: number } {
+  const w = EXTENDED_COURT.x_max - EXTENDED_COURT.x_min
+  const h = EXTENDED_COURT.y_max - EXTENDED_COURT.y_min
+  const scale = Math.min(width / w, height / h)
+  const ox = (width - w * scale) / 2
+  const oy = (height - h * scale) / 2
+  return { x: ox + (x_m - EXTENDED_COURT.x_min) * scale, y: oy + (EXTENDED_COURT.y_max - y_m) * scale, scale }
+}
+
 export const COURT_LINES: [number, number, number, number][] = [
   [0, 0, 9, 0],
   [0, 18, 9, 18],

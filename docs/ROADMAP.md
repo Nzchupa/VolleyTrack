@@ -98,12 +98,12 @@ uploaded, calibrated, processed and exported to xlsx.
 
 ### M6 — Event analysis views
 #### Part M6a — player, overlay, minimap, timeline
-- [ ] Video player with canvas overlay (windowed overlay fetch + prefetch), toggles, frame step, speed.
-- [ ] Synced minimap (court in theme colours, team colours, selected player trail).
-- [ ] Timeline: rallies (drag/add/delete), camera-motion segments, seek.
+- [x] Video player with canvas overlay (windowed overlay fetch + prefetch), toggles, frame step, speed.
+- [x] Synced minimap (court in theme colours, team colours, selected player trail).
+- [x] Timeline: rallies (drag/add/delete), camera-motion segments, seek.
 #### Part M6b — Гравці, Розстановка, Розіграші tabs
-- [ ] **Гравці** tab: table + heatmap with masked invisible area + zone grid + numbers.
-- [ ] **Розстановка** tab (SPEC §9.2). **Розіграші** tab with jump-to and mini replay.
+- [x] **Гравці** tab: table + heatmap with masked invisible area + zone grid + numbers.
+- [x] **Розстановка** tab (SPEC §9.2). **Розіграші** tab with jump-to and mini replay.
 **Accept:** on a processed 20–30 min set the overlay stays in sync at 1×, rally edits update stats.
 
 ### M7 — Track editor
