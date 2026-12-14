@@ -1,6 +1,7 @@
 import { Navigate, Route, Routes } from 'react-router-dom'
 
 import { Layout } from '@/app/layout'
+import CalibrationPage from '@/pages/CalibrationPage'
 import ComparePage from '@/pages/ComparePage'
 import EventPage from '@/pages/EventPage'
 import EventsPage from '@/pages/EventsPage'
@@ -14,6 +15,10 @@ export default function App() {
       <Route element={<Layout />}>
         <Route index element={<EventsPage />} />
         <Route path="events/:eventId" element={<EventPage />} />
+        <Route
+          path="events/:eventId/videos/:videoId/calibrate"
+          element={<CalibrationPage />}
+        />
         <Route path="teams" element={<TeamsPage />} />
         <Route path="compare" element={<ComparePage />} />
         <Route path="queue" element={<QueuePage />} />

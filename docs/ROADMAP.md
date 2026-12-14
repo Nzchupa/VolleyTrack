@@ -90,7 +90,7 @@ uploaded, calibrated, processed and exported to xlsx.
 
 ### M5 — Calibration screen
 #### Part M5a — frame picker and point placement
-- [ ] Frame picker, zoom/pan, point placement + catalog naming with mini court diagram (SPEC §9.3).
+- [x] Frame picker, zoom/pan, point placement + catalog naming with mini court diagram (SPEC §9.3).
 #### Part M5b — live preview, copy, save, eyedropper
 - [ ] Live preview (projected lines, error), near-side team, copy from previous video, save.
 - [ ] Eyedropper for team colours from the calibration frame (Команди + calibration).

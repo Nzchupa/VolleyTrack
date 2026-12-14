@@ -3,7 +3,7 @@ import { useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowDown, ArrowUp, Trash2, Upload } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { useNavigate, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams } from 'react-router-dom'
 import { toast } from 'sonner'
 
 import { Badge } from '@/components/ui/badge'
@@ -185,6 +185,12 @@ function VideoTab({ eventId }: { eventId: string }) {
                   </div>
                 </div>
                 <Badge variant={STATUS_VARIANT[video.status] ?? 'muted'}>{video.status}</Badge>
+                <Link
+                  to={`/events/${eventId}/videos/${video.id}/calibrate`}
+                  className="inline-flex h-9 items-center rounded-md bg-secondary px-3 text-sm hover:bg-secondary/80"
+                >
+                  {t('event.calibrate')}
+                </Link>
                 <Button size="sm" variant="secondary" onClick={() => process.mutate(video.id)}>
                   {t('event.process')}
                 </Button>

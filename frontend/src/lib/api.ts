@@ -149,6 +149,7 @@ function uploadVideo(eventId: string, file: File, onProgress: (pct: number) => v
 
 export const videosApi = {
   list: (eventId: string) => request<Video[]>(`/events/${eventId}/videos`),
+  get: (id: string) => request<Video>(`/videos/${id}`),
   update: (id: string, order_index: number) =>
     request<Video>(`/videos/${id}`, { method: 'PATCH', body: JSON.stringify({ order_index }) }),
   remove: (id: string) => request<void>(`/videos/${id}`, { method: 'DELETE' }),
