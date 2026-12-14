@@ -7,8 +7,11 @@ from __future__ import annotations
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session, sessionmaker
 
 from volleytrack.core.config import Settings
+from volleytrack.db.models import Base
 from volleytrack.main import create_app
 
 
@@ -24,8 +27,33 @@ def settings(tmp_path) -> Settings:
 
 
 @pytest.fixture
-def client(settings: Settings) -> TestClient:
-    """FastAPI test client built from an app with isolated settings."""
-    app = create_app(settings)
+def app(settings: Settings):
+    """FastAPI app built from isolated settings."""
+    return create_app(settings)
+
+
+@pytest.fixture
+def client(app) -> TestClient:
+    """FastAPI test client (no DB override)."""
     with TestClient(app) as test_client:
         yield test_client
+
+
+@pytest.fixture
+def db_engine(tmp_path):
+    """In-memory-ish SQLite engine with the full schema (for dependency overrides)."""
+    engine = create_engine(
+        f"sqlite:///{tmp_path / 'me.db'}", connect_args={"check_same_thread": False}
+    )
+    Base.metadata.create_all(engine)
+    yield engine
+    engine.dispose()
+
+
+@pytest.fixture
+def db_session(db_engine) -> Session:
+    """A session on the test DB."""
+    factory = sessionmaker(bind=db_engine, autoflush=False, expire_on_commit=False)
+    session = factory()
+    yield session
+    session.close()
