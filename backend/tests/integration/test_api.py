@@ -152,3 +152,48 @@ def test_stream_404_for_other_owner(api) -> None:
     session.commit()
 
     assert client.get(f"/api/videos/{video.id}/stream").status_code == 404
+
+
+def _upload_video(client, sample_video) -> str:
+    event_id = client.post("/api/events", json={"title": "Calib"}).json()["id"]
+    return client.post(
+        f"/api/events/{event_id}/videos",
+        files={"file": ("sample.mp4", sample_video.read_bytes(), "video/mp4")},
+    ).json()["id"]
+
+
+_POINTS = {
+    "corner_bl": [0, 240],
+    "corner_br": [320, 240],
+    "corner_tl": [0, 0],
+    "corner_tr": [320, 0],
+}
+
+
+def test_calibration_preview_save_and_copy(api, sample_video) -> None:
+    client = api.client
+    video_id = _upload_video(client, sample_video)
+
+    preview = client.post(
+        f"/api/videos/{video_id}/calibration/preview",
+        json={"points": _POINTS, "width": 320, "height": 240},
+    )
+    assert preview.status_code == 200
+    body = preview.json()
+    assert len(body["homography"]) == 3
+    assert body["reprojection_error_px"] < 1.0
+    assert len(body["visible_polygon"]) >= 3
+    assert len(body["lines"]) == 7
+
+    saved = client.put(
+        f"/api/videos/{video_id}/calibration",
+        json={"frame_idx": 0, "points": _POINTS, "width": 320, "height": 240},
+    )
+    assert saved.status_code == 200
+    assert client.get(f"/api/videos/{video_id}/calibration").json()["frame_idx"] == 0
+
+    # Copy calibration to a second video.
+    other = _upload_video(client, sample_video)
+    copied = client.post(f"/api/videos/{other}/calibration/copy-from/{video_id}")
+    assert copied.status_code == 200
+    assert client.get(f"/api/videos/{other}/calibration").json()["frame_idx"] == 0
