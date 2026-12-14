@@ -1,0 +1,94 @@
+import { useTranslation } from 'react-i18next'
+import { NavLink, Outlet } from 'react-router-dom'
+import {
+  CalendarDays,
+  GitCompare,
+  ListTodo,
+  Settings,
+  Users,
+  type LucideIcon,
+} from 'lucide-react'
+
+import { ThemeToggle } from '@/app/theme'
+import { cn } from '@/lib/utils'
+
+interface NavItem {
+  to: string
+  key: string
+  icon: LucideIcon
+}
+
+const NAV: NavItem[] = [
+  { to: '/', key: 'nav.events', icon: CalendarDays },
+  { to: '/teams', key: 'nav.teams', icon: Users },
+  { to: '/compare', key: 'nav.compare', icon: GitCompare },
+  { to: '/queue', key: 'nav.queue', icon: ListTodo },
+  { to: '/settings', key: 'nav.settings', icon: Settings },
+]
+
+export function Layout() {
+  const { t } = useTranslation()
+  return (
+    <div className="flex min-h-screen">
+      {/* Desktop sidebar */}
+      <aside className="sticky top-0 hidden h-screen w-60 flex-col border-r border-border p-4 lg:flex">
+        <div className="px-2 py-3 text-xl font-bold">{t('app.name')}</div>
+        <nav className="flex flex-1 flex-col gap-1 py-2">
+          {NAV.map(({ to, key, icon: Icon }) => (
+            <NavLink
+              key={to}
+              to={to}
+              end={to === '/'}
+              className={({ isActive }) =>
+                cn(
+                  'flex items-center gap-3 rounded-md px-3 py-2 text-sm',
+                  isActive
+                    ? 'bg-primary text-primary-foreground'
+                    : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground',
+                )
+              }
+            >
+              <Icon size={18} strokeWidth={1.75} aria-hidden />
+              {t(key)}
+            </NavLink>
+          ))}
+        </nav>
+        <div className="border-t border-border pt-2">
+          <ThemeToggle />
+        </div>
+      </aside>
+
+      {/* Main column */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        {/* Mobile header */}
+        <header className="flex items-center justify-between border-b border-border px-4 py-3 lg:hidden">
+          <span className="text-lg font-bold">{t('app.name')}</span>
+          <ThemeToggle />
+        </header>
+        <main className="flex-1 px-4 py-6 pb-24 md:px-6 lg:pb-6">
+          <Outlet />
+        </main>
+      </div>
+
+      {/* Mobile bottom navigation */}
+      <nav className="fixed inset-x-0 bottom-0 flex border-t border-border bg-background lg:hidden">
+        {NAV.map(({ to, key, icon: Icon }) => (
+          <NavLink
+            key={to}
+            to={to}
+            end={to === '/'}
+            className={({ isActive }) =>
+              cn(
+                'flex flex-1 flex-col items-center gap-1 py-2 text-xs',
+                isActive ? 'text-accent-text' : 'text-muted-foreground',
+              )
+            }
+          >
+            <Icon size={20} strokeWidth={1.75} aria-hidden />
+            {t(key)}
+          </NavLink>
+        ))}
+      </nav>
+    </div>
+  )
+}

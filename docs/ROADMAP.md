@@ -20,7 +20,7 @@ Tick `[x]` when a task meets its acceptance criteria and all checks pass.
 - [x] PyTorch with CUDA wheels via uv index (cu12x); `scripts/check-gpu.py` prints device + runs a
       tiny YOLO inference.
 #### Part M0b — frontend, scripts, CI
-- [ ] Frontend Vite + React + TS + Tailwind + shadcn/ui; tokens.css from DESIGN.md; dark/light toggle
+- [x] Frontend Vite + React + TS + Tailwind + shadcn/ui; tokens.css from DESIGN.md; dark/light toggle
       (persisted); react-i18next with `uk.json`; app shell with navigation (desktop sidebar, mobile
       bottom bar); empty pages for all screens; `/api` proxy.
 - [ ] `scripts/dev.sh` runs api + worker stub + frontend; `scripts/create-sample-video.py`.
