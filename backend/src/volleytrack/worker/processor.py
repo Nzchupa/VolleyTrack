@@ -27,6 +27,8 @@ from volleytrack.cv.rallies import activity_signal, detect_rallies
 from volleytrack.cv.stats import compute_stats
 from volleytrack.cv.track import track_video
 from volleytrack.db.models import Calibration, Job, Video, utcnow
+from volleytrack.services import rallies as rallies_service
+from volleytrack.services import tracks as tracks_service
 from volleytrack.services.videos import original_key
 
 
@@ -120,6 +122,7 @@ class LocalGPUProcessor:
             edited, homography=homography, visible_polygon=polygon, fps=fps
         )
         write_positions(positions, self._path(video, "positions.parquet"))
+        tracks_service.populate_tracks(db, video, self.storage)
 
     def _process_stats(self, db: Session, job: Job, video: Video) -> None:
         job.stage = "computing stats"
@@ -131,4 +134,5 @@ class LocalGPUProcessor:
             {"frame_start": r.frame_start, "frame_end": r.frame_end} for r in rallies
         ]
         self._path(video, "stats.json").write_text(json.dumps(result, indent=2))
+        rallies_service.populate_rallies(db, video, rallies)
         video.status = "processed"

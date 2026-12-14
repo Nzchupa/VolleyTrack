@@ -1,0 +1,90 @@
+"""Overlay, positions, tracks and thumbnail endpoints (SPEC §6).
+
+DE: Overlay-, Positions-, Track- und Thumbnail-Endpunkte (SPEC §6).
+"""
+
+from __future__ import annotations
+
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Response, status
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from volleytrack.core.auth import get_current_user
+from volleytrack.core.storage import Storage, get_storage
+from volleytrack.db.models import Track, User, Video
+from volleytrack.db.session import get_db
+from volleytrack.services import analysis as analysis_service
+from volleytrack.services import tracks as tracks_service
+from volleytrack.services import videos as videos_service
+
+router = APIRouter(tags=["analysis"])
+
+Db = Annotated[Session, Depends(get_db)]
+CurrentUser = Annotated[User, Depends(get_current_user)]
+StorageDep = Annotated[Storage, Depends(get_storage)]
+
+
+def _video_or_404(db: Session, user: User, video_id: str) -> Video:
+    video = videos_service.get_video(db, user, video_id)
+    if video is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "video not found")
+    return video
+
+
+@router.get("/videos/{video_id}/overlay")
+def overlay(
+    video_id: str, from_s: float, to_s: float, db: Db, user: CurrentUser, storage: StorageDep
+):
+    video = _video_or_404(db, user, video_id)
+    data = analysis_service.overlay(storage, video, from_s=from_s, to_s=to_s)
+    if data is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "tracks not ready")
+    return data
+
+
+@router.get("/videos/{video_id}/positions")
+def positions(
+    video_id: str, from_s: float, to_s: float, db: Db, user: CurrentUser, storage: StorageDep
+):
+    video = _video_or_404(db, user, video_id)
+    data = analysis_service.positions_window(storage, video, from_s=from_s, to_s=to_s)
+    if data is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "positions not ready")
+    return data
+
+
+@router.get("/videos/{video_id}/tracks")
+def list_tracks(video_id: str, db: Db, user: CurrentUser):
+    tracks = tracks_service.list_tracks(db, user, video_id)
+    if tracks is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "video not found")
+    return [
+        {
+            "id": t.id,
+            "track_no": t.track_no,
+            "frame_from": t.frame_from,
+            "frame_to": t.frame_to,
+            "hidden": t.hidden,
+        }
+        for t in tracks
+    ]
+
+
+@router.get("/tracks/{track_id}/thumb")
+def track_thumb(track_id: str, db: Db, user: CurrentUser, storage: StorageDep):
+    track = db.scalar(
+        select(Track)
+        .join(Video, Track.video_id == Video.id)
+        .where(Track.id == track_id, Video.owner_id == user.id)
+    )
+    if track is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "track not found")
+    video = db.get(Video, track.video_id)
+    data = analysis_service.track_thumb(
+        storage, video, track_no=track.track_no, frame_idx=track.frame_from
+    )
+    if data is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "thumbnail not available")
+    return Response(content=data, media_type="image/jpeg")

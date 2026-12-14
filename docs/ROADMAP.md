@@ -70,9 +70,9 @@ numbers and a rendered heatmap PNG for one player).
 - [x] Worker: job loop, atomic claim, `LocalGPUProcessor` calling `cv/`, chained jobs, cancel, retry,
       stuck-job recovery, progress; `/ws/jobs`.
 #### Part M3c — overlay/tracks/edits/stats endpoints, Excel export
-- [ ] Overlay + positions windowed endpoints; tracks list + thumbs; track edits + undo; rallies CRUD;
+- [x] Overlay + positions windowed endpoints; tracks list + thumbs; track edits + undo; rallies CRUD;
       stats endpoints; settings.
-- [ ] Excel export (SPEC §5.11).
+- [x] Excel export (SPEC §5.11).
 **Accept:** using only HTTP (pytest integration + a short `scripts/api-smoke.sh`), a sample video can be
 uploaded, calibrated, processed and exported to xlsx.
 

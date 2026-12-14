@@ -1,0 +1,76 @@
+"""Rallies CRUD endpoints (SPEC §6).
+
+DE: Rally-CRUD-Endpunkte (SPEC §6).
+"""
+
+from __future__ import annotations
+
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel
+from sqlalchemy.orm import Session
+
+from volleytrack.core.auth import get_current_user
+from volleytrack.db.models import User
+from volleytrack.db.session import get_db
+from volleytrack.services import rallies as rallies_service
+
+router = APIRouter(tags=["rallies"])
+
+Db = Annotated[Session, Depends(get_db)]
+CurrentUser = Annotated[User, Depends(get_current_user)]
+
+
+class RallyCreate(BaseModel):
+    frame_start: int
+    frame_end: int
+
+
+class RallyUpdate(BaseModel):
+    frame_start: int | None = None
+    frame_end: int | None = None
+
+
+def _out(rally) -> dict:
+    return {
+        "id": rally.id,
+        "video_id": rally.video_id,
+        "frame_start": rally.frame_start,
+        "frame_end": rally.frame_end,
+        "source": rally.source,
+    }
+
+
+@router.get("/videos/{video_id}/rallies")
+def list_rallies(video_id: str, db: Db, user: CurrentUser):
+    rallies = rallies_service.list_rallies(db, user, video_id)
+    if rallies is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "video not found")
+    return [_out(r) for r in rallies]
+
+
+@router.post("/videos/{video_id}/rallies", status_code=status.HTTP_201_CREATED)
+def create_rally(video_id: str, payload: RallyCreate, db: Db, user: CurrentUser):
+    rally = rallies_service.create_rally(
+        db, user, video_id=video_id, frame_start=payload.frame_start, frame_end=payload.frame_end
+    )
+    if rally is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "video not found")
+    return _out(rally)
+
+
+@router.patch("/rallies/{rally_id}")
+def update_rally(rally_id: str, payload: RallyUpdate, db: Db, user: CurrentUser):
+    rally = rallies_service.update_rally(
+        db, user, rally_id, **payload.model_dump(exclude_unset=True)
+    )
+    if rally is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "rally not found")
+    return _out(rally)
+
+
+@router.delete("/rallies/{rally_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_rally(rally_id: str, db: Db, user: CurrentUser) -> None:
+    if not rallies_service.delete_rally(db, user, rally_id):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "rally not found")
