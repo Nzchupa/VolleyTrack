@@ -53,6 +53,14 @@ def upload_video(event_id: str, file: UploadFile, db: Db, user: CurrentUser, sto
     return video
 
 
+@router.get("/events/{event_id}/videos", response_model=list[schemas.VideoOut])
+def list_videos(event_id: str, db: Db, user: CurrentUser):
+    videos = videos_service.list_videos(db, user, event_id)
+    if videos is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "event not found")
+    return videos
+
+
 @router.get("/videos/{video_id}", response_model=schemas.VideoOut)
 def get_video(video_id: str, db: Db, user: CurrentUser):
     return _get_video_or_404(db, user, video_id)

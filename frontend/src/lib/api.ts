@@ -91,8 +91,84 @@ export const eventsApi = {
     const qs = query.toString()
     return request<Event[]>(`/events${qs ? `?${qs}` : ''}`)
   },
+  get: (id: string) => request<Event>(`/events/${id}`),
   create: (data: EventInput) => request<Event>('/events', { method: 'POST', body: JSON.stringify(data) }),
   update: (id: string, data: Partial<EventInput>) =>
     request<Event>(`/events/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
   remove: (id: string) => request<void>(`/events/${id}`, { method: 'DELETE' }),
+}
+
+export interface Video {
+  id: string
+  event_id: string
+  order_index: number
+  original_filename: string
+  status: string
+  duration_s: number | null
+  fps: number | null
+  width: number | null
+  height: number | null
+  codec: string | null
+  size_bytes: number | null
+  media_deleted: boolean
+}
+
+export interface Job {
+  id: string
+  video_id: string
+  kind: string
+  preset: string | null
+  status: string
+  progress: number
+  stage: string | null
+  error: string | null
+}
+
+function uploadVideo(eventId: string, file: File, onProgress: (pct: number) => void): Promise<Video> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest()
+    xhr.open('POST', `${BASE}/events/${eventId}/videos`)
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable) {
+        onProgress((event.loaded / event.total) * 100)
+      }
+    }
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve(JSON.parse(xhr.responseText) as Video)
+      } else {
+        reject(new ApiError(xhr.status, xhr.responseText))
+      }
+    }
+    xhr.onerror = () => reject(new ApiError(0, 'upload failed'))
+    const form = new FormData()
+    form.append('file', file)
+    xhr.send(form)
+  })
+}
+
+export const videosApi = {
+  list: (eventId: string) => request<Video[]>(`/events/${eventId}/videos`),
+  update: (id: string, order_index: number) =>
+    request<Video>(`/videos/${id}`, { method: 'PATCH', body: JSON.stringify({ order_index }) }),
+  remove: (id: string) => request<void>(`/videos/${id}`, { method: 'DELETE' }),
+  process: (id: string, preset: string) =>
+    request<{ queued: boolean }>(`/videos/${id}/process`, {
+      method: 'POST',
+      body: JSON.stringify({ preset }),
+    }),
+  upload: uploadVideo,
+}
+
+export const jobsApi = {
+  list: (status?: string) =>
+    request<Job[]>(`/jobs${status ? `?status=${encodeURIComponent(status)}` : ''}`),
+  cancel: (id: string) => request<Job>(`/jobs/${id}/cancel`, { method: 'POST' }),
+  retry: (id: string) => request<Job>(`/jobs/${id}/retry`, { method: 'POST' }),
+}
+
+export const settingsApi = {
+  get: () => request<Record<string, unknown>>('/settings'),
+  put: (values: Record<string, unknown>) =>
+    request<Record<string, unknown>>('/settings', { method: 'PUT', body: JSON.stringify(values) }),
 }
