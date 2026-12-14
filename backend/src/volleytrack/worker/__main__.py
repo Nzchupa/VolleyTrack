@@ -1,26 +1,22 @@
-"""Worker entry point (stub).
+"""Worker entry point: `python -m volleytrack.worker`.
 
-The real job loop (poll ``jobs``, claim, run via ``Processor``) arrives in M3. This
-stub lets ``scripts/dev.sh`` start the worker process without doing any work.
-DE: Der echte Job-Loop (Polling, Claim, Ausführung über ``Processor``) kommt in M3.
+DE: Worker-Einstiegspunkt: `python -m volleytrack.worker`.
 """
 
 from __future__ import annotations
 
-import logging
-import time
-
 from volleytrack.core.config import get_settings
 from volleytrack.core.logging import configure_logging
-
-logger = logging.getLogger("volleytrack.worker")
+from volleytrack.core.storage import LocalStorage
+from volleytrack.worker.loop import run_worker
+from volleytrack.worker.processor import LocalGPUProcessor
 
 
 def main() -> None:
-    configure_logging(get_settings().LOG_LEVEL)
-    logger.info("worker stub running (no-op until M3)")
-    while True:
-        time.sleep(3600)
+    settings = get_settings()
+    configure_logging(settings.LOG_LEVEL)
+    processor = LocalGPUProcessor(LocalStorage(settings.DATA_DIR))
+    run_worker(processor)
 
 
 if __name__ == "__main__":

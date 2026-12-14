@@ -110,6 +110,21 @@ def visible_polygon(
     return np.asarray(intersection, dtype=np.float32).reshape(-1, 2)
 
 
+def project_court_lines(homography: np.ndarray) -> list[list[list[float]]]:
+    """Project the court line segments to image pixels.
+
+    Returns ``[[[x1, y1], [x2, y2]], …]`` for the calibration preview.
+    DE: Die Spielfeldlinien-Segmente in Bildpixel projizieren.
+    """
+    inv = np.linalg.inv(homography)
+    lines: list[list[list[float]]] = []
+    for (x1, y1), (x2, y2) in COURT_LINES:
+        p1 = project_points(inv, [(x1, y1)])[0]
+        p2 = project_points(inv, [(x2, y2)])[0]
+        lines.append([[float(p1[0]), float(p1[1])], [float(p2[0]), float(p2[1])]])
+    return lines
+
+
 def render_court_lines(
     homography: np.ndarray, image_width: int, image_height: int, thickness: int = 2
 ) -> np.ndarray:

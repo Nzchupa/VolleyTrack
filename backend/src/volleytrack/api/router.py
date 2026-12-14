@@ -5,8 +5,31 @@ DE: Übergeordneter API-Router, der alle Endpunkt-Router bündelt.
 
 from fastapi import APIRouter
 
-from volleytrack.api import health, me
+from volleytrack.api import (
+    analysis,
+    calibration,
+    events,
+    health,
+    jobs,
+    me,
+    rallies,
+    settings,
+    stats,
+    teams,
+    track_edits,
+    videos,
+)
 
 api_router = APIRouter()
 api_router.include_router(health.router)
 api_router.include_router(me.router)
+api_router.include_router(teams.router)
+api_router.include_router(events.router)
+api_router.include_router(videos.router)
+api_router.include_router(calibration.router)
+api_router.include_router(jobs.router)
+api_router.include_router(analysis.router)
+api_router.include_router(rallies.router)
+api_router.include_router(track_edits.router)
+api_router.include_router(settings.router)
+api_router.include_router(stats.router)

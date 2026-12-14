@@ -1,0 +1,111 @@
+"""Video endpoints: upload, CRUD, streaming, frame/thumb (SPEC §6).
+
+DE: Video-Endpunkte: Upload, CRUD, Streaming, Frame/Thumb (SPEC §6).
+"""
+
+from __future__ import annotations
+
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, status
+from fastapi.responses import FileResponse
+from sqlalchemy.orm import Session
+
+from volleytrack.api import schemas
+from volleytrack.core.auth import get_current_user
+from volleytrack.core.storage import Storage, get_storage
+from volleytrack.cv.ingest import extract_frame
+from volleytrack.db.models import User
+from volleytrack.db.session import get_db
+from volleytrack.services import jobs as jobs_service
+from volleytrack.services import videos as videos_service
+
+router = APIRouter(tags=["videos"])
+
+Db = Annotated[Session, Depends(get_db)]
+CurrentUser = Annotated[User, Depends(get_current_user)]
+StorageDep = Annotated[Storage, Depends(get_storage)]
+
+
+def _get_video_or_404(db: Session, user: User, video_id: str):
+    video = videos_service.get_video(db, user, video_id)
+    if video is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "video not found")
+    return video
+
+
+@router.post(
+    "/events/{event_id}/videos",
+    response_model=schemas.VideoOut,
+    status_code=status.HTTP_201_CREATED,
+)
+def upload_video(event_id: str, file: UploadFile, db: Db, user: CurrentUser, storage: StorageDep):
+    video = videos_service.upload_video(
+        db,
+        user,
+        storage,
+        event_id=event_id,
+        filename=file.filename or "video",
+        fileobj=file.file,
+    )
+    if video is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "event not found")
+    return video
+
+
+@router.get("/videos/{video_id}", response_model=schemas.VideoOut)
+def get_video(video_id: str, db: Db, user: CurrentUser):
+    return _get_video_or_404(db, user, video_id)
+
+
+@router.patch("/videos/{video_id}", response_model=schemas.VideoOut)
+def update_video(video_id: str, payload: schemas.VideoUpdate, db: Db, user: CurrentUser):
+    video = videos_service.update_video(
+        db, user, video_id, **payload.model_dump(exclude_unset=True)
+    )
+    if video is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "video not found")
+    return video
+
+
+@router.delete("/videos/{video_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_video(video_id: str, db: Db, user: CurrentUser, storage: StorageDep) -> None:
+    if not videos_service.delete_video(db, user, storage, video_id):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "video not found")
+
+
+@router.get("/videos/{video_id}/stream")
+def stream_video(video_id: str, db: Db, user: CurrentUser, storage: StorageDep):
+    video = _get_video_or_404(db, user, video_id)
+    path = storage.path_for(videos_service.proxy_key(video))
+    if not path.exists():
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "proxy not ready")
+    return FileResponse(path, media_type="video/mp4")
+
+
+@router.get("/videos/{video_id}/thumb")
+def thumb(video_id: str, db: Db, user: CurrentUser, storage: StorageDep):
+    video = _get_video_or_404(db, user, video_id)
+    path = storage.path_for(videos_service.thumb_key(video))
+    if not path.exists():
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "thumb not ready")
+    return FileResponse(path, media_type="image/jpeg")
+
+
+@router.get("/videos/{video_id}/frame")
+def frame(video_id: str, idx: int, db: Db, user: CurrentUser, storage: StorageDep):
+    video = _get_video_or_404(db, user, video_id)
+    proxy = storage.path_for(videos_service.proxy_key(video))
+    if not proxy.exists():
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "proxy not ready")
+    out = storage.path_for(f"{video.storage_dir}/calib_frame.jpg")
+    extract_frame(proxy, out, frame_idx=idx, fps=video.fps or 25.0)
+    return FileResponse(out, media_type="image/jpeg")
+
+
+@router.post("/videos/{video_id}/process", status_code=status.HTTP_202_ACCEPTED)
+def process_video(video_id: str, payload: schemas.ProcessRequest, db: Db, user: CurrentUser):
+    """Enqueue the detect → track → postprocess → stats chain (SPEC §6)."""
+    if jobs_service.enqueue_process(db, user, video_id, payload.preset) is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "video not found")
+    return {"queued": True}
