@@ -1,0 +1,90 @@
+import { useEffect, useRef } from 'react'
+
+import { useTheme } from '@/app/theme'
+import { COURT_LINES, COURT_POINTS, courtToCanvas } from '@/lib/court'
+
+interface CourtDiagramProps {
+  placedNames: Set<string>
+  selectedName: string | null
+}
+
+function cssVar(name: string): string {
+  return getComputedStyle(document.documentElement).getPropertyValue(name).trim()
+}
+
+export function CourtDiagram({ placedNames, selectedName }: CourtDiagramProps) {
+  const canvasRef = useRef<HTMLCanvasElement>(null)
+  const { resolvedTheme } = useTheme()
+
+  useEffect(() => {
+    const canvas = canvasRef.current
+    if (!canvas) {
+      return
+    }
+    const rect = canvas.getBoundingClientRect()
+    const dpr = window.devicePixelRatio || 1
+    canvas.width = Math.max(1, Math.round(rect.width * dpr))
+    canvas.height = Math.max(1, Math.round(rect.height * dpr))
+    const ctx = canvas.getContext('2d')
+    if (!ctx) {
+      return
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+
+    const width = rect.width
+    const height = rect.height
+    const { scale } = courtToCanvas(0, 0, width, height)
+
+    // Free zone + floor.
+    ctx.fillStyle = cssVar('--court-free-zone')
+    ctx.fillRect(0, 0, width, height)
+    const topLeft = courtToCanvas(0, 18, width, height)
+    const bottomRight = courtToCanvas(9, 0, width, height)
+    ctx.fillStyle = cssVar('--court-floor')
+    ctx.fillRect(topLeft.x, topLeft.y, bottomRight.x - topLeft.x, bottomRight.y - topLeft.y)
+
+    // Lines.
+    ctx.strokeStyle = cssVar('--court-line')
+    ctx.lineWidth = Math.max(1, scale * 0.08)
+    for (const [x1, y1, x2, y2] of COURT_LINES) {
+      const a = courtToCanvas(x1, y1, width, height)
+      const b = courtToCanvas(x2, y2, width, height)
+      ctx.beginPath()
+      ctx.moveTo(a.x, a.y)
+      ctx.lineTo(b.x, b.y)
+      ctx.stroke()
+    }
+
+    // Net (thicker).
+    ctx.strokeStyle = cssVar('--court-net')
+    ctx.lineWidth = Math.max(2, scale * 0.2)
+    const netA = courtToCanvas(0, 9, width, height)
+    const netB = courtToCanvas(9, 9, width, height)
+    ctx.beginPath()
+    ctx.moveTo(netA.x, netA.y)
+    ctx.lineTo(netB.x, netB.y)
+    ctx.stroke()
+
+    // Catalog points.
+    const accent = cssVar('--accent')
+    const radius = Math.max(4, scale * 0.5)
+    for (const point of COURT_POINTS) {
+      const { x, y } = courtToCanvas(point.x_m, point.y_m, width, height)
+      const placed = placedNames.has(point.name)
+      const selected = selectedName === point.name
+      if (selected || placed) {
+        ctx.fillStyle = accent
+        ctx.beginPath()
+        ctx.arc(x, y, radius, 0, Math.PI * 2)
+        ctx.fill()
+      } else {
+        ctx.fillStyle = cssVar('--text-muted')
+        ctx.beginPath()
+        ctx.arc(x, y, radius * 0.6, 0, Math.PI * 2)
+        ctx.fill()
+      }
+    }
+  }, [placedNames, selectedName, resolvedTheme])
+
+  return <canvas ref={canvasRef} className="aspect-[9/18] w-full" />
+}
