@@ -1,0 +1,181 @@
+"""Integration tests for the M3c endpoints (overlay, tracks, edits, stats, export).
+
+DE: Integrationstests für die M3c-Endpunkte.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+from types import SimpleNamespace
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
+
+from volleytrack.core.config import Settings
+from volleytrack.core.storage import LocalStorage, get_storage
+from volleytrack.db.models import Base, User, Video
+from volleytrack.db.session import get_db
+from volleytrack.main import create_app
+from volleytrack.services import tracks as tracks_service
+
+
+@pytest.fixture
+def api(tmp_path) -> SimpleNamespace:
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    settings = Settings(
+        MODE="local",
+        DATA_DIR=data_dir,
+        DATABASE_URL=f"sqlite:///{data_dir / 'test.db'}",
+        _env_file=None,
+    )
+    app = create_app(settings)
+    engine = create_engine(settings.DATABASE_URL, connect_args={"check_same_thread": False})
+    Base.metadata.create_all(engine)
+    session = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)()
+    session.add(User(username="local", role="admin"))
+    session.commit()
+    storage = LocalStorage(tmp_path / "storage")
+
+    def override_get_db():
+        yield session
+
+    app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[get_storage] = lambda: storage
+
+    with TestClient(app) as client:
+        yield SimpleNamespace(client=client, session=session, storage=storage)
+    session.close()
+    engine.dispose()
+
+
+def _save_parquet(storage, key: str, rows: list[dict]) -> None:
+    buffer = io.BytesIO()
+    pq.write_table(pa.Table.from_pylist(rows), buffer)
+    storage.save(key, buffer.getvalue())
+
+
+def _seed(api, sample_video) -> tuple[str, str]:
+    client, session, storage = api.client, api.session, api.storage
+    event_id = client.post("/api/events", json={"title": "M3c"}).json()["id"]
+    video_id = client.post(
+        f"/api/events/{event_id}/videos",
+        files={"file": ("s.mp4", sample_video.read_bytes(), "video/mp4")},
+    ).json()["id"]
+    video = session.scalar(select(Video).where(Video.id == video_id))
+
+    storage.save(f"{video.storage_dir}/proxy.mp4", sample_video.read_bytes())
+    _save_parquet(
+        storage,
+        f"{video.storage_dir}/tracks_raw.parquet",
+        [
+            {
+                "frame_idx": f,
+                "t_s": f / 25.0,
+                "track_no": 1,
+                "x1": 10.0,
+                "y1": 10.0,
+                "x2": 50.0,
+                "y2": 100.0,
+                "conf": 0.9,
+            }
+            for f in range(5)
+        ],
+    )
+    _save_parquet(
+        storage,
+        f"{video.storage_dir}/positions.parquet",
+        [
+            {
+                "frame_idx": f,
+                "t_s": f / 25.0,
+                "track_id": "1",
+                "x_m": 4.5,
+                "y_m": 9.0,
+                "speed_mps": 0.0,
+                "visible": True,
+                "interpolated": False,
+            }
+            for f in range(5)
+        ],
+    )
+    storage.save(
+        f"{video.storage_dir}/stats.json",
+        json.dumps(
+            {
+                "players": {"1": {"visible_s": 0.2, "distance_m": 1.0, "sprints": 0}},
+                "rallies": [{"frame_start": 0, "frame_end": 4}],
+            }
+        ).encode(),
+    )
+    tracks_service.populate_tracks(session, video, storage)
+    return event_id, video_id
+
+
+def test_overlay_and_positions(api, sample_video) -> None:
+    _, video_id = _seed(api, sample_video)
+    client = api.client
+
+    overlay = client.get(f"/api/videos/{video_id}/overlay", params={"from_s": 0, "to_s": 1.0})
+    assert overlay.status_code == 200
+    assert len(overlay.json()["frames"]) == 5
+
+    positions = client.get(f"/api/videos/{video_id}/positions", params={"from_s": 0, "to_s": 1.0})
+    assert positions.status_code == 200
+    assert len(positions.json()["frames"]) == 5
+
+
+def test_tracks_list_and_thumb(api, sample_video) -> None:
+    _, video_id = _seed(api, sample_video)
+    client = api.client
+
+    tracks = client.get(f"/api/videos/{video_id}/tracks")
+    assert tracks.status_code == 200
+    assert len(tracks.json()) == 1
+    track_id = tracks.json()[0]["id"]
+
+    thumb = client.get(f"/api/tracks/{track_id}/thumb")
+    assert thumb.status_code == 200
+    assert thumb.headers["content-type"] == "image/jpeg"
+
+
+def test_rallies_and_track_edits_and_settings(api, sample_video) -> None:
+    _, video_id = _seed(api, sample_video)
+    client = api.client
+
+    created = client.post(
+        f"/api/videos/{video_id}/rallies", json={"frame_start": 0, "frame_end": 10}
+    )
+    assert created.status_code == 201
+    rally_id = created.json()["id"]
+    assert client.get(f"/api/videos/{video_id}/rallies").json()[0]["frame_start"] == 0
+    assert client.patch(f"/api/rallies/{rally_id}", json={"frame_end": 20}).status_code == 200
+    assert client.delete(f"/api/rallies/{rally_id}").status_code == 204
+
+    edit = client.post(
+        f"/api/videos/{video_id}/track-edits",
+        json={"op": "merge", "payload": {"track_nos": [1, 2]}},
+    )
+    assert edit.status_code == 201
+    assert client.post(f"/api/track-edits/{edit.json()['id']}/undo").json()["undone"] is True
+
+    assert client.put("/api/settings", json={"theme": {"value": "dark"}}).status_code == 200
+    assert client.get("/api/settings").json() == {"theme": {"value": "dark"}}
+
+
+def test_event_stats_and_export(api, sample_video) -> None:
+    event_id, _ = _seed(api, sample_video)
+    client = api.client
+
+    stats = client.get(f"/api/events/{event_id}/stats")
+    assert stats.status_code == 200
+    assert "1" in stats.json()["players"]
+
+    exported = client.get(f"/api/events/{event_id}/export.xlsx")
+    assert exported.status_code == 200
+    assert exported.content[:2] == b"PK"  # xlsx is a zip archive
