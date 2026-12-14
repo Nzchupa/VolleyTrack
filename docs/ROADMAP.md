@@ -14,7 +14,7 @@ Tick `[x]` when a task meets its acceptance criteria and all checks pass.
 - [x] Repo skeleton exactly as CLAUDE.md §3; AGPL-3.0 `LICENSE`; README (what, how to run).
 - [x] Backend uv project, FastAPI app factory, `/api/health`, config via pydantic-settings
       (`MODE`, `DATA_DIR`, `DATABASE_URL`, `HOST=127.0.0.1`, `PORT`), structured logging.
-- [ ] SQLAlchemy base, Alembic initialised, first migration with `users` + seed user `local`.
+- [x] SQLAlchemy base, Alembic initialised, first migration with `users` + seed user `local`.
 - [ ] `get_current_user` dependency (returns `local` in `MODE=local`), `/api/me`.
 - [ ] `Storage` protocol + `LocalStorage`.
 - [ ] PyTorch with CUDA wheels via uv index (cu12x); `scripts/check-gpu.py` prints device + runs a
