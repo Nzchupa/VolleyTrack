@@ -1,0 +1,49 @@
+/* Design tokens — see docs/DESIGN.md §1. Dark is the default theme. */
+
+:root {
+  color-scheme: dark;
+  --bg: #0a0f0c;
+  --surface: #111814;
+  --surface-2: #17211b;
+  --border: #24332a;
+  --text: #ffffff;
+  --text-muted: #a3b3a8;
+  --accent: #22c55e;
+  --accent-hover: #16a34a;
+  --accent-text: #22c55e;
+  --on-accent: #04130a;
+  --danger: #ef4444;
+  --warning: #f59e0b;
+  --info: #38bdf8;
+  --focus: #22c55e;
+
+  --court-floor: #0f1a14;
+  --court-free-zone: #0b130e;
+  --court-line: #ffffff;
+  --court-net: #ffffff;
+  --court-invisible: rgba(255, 255, 255, 0.06);
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+  --bg: #ffffff;
+  --surface: #f4f7f5;
+  --surface-2: #e9f0eb;
+  --border: #d5e0d8;
+  --text: #0a0f0c;
+  --text-muted: #4b5b51;
+  --accent: #22c55e;
+  --accent-hover: #16a34a;
+  --accent-text: #15803d;
+  --on-accent: #04130a;
+  --danger: #dc2626;
+  --warning: #b45309;
+  --info: #0369a1;
+  --focus: #15803d;
+
+  --court-floor: #e3ede6;
+  --court-free-zone: #f1f6f2;
+  --court-line: #0a0f0c;
+  --court-net: #0a0f0c;
+  --court-invisible: rgba(0, 0, 0, 0.06);
+}

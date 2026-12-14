@@ -1,0 +1,53 @@
+"""Application settings loaded from environment variables / .env.
+
+DE: Einstellungen aus Umgebungsvariablen / .env geladen.
+"""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# config.py -> core -> volleytrack -> src -> backend -> repo root
+# DE: parents[4] zeigt vom Paketpfad aus auf das Repo-Wurzelverzeichnis.
+_REPO_ROOT = Path(__file__).resolve().parents[4]
+_DEFAULT_DATA_DIR = _REPO_ROOT / "data"
+
+
+class Settings(BaseSettings):
+    """Runtime configuration for the backend.
+
+    DE: Laufzeitkonfiguration des Backends.
+    """
+
+    model_config = SettingsConfigDict(
+        env_file=str(_REPO_ROOT / ".env"),
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    MODE: str = "local"  # "local" (single user) or "server" (multi-user, v2)
+    DATA_DIR: Path = _DEFAULT_DATA_DIR
+    DATABASE_URL: str = f"sqlite:///{_DEFAULT_DATA_DIR / 'app.db'}"
+    HOST: str = "127.0.0.1"
+    PORT: int = 8000
+    LOG_LEVEL: str = "INFO"
+
+    @property
+    def is_local_mode(self) -> bool:
+        """True when running as the single-user local app.
+
+        DE: True im lokalen Einzelbenutzer-Betrieb.
+        """
+        return self.MODE == "local"
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """Return the cached process-wide settings.
+
+    DE: Gepufferte, prozessweite Einstellungen zurückgeben.
+    """
+    return Settings()

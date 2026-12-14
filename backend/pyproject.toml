@@ -1,0 +1,68 @@
+[project]
+name = "volleytrack"
+version = "0.1.0"
+description = "Volleyball player tracking and statistics from recorded videos"
+requires-python = ">=3.12"
+license = { text = "AGPL-3.0" }
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "pydantic>=2.7",
+    "pydantic-settings>=2.3",
+    "sqlalchemy>=2.0",
+    "alembic>=1.13",
+]
+
+[project.optional-dependencies]
+# GPU/CV toolchain — installed with `uv sync --extra gpu`. torch/torchvision are
+# pinned to the PyTorch CUDA index (see [[tool.uv.index]] and [tool.uv.sources]).
+gpu = [
+    "torch",
+    "torchvision",
+    "ultralytics>=8.3",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+    "httpx>=0.27",
+    "ruff>=0.6",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/volleytrack"]
+
+[tool.uv]
+# Include dev tools by default so a plain `uv sync` can run ruff + pytest.
+default-groups = ["dev"]
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu128" }
+torchvision = { index = "pytorch-cu128" }
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["B"] # tests may use asserts and fixtures freely
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-m 'not gpu'"
+markers = [
+    "gpu: tests that need a GPU or a real model (skipped by default)",
+]

@@ -11,20 +11,20 @@ Tick `[x]` when a task meets its acceptance criteria and all checks pass.
 
 ### M0 — Project setup
 #### Part M0a — backend
-- [ ] Repo skeleton exactly as CLAUDE.md §3; AGPL-3.0 `LICENSE`; README (what, how to run).
-- [ ] Backend uv project, FastAPI app factory, `/api/health`, config via pydantic-settings
+- [x] Repo skeleton exactly as CLAUDE.md §3; AGPL-3.0 `LICENSE`; README (what, how to run).
+- [x] Backend uv project, FastAPI app factory, `/api/health`, config via pydantic-settings
       (`MODE`, `DATA_DIR`, `DATABASE_URL`, `HOST=127.0.0.1`, `PORT`), structured logging.
-- [ ] SQLAlchemy base, Alembic initialised, first migration with `users` + seed user `local`.
-- [ ] `get_current_user` dependency (returns `local` in `MODE=local`), `/api/me`.
-- [ ] `Storage` protocol + `LocalStorage`.
-- [ ] PyTorch with CUDA wheels via uv index (cu12x); `scripts/check-gpu.py` prints device + runs a
+- [x] SQLAlchemy base, Alembic initialised, first migration with `users` + seed user `local`.
+- [x] `get_current_user` dependency (returns `local` in `MODE=local`), `/api/me`.
+- [x] `Storage` protocol + `LocalStorage`.
+- [x] PyTorch with CUDA wheels via uv index (cu12x); `scripts/check-gpu.py` prints device + runs a
       tiny YOLO inference.
 #### Part M0b — frontend, scripts, CI
-- [ ] Frontend Vite + React + TS + Tailwind + shadcn/ui; tokens.css from DESIGN.md; dark/light toggle
+- [x] Frontend Vite + React + TS + Tailwind + shadcn/ui; tokens.css from DESIGN.md; dark/light toggle
       (persisted); react-i18next with `uk.json`; app shell with navigation (desktop sidebar, mobile
       bottom bar); empty pages for all screens; `/api` proxy.
-- [ ] `scripts/dev.sh` runs api + worker stub + frontend; `scripts/create-sample-video.py`.
-- [ ] GitHub Actions CI: ruff, pytest, pnpm lint/typecheck/test/build.
+- [x] `scripts/dev.sh` runs api + worker stub + frontend; `scripts/create-sample-video.py`.
+- [x] GitHub Actions CI: ruff, pytest, pnpm lint/typecheck/test/build.
 **Accept:** `./scripts/dev.sh` → app opens at 127.0.0.1:5173 in Ukrainian, theme toggles, `/api/me`
 returns `local`; `check-gpu.py` shows the RTX 4050; CI green.
 

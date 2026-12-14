@@ -1,0 +1,23 @@
+import { Navigate, Route, Routes } from 'react-router-dom'
+
+import { Layout } from '@/app/layout'
+import ComparePage from '@/pages/ComparePage'
+import EventsPage from '@/pages/EventsPage'
+import QueuePage from '@/pages/QueuePage'
+import SettingsPage from '@/pages/SettingsPage'
+import TeamsPage from '@/pages/TeamsPage'
+
+export default function App() {
+  return (
+    <Routes>
+      <Route element={<Layout />}>
+        <Route index element={<EventsPage />} />
+        <Route path="teams" element={<TeamsPage />} />
+        <Route path="compare" element={<ComparePage />} />
+        <Route path="queue" element={<QueuePage />} />
+        <Route path="settings" element={<SettingsPage />} />
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Route>
+    </Routes>
+  )
+}
