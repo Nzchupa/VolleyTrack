@@ -107,6 +107,19 @@ export function ScoreBoard({ eventId, videoId, fps, currentTime }: ScoreBoardPro
           </div>
           <p className="text-xs">{t('score.pointWonBy')}</p>
           <PointButtons rallyId={rally.id} pointTeamId={rally.point_team_id} teams={[teamA, teamB]} />
+          {rally.ball?.winner_team_id && (
+            // What the ball trajectory suggests; a hint, the buttons decide (SPEC §5.8a).
+            // DE: Was die Ballbahn nahelegt; nur ein Hinweis, die Buttons entscheiden.
+            <p
+              className="text-xs text-muted-foreground"
+              title={rally.ball.confidence === 'low' ? t('rallies.lowConfidence') : undefined}
+            >
+              {t('score.ballHint', {
+                team: byId.get(rally.ball.winner_team_id)?.name ?? '—',
+              })}
+              {rally.ball.landing && ` ${t('score.ballLanding', { landing: t(`rallies.${rally.ball.landing}`) })}`}
+            </p>
+          )}
           <details className="text-xs">
             <summary className="cursor-pointer text-muted-foreground">{t('score.more')}</summary>
             <div className="mt-2 space-y-2">

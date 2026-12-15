@@ -1,6 +1,6 @@
 import type { Job } from '@/lib/api'
 
-export const STAGES = ['proxy', 'detect', 'track', 'postprocess', 'stats'] as const
+export const STAGES = ['proxy', 'detect', 'ball', 'track', 'postprocess', 'stats'] as const
 
 /** Latest job per stage for one video (jobs arrive oldest first). */
 export function latestByStage(jobs: Job[]): Partial<Record<string, Job>> {
@@ -12,7 +12,7 @@ export function latestByStage(jobs: Job[]): Partial<Record<string, Job>> {
 }
 
 /**
- * Overall progress 0–1 over the five stages. A stage without a job counts as done when a
+ * Overall progress 0–1 over all stages. A stage without a job counts as done when a
  * later stage has one (its job was removed from the queue), otherwise as not started.
  */
 export function overallProgress(byStage: Partial<Record<string, Job>>): number {

@@ -74,7 +74,7 @@ def event_stats(db: Session, user: User, storage: Storage, event_id: str) -> dic
     # Rallies come from the table, not stats.json, so manual edits show up without a
     # re-run of the stats job; they carry the derived score (SPEC §5.8a).
     # DE: Ballwechsel aus der Tabelle statt aus stats.json, mit abgeleitetem Spielstand.
-    score = score_service.event_score(db, user, event_id) or {}
+    score = score_service.event_score(db, user, event_id, storage) or {}
     rallies = score.get("rallies", [])
 
     return {

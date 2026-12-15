@@ -128,6 +128,20 @@ uploaded, calibrated, processed and exported to xlsx.
       resolution source/720p/480p; NVENC with libx264 fallback; progress, cancel, download (SPEC §5.12).
 **Accept:** a 2-minute range of a processed match exports on the laptop and plays in a normal player
 with the same boxes and labels as in the app.
+### B — Ball (moved from v3 on 2026-12-15, D34)
+- [x] `cv/ball.py`: `UltralyticsBallDetector` (COCO "sports ball" or own weights), resumable ball
+      pass via the shared detection loop, raw candidates in `ball_detections/` (immutable).
+- [x] Trajectory: static false-positive filter, tracklet linking, gap interpolation (≤ 0.4 s),
+      Savitzky–Golay smoothing → `ball_track.parquet` (derived).
+- [x] Worker job `ball` (detect → ball → track → postprocess → stats) with progress; "Знайти м'яч"
+      for already processed videos; `vt ball` CLI; `scripts/train-ball.py` for fine-tuning.
+- [x] Rally hints: auto rally bounds moved to serve toss / landing; landing point, in/out, winner hint
+      per rally in `ball_hints.json` and the rallies API.
+- [x] Player draws the ball with a short trail; Розіграші tab shows the point hint.
+- [ ] Owner: measure ball recall and fps on own GoPro videos with stock weights; if recall < ~60 %,
+      fine-tune on a public dataset (docs/BALL.md) and record numbers here.
+**Accept:** on an owner video the ball marker follows the ball in most of the rally, and most rally
+ends get a landing side.
 
 ### M9 — Hardening and v1.0
 #### Part M9a — 2-hour run, error and empty states
@@ -158,6 +172,6 @@ with the same boxes and labels as in the app.
 
 ## v3 — later
 
-Ball tracking (TrackNet-style), action recognition (serve/attack/block), jersey-number OCR, automatic
+TrackNet-style ball model (if YOLO ball is not enough), ball height/3D, action recognition (serve/attack/block), jersey-number OCR, automatic
 court-line calibration, continuous moving-camera compensation, pose (jump count), desktop app (Tauri)
 with ONNX Runtime, mobile apps.

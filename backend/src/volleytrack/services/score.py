@@ -14,9 +14,11 @@ from dataclasses import dataclass, field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from volleytrack.core.storage import Storage
 from volleytrack.db.models import Lineup, Rally, User
 from volleytrack.db.repositories import events as events_repo
 from volleytrack.db.repositories import videos as videos_repo
+from volleytrack.services import rallies as rallies_service
 
 SET_POINTS = 25
 DECIDING_SET_POINTS = 15
@@ -218,7 +220,9 @@ def zone_one_number(lineup_zones: dict, rotation: int) -> int | None:
     return int(number) if number is not None else None
 
 
-def event_score(db: Session, user: User, event_id: str) -> dict | None:
+def event_score(
+    db: Session, user: User, event_id: str, storage: Storage | None = None
+) -> dict | None:
     """Score over all videos of an event, in video order, as JSON-ready dict.
 
     DE: Spielstand über alle Videos einer Veranstaltung in Videoreihenfolge.
@@ -254,6 +258,13 @@ def event_score(db: Session, user: User, event_id: str) -> dict | None:
     ):
         lineups[lineup.video_id].append(lineup)
 
+    # Ball hints (SPEC §5.8) ride along so the UI can show them next to the score.
+    # DE: Ball-Hinweise werden mitgeliefert, damit die UI sie neben dem Spielstand zeigt.
+    hints: dict[str, dict] = {}
+    if storage is not None:
+        for video in videos:
+            hints.update(rallies_service.ball_hints(db, user, storage, video.id))
+
     ordered: list[tuple[Rally, object]] = []
     inputs: list[RallyInput] = []
     for video in videos:
@@ -280,7 +291,7 @@ def event_score(db: Session, user: User, event_id: str) -> dict | None:
         # Without two teams there is no score; still list the rallies in order.
         # DE: Ohne zwei Teams kein Spielstand; Ballwechsel trotzdem in Reihenfolge listen.
         base["rallies"] = [
-            {**_rally_base(rally, video), "set_no": None} for rally, video in ordered
+            {**_rally_base(rally, video, hints), "set_no": None} for rally, video in ordered
         ]
         base["needs_teams"] = True
         return base
@@ -297,7 +308,7 @@ def event_score(db: Session, user: User, event_id: str) -> dict | None:
                 server_number = zone_one_number(team_lineup.zones, rot)
         rallies_out.append(
             {
-                **_rally_base(rally, video),
+                **_rally_base(rally, video, hints),
                 "set_no": state.set_no,
                 "points_before": list(state.points_before),
                 "points_after": list(state.points_after),
@@ -325,7 +336,7 @@ def event_score(db: Session, user: User, event_id: str) -> dict | None:
     return base
 
 
-def _rally_base(rally: Rally, video) -> dict:
+def _rally_base(rally: Rally, video, hints: dict[str, dict]) -> dict:
     return {
         "id": rally.id,
         "video_id": video.id,
@@ -339,6 +350,7 @@ def _rally_base(rally: Rally, video) -> dict:
         "set_start": rally.set_start,
         "serving_team_id": rally.serving_team_id,
         "serving_source": rally.serving_source,
+        "ball": hints.get(rally.id),
     }
 
 

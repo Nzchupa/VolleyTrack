@@ -12,6 +12,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from volleytrack.core.auth import get_current_user
+from volleytrack.core.storage import Storage, get_storage
 from volleytrack.db.models import User
 from volleytrack.db.session import get_db
 from volleytrack.services import rallies as rallies_service
@@ -20,6 +21,7 @@ router = APIRouter(tags=["rallies"])
 
 Db = Annotated[Session, Depends(get_db)]
 CurrentUser = Annotated[User, Depends(get_current_user)]
+StorageDep = Annotated[Storage, Depends(get_storage)]
 
 
 class RallyCreate(BaseModel):
@@ -38,8 +40,9 @@ class RallyUpdate(BaseModel):
     set_start: bool | None = None
 
 
-def _out(rally) -> dict:
+def _out(rally, hints: dict | None = None) -> dict:
     return {
+        "ball": (hints or {}).get(rally.id),
         "id": rally.id,
         "video_id": rally.video_id,
         "frame_start": rally.frame_start,
@@ -54,11 +57,12 @@ def _out(rally) -> dict:
 
 
 @router.get("/videos/{video_id}/rallies")
-def list_rallies(video_id: str, db: Db, user: CurrentUser):
+def list_rallies(video_id: str, db: Db, user: CurrentUser, storage: StorageDep):
     rallies = rallies_service.list_rallies(db, user, video_id)
     if rallies is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "video not found")
-    return [_out(r) for r in rallies]
+    hints = rallies_service.ball_hints(db, user, storage, video_id)
+    return [_out(r, hints) for r in rallies]
 
 
 @router.post("/videos/{video_id}/rallies", status_code=status.HTTP_201_CREATED)

@@ -36,12 +36,12 @@ def event_stats(
 
 
 @router.get("/events/{event_id}/score")
-def event_score(event_id: str, db: Db, user: CurrentUser):
+def event_score(event_id: str, db: Db, user: CurrentUser, storage: StorageDep):
     """Score per rally and per set, derived from rally point winners (SPEC §5.8a).
 
     DE: Spielstand je Ballwechsel und Satz aus den Punktgewinnern.
     """
-    data = score_service.event_score(db, user, event_id)
+    data = score_service.event_score(db, user, event_id, storage)
     if data is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "event not found")
     return data

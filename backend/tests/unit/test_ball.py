@@ -1,0 +1,181 @@
+"""Ball trajectory and rally hints on synthetic candidates.
+
+DE: Ball-Flugbahn und Ballwechsel-Hinweise mit synthetischen Kandidaten.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+
+from volleytrack.cv.ball import (
+    FakeBallDetector,
+    build_ball_track,
+    find_bounces,
+    rally_hint,
+    read_ball_track,
+    read_candidates,
+    refine_rally_bounds,
+    team_sides,
+    write_ball_track,
+)
+from volleytrack.cv.detect import detect_video
+
+FPS = 30.0
+WIDTH = 1920.0
+
+
+def _box(frame: int, x: float, y: float, conf: float = 0.6, size: float = 10.0) -> dict:
+    half = size / 2
+    return {
+        "frame_idx": frame,
+        "t_s": frame / FPS,
+        "x1": x - half,
+        "y1": y - half,
+        "x2": x + half,
+        "y2": y + half,
+        "conf": conf,
+    }
+
+
+def _flight(frame: int) -> tuple[float, float]:
+    """Ball flies left → right, falls (accelerating) to y=800 at frame 60, bounces up."""
+    x = 200.0 + 20.0 * frame
+    if frame <= 60:
+        y = 200.0 + 0.375 * (frame - 20) ** 2
+    else:
+        y = 800.0 - 18.0 * (frame - 60) + 0.375 * (frame - 60) ** 2
+    return x, y
+
+
+def _scene(rng: np.random.Generator, n_frames: int = 90) -> list[dict]:
+    rows = []
+    for frame in range(n_frames):
+        # 15 % of frames the detector misses the ball.
+        # DE: In 15 % der Frames verfehlt der Detektor den Ball.
+        if rng.random() > 0.15 or frame in (59, 60, 61):
+            rows.append(_box(frame, *_flight(frame)))
+        # A lamp that the detector sees as a ball in every frame, with high confidence.
+        # DE: Eine Lampe, die der Detektor in jedem Frame mit hoher Konfidenz als Ball sieht.
+        rows.append(_box(frame, 1500.0, 100.0, conf=0.9))
+        # Random noise far from the ball.
+        # DE: Zufälliges Rauschen weit weg vom Ball.
+        if rng.random() < 0.3:
+            rows.append(_box(frame, rng.uniform(0, 1900), rng.uniform(900, 1000), conf=0.3))
+        # A huge box (a head) is never a ball.
+        # DE: Eine riesige Box (ein Kopf) ist nie ein Ball.
+        rows.append(_box(frame, 900.0, 500.0, conf=0.95, size=200.0))
+    return rows
+
+
+def test_track_follows_ball_and_ignores_lamp_and_noise() -> None:
+    rows = _scene(np.random.default_rng(1))
+    track = build_ball_track(rows, fps=FPS, width_px=WIDTH)
+    frames = {r["frame_idx"]: r for r in track}
+    assert len(frames) >= 85
+    for frame, row in frames.items():
+        x, y = _flight(frame)
+        assert abs(row["x_px"] - x) < 15, frame
+        assert abs(row["y_px"] - y) < 15, frame
+    assert any(r["interpolated"] for r in track)
+    assert all(abs(r["x_px"] - 1500) > 50 or abs(r["y_px"] - 100) > 50 for r in track)
+
+
+def test_short_gap_between_tracklets_is_bridged_but_long_one_is_not() -> None:
+    rows = [_box(f, *_flight(f)) for f in range(0, 20)]
+    rows += [_box(f, *_flight(f)) for f in range(25, 45)]  # 5 missing frames → bridged
+    rows += [_box(f, *_flight(f)) for f in range(80, 90)]  # 35 missing → not bridged
+    track = build_ball_track(rows, fps=FPS, width_px=WIDTH)
+    frames = {r["frame_idx"] for r in track}
+    assert set(range(0, 45)) <= frames
+    assert not frames & set(range(50, 75))
+
+
+def test_empty_and_static_only_give_no_track() -> None:
+    assert build_ball_track([], fps=FPS, width_px=WIDTH) == []
+    lamp = [_box(f, 500.0, 500.0) for f in range(300)]
+    assert build_ball_track(lamp, fps=FPS, width_px=WIDTH) == []
+
+
+def test_find_bounce_returns_lowest_point() -> None:
+    points = [{"frame_idx": f, "x_px": _flight(f)[0], "y_px": _flight(f)[1]} for f in range(40, 80)]
+    bounces = find_bounces(points, FPS)
+    assert [b["frame_idx"] for b in bounces] == [60]
+    # Ball still falling at the end: no bounce.
+    # DE: Ball fällt am Ende noch: kein Aufprall.
+    assert find_bounces(points[:15], FPS) == []
+
+
+def _top_down_homography(px_per_m: float = 50.0) -> np.ndarray:
+    # Synthetic top-down camera: image pixels = metres × 50.
+    # DE: Synthetische Draufsicht: Bildpixel = Meter × 50.
+    return np.diag([1 / px_per_m, 1 / px_per_m, 1.0])
+
+
+def _ball_rows(points: list[tuple[int, float, float]]) -> list[dict]:
+    return [
+        {"frame_idx": f, "t_s": f / FPS, "x_px": x, "y_px": y, "conf": 0.5, "interpolated": False}
+        for f, x, y in points
+    ]
+
+
+def test_rally_hint_winner_for_ball_in_and_out() -> None:
+    sides = {"team-a": 0, "team-b": 1}
+    # Lands at y = 800 px = 16 m (side 1, in) → team on side 0 wins.
+    # DE: Landet bei y = 16 m (Seite 1, im Feld) → Team auf Seite 0 gewinnt.
+    ball = _ball_rows([(f, 225.0, _flight(f)[1]) for f in range(0, 75)])
+    hint = rally_hint(10, 70, ball, fps=FPS, homography=_top_down_homography(), sides=sides)
+    assert hint is not None
+    assert hint["confidence"] == "high" and hint["end_frame"] == 60
+    assert hint["landing"] == "in" and hint["landing_side"] == 1
+    assert hint["winner_team_id"] == "team-a"
+    assert hint["start_frame"] == 0
+
+    # Same flight shifted to land at y = 20 m (out behind side 1) → team on side 1 wins.
+    # DE: Landet bei y = 20 m (Aus hinter Seite 1) → Team auf Seite 1 gewinnt.
+    out = _ball_rows([(f, 225.0, _flight(f)[1] + 200.0) for f in range(0, 75)])
+    hint = rally_hint(10, 70, out, fps=FPS, homography=_top_down_homography(), sides=sides)
+    assert hint is not None and hint["landing"] == "out"
+    assert hint["winner_team_id"] == "team-b"
+
+
+def test_rally_hint_without_bounce_or_ball() -> None:
+    falling = _ball_rows([(f, 225.0, _flight(f)[1]) for f in range(0, 50)])
+    hint = rally_hint(0, 50, falling, fps=FPS, homography=_top_down_homography())
+    assert hint is not None and hint["confidence"] == "low"
+    assert hint["winner_team_id"] is None and hint["landing_side"] is None
+    # Ball in fewer than 30 % of the rally frames says nothing.
+    # DE: Ball in weniger als 30 % der Frames sagt nichts.
+    sparse = _ball_rows([(f, 225.0, 300.0) for f in range(0, 20)])
+    assert rally_hint(0, 300, sparse, fps=FPS, homography=None) is None
+
+
+def test_refine_rally_bounds() -> None:
+    hint = {"start_frame": 40, "end_frame": 300, "confidence": "high"}
+    assert refine_rally_bounds(60, 320, hint, fps=FPS) == (40, 315)
+    # Too far away: keep the activity bounds.
+    # DE: Zu weit weg: Aktivitätsgrenzen behalten.
+    assert refine_rally_bounds(200, 600, hint, fps=FPS) == (200, 600)
+    assert refine_rally_bounds(60, 320, None, fps=FPS) == (60, 320)
+
+
+def test_team_sides_from_positions() -> None:
+    positions = [
+        {"frame_idx": 5, "track_id": "1", "y_m": 3.0, "visible": True},
+        {"frame_idx": 5, "track_id": "2", "y_m": 14.0, "visible": True},
+        {"frame_idx": 500, "track_id": "1", "y_m": 14.0, "visible": True},  # outside range
+    ]
+    sides = team_sides(positions, {"1": "a", "2": "b"}, 0, 100)
+    assert sides == {"a": 0, "b": 1}
+
+
+def test_ball_pass_with_fake_detector_end_to_end(sample_video, tmp_path) -> None:
+    detector = FakeBallDetector(lambda f: _flight(f % 90) if f % 7 else None)
+    out_dir = tmp_path / "ball_detections"
+    summary = detect_video(sample_video, out_dir, detector, preset="ball", model="fake")
+    assert summary.frames_done > 0
+    candidates = read_candidates(out_dir)
+    track = build_ball_track(candidates, fps=FPS, width_px=WIDTH)
+    assert track
+    path = tmp_path / "ball_track.parquet"
+    write_ball_track(track, path)
+    assert read_ball_track(path)[0]["frame_idx"] == track[0]["frame_idx"]
