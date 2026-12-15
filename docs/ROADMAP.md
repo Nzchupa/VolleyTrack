@@ -122,6 +122,13 @@ uploaded, calibrated, processed and exported to xlsx.
 - [x] "Видалити медіа, залишити статистику" with confirmation; storage usage in settings.
 **Accept:** two processed events compare correctly; xlsx opens in Excel/LibreOffice with all 5 sheets.
 
+### V1 addition — rendered MP4 export (moved from V2.3 by the owner, 2026-12-15, D33)
+- [x] Export job renders a video (whole, one rally or a from–to range) with the overlay burned in:
+      boxes and/or skeletons, labels (number → slot) in team colours, optional mini court map;
+      resolution source/720p/480p; NVENC with libx264 fallback; progress, cancel, download (SPEC §5.12).
+**Accept:** a 2-minute range of a processed match exports on the laptop and plays in a normal player
+with the same boxes and labels as in the app.
+
 ### M9 — Hardening and v1.0
 #### Part M9a — 2-hour run, error and empty states
 - [ ] Process a full 2-hour match end-to-end; fix memory/performance issues; record timings.
@@ -142,8 +149,8 @@ uploaded, calibrated, processed and exported to xlsx.
 - **V2.2 AI analysis** — `LLMProvider` (DeepSeek, Claude), input = stats JSON only (no video, no
   names), answer language = UI language, "Згенерувати розбір" + Q&A chat; API keys per user in
   settings (never in the repo or the build).
-- **V2.3 Export & OneDrive** — rendered MP4 with overlay (ffmpeg), Microsoft Graph import/export
-  (per-user OAuth, encrypted tokens).
+- **V2.3 OneDrive** — Microsoft Graph import/export (per-user OAuth, encrypted tokens). The
+  rendered MP4 export moved to v1 (D33).
 - **V2.4 Cloud processing** — `ModalProcessor` ("Обробити в хмарі" button), same `cv/` code.
 - **V2.5 German UI** — `de.json`, language switcher.
 - **V2.6 Moving camera, part 1** — split video into segments with separate calibrations using the

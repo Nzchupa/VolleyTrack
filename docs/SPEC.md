@@ -94,13 +94,15 @@ data/
    ├─ team_colors.parquet                     per-track colour samples
    ├─ identities.json                         derived: raw track_no → player slot (e.g. "A3")
    ├─ positions.parquet                       derived: metres, smoothed (recomputable)
-   └─ stats.json                              derived cache (recomputable)
+   ├─ stats.json                              derived cache (recomputable)
+   └─ exports/{job_id}.mp4 + .json            rendered MP4 export + its options (§5.12)
 ```
 
 All file access goes through `Storage` (`save`, `open`, `path_for`, `delete_tree`, `exists`).
 v1 implementation: `LocalStorage(root=DATA_DIR)`.
 
-"Delete media, keep stats" removes `original.*`, `proxy.mp4`, `calib_frame.jpg` only; keeps Parquet,
+"Delete media, keep stats" removes `original.*`, `proxy.mp4`, `calib_frame.jpg` and `exports/`
+(with the export job rows) only; keeps Parquet,
 JSON and DB rows; sets `videos.media_deleted = true`. Video playback is then disabled in the UI,
 statistics remain.
 
@@ -273,6 +275,23 @@ Sheets (Ukrainian headers, bold, frozen first row, number formats, column widths
 4. `Розстановка` — rally no., team, number, x_m, y_m at rally start.
 5. `Довідка` — definitions from §5.9 in Ukrainian.
 
+### 5.12 Rendered MP4 export (D33)
+A worker job (`jobs.kind = "export"`) renders one video with the overlay burned in.
+- Options: overlay `boxes | skeletons | both | none`, labels on/off (number → slot → `#raw`, tag in
+  the team's primary colour, accent green when the team is unknown), mini court map on/off
+  (top-right, same orientation as the app minimap, dots in team colours), resolution
+  `source | 720 | 480` (never upscaled), range = whole video, one rally, or `from_s`–`to_s`.
+- Data = what the browser player shows: raw tracks with gaps ≤ 1 s filled on read (interpolated boxes
+  drawn thinner instead of dashed), boxes held for 2 frames like the player, positions for the map.
+- Proxy frames are read sequentially (one seek to the range start), drawn with OpenCV, piped as raw
+  BGR into ffmpeg. Encoder: `h264_nvenc` if a tiny test encode works on the machine, else `libx264`
+  (`veryfast`, CRF 21); a failed NVENC render is retried once with libx264. Sound comes from the
+  original file when it is still there (the proxy has none). `+faststart`.
+- An export waits until processing jobs of the same video queued before it are done, never cancels
+  or is cancelled by the processing chain, and a failure does not mark the video failed.
+- "Clear finished" in the queue keeps finished exports (they are the download list); removing an
+  export job deletes its file.
+
 ## 6. API (FastAPI, prefix `/api`, JSON, all owner-scoped)
 
 ```
@@ -307,6 +326,10 @@ GET    /jobs                                 ?status=
 GET    /jobs/{id}
 POST   /jobs/{id}/cancel
 POST   /jobs/{id}/retry
+POST   /videos/{id}/exports                  {overlay, labels, minimap, resolution, rally_id?,
+                                             from_s?, to_s?} -> queued export job (§5.12)
+GET    /videos/{id}/exports                  export jobs with options, progress and size
+GET    /exports/{job_id}/download            finished MP4 (owner-checked)
 WS     /ws/jobs                              push {job_id, status, progress, stage}
 
 GET    /videos/{id}/overlay?from_s=&to_s=    boxes for a time window (≤ 20 s), compact arrays
@@ -368,7 +391,9 @@ Tabs:
   [preset], Редактор треків, Видалити медіа). Upload zone (drag & drop, multiple files, progress).
   Below: **player view** for the selected video: video with canvas overlay (boxes, ID/number labels,
   toggles), synced minimap, timeline with rallies (drag boundaries, add/delete) and camera-motion
-  segments highlighted, playback speed 0.5/1/2×, frame step.
+  segments highlighted, playback speed 0.5/1/2×, frame step. Under the timeline: **Експорт MP4**
+  button (dialog with the §5.12 options, custom range starts at the playhead) and the video's exports
+  with progress, cancel, download and delete.
 - **Гравці** — table of players (team, number, stats from §5.9); select a player → heatmap with
   invisible area masked + zone grid + numbers.
 - **Розстановка** — court with serve-formation points per player; filter by serving team and rotation
