@@ -33,3 +33,33 @@ export function boxesAt(index: OverlayIndex, frameIdx: number): OverlayBox[] {
   }
   return []
 }
+
+// [x_px, y_px, interpolated 0/1]
+export type BallPoint = [number, number, number]
+export type BallIndex = Map<number, BallPoint>
+
+export function indexBall(data: OverlayFrame | undefined): BallIndex {
+  const index: BallIndex = new Map()
+  for (const [frameIdx, x, y, interpolated] of data?.ball ?? []) {
+    index.set(frameIdx, [x, y, interpolated])
+  }
+  return index
+}
+
+/**
+ * Ball at ``frameIdx`` plus up to ``length`` earlier points (oldest first), stopping at
+ * the first frame without a ball so the trail never jumps across a gap.
+ * DE: Ball im Frame plus bis zu ``length`` frühere Punkte (älteste zuerst); endet an der
+ * ersten Lücke, damit die Spur nicht über Lücken springt.
+ */
+export function ballTrail(index: BallIndex, frameIdx: number, length: number): BallPoint[] {
+  const points: BallPoint[] = []
+  for (let back = 0; back <= length; back += 1) {
+    const point = index.get(frameIdx - back)
+    if (!point) {
+      break
+    }
+    points.unshift(point)
+  }
+  return points
+}

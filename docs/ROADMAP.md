@@ -122,6 +122,21 @@ uploaded, calibrated, processed and exported to xlsx.
 - [x] "Видалити медіа, залишити статистику" with confirmation; storage usage in settings.
 **Accept:** two processed events compare correctly; xlsx opens in Excel/LibreOffice with all 5 sheets.
 
+### B — Ball (moved from v3 on 2026-12-15, D33)
+- [x] `cv/ball.py`: `UltralyticsBallDetector` (COCO "sports ball" or own weights), resumable ball
+      pass via the shared detection loop, raw candidates in `ball_detections/` (immutable).
+- [x] Trajectory: static false-positive filter, tracklet linking, gap interpolation (≤ 0.4 s),
+      Savitzky–Golay smoothing → `ball_track.parquet` (derived).
+- [x] Worker job `ball` (detect → ball → track → postprocess → stats) with progress; "Знайти м'яч"
+      for already processed videos; `vt ball` CLI; `scripts/train-ball.py` for fine-tuning.
+- [x] Rally hints: auto rally bounds moved to serve toss / landing; landing point, in/out, winner hint
+      per rally in `ball_hints.json` and the rallies API.
+- [x] Player draws the ball with a short trail; Розіграші tab shows the point hint.
+- [ ] Owner: measure ball recall and fps on own GoPro videos with stock weights; if recall < ~60 %,
+      fine-tune on a public dataset (docs/BALL.md) and record numbers here.
+**Accept:** on an owner video the ball marker follows the ball in most of the rally, and most rally
+ends get a landing side.
+
 ### M9 — Hardening and v1.0
 #### Part M9a — 2-hour run, error and empty states
 - [ ] Process a full 2-hour match end-to-end; fix memory/performance issues; record timings.
@@ -151,6 +166,6 @@ uploaded, calibrated, processed and exported to xlsx.
 
 ## v3 — later
 
-Ball tracking (TrackNet-style), action recognition (serve/attack/block), jersey-number OCR, automatic
+TrackNet-style ball model (if YOLO ball is not enough), ball height/3D, action recognition (serve/attack/block), jersey-number OCR, automatic
 court-line calibration, continuous moving-camera compensation, pose (jump count), desktop app (Tauri)
 with ONNX Runtime, mobile apps.

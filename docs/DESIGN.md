@@ -22,6 +22,7 @@ its blue/orange colours are obsolete — use the tokens below.
 | `--danger` | `#EF4444` | `#DC2626` | destructive |
 | `--warning` | `#F59E0B` | `#B45309` | unreliable segments, calibration error |
 | `--info` | `#38BDF8` | `#0369A1` | info badges |
+| `--ball` | `#FACC15` | `#FACC15` | ball marker + trail on the video (same in both themes, drawn over the picture) |
 | `--focus` | `#22C55E` | `#15803D` | 2 px focus outline, 2 px offset |
 
 Court rendering (minimap, heatmaps, calibration diagram, formation):

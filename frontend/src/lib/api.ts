@@ -159,6 +159,11 @@ export const videosApi = {
       method: 'POST',
       body: JSON.stringify({ preset }),
     }),
+  findBall: (id: string, preset: string) =>
+    request<{ queued: boolean }>(`/videos/${id}/ball`, {
+      method: 'POST',
+      body: JSON.stringify({ preset }),
+    }),
   upload: uploadVideo,
 }
 
@@ -230,6 +235,8 @@ export interface OverlayFrame {
   fps: number
   frames: [number, OverlayBox[]][]
   tracks: Record<string, unknown>
+  // [frame_idx, x_px, y_px, interpolated 0/1]; missing on old servers.
+  ball?: [number, number, number, number][]
 }
 
 export interface PositionsFrame {
@@ -244,6 +251,20 @@ export interface Rally {
   frame_end: number
   source: string
   serving_team_id: string | null
+  ball?: BallHint | null
+}
+
+/** What the ball pass says about a rally (a hint; see SPEC §5.8). */
+export interface BallHint {
+  start_frame: number
+  end_frame: number
+  coverage: number
+  confidence: 'high' | 'low'
+  landing_x_m: number | null
+  landing_y_m: number | null
+  landing: 'in' | 'out' | null
+  landing_side: 0 | 1 | null
+  winner_team_id: string | null
 }
 
 export const overlayApi = {

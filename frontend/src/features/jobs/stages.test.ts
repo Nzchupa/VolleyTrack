@@ -12,11 +12,12 @@ describe('processing stages', () => {
     const byStage = latestByStage([
       job('proxy', 'done', 1),
       job('detect', 'done', 1),
+      job('ball', 'done', 1),
       job('track', 'running', 0.5),
       job('postprocess', 'queued'),
       job('stats', 'queued'),
     ])
-    expect(overallProgress(byStage)).toBeCloseTo(2.5 / 5)
+    expect(overallProgress(byStage)).toBeCloseTo(3.5 / 6)
   })
 
   it('treats a removed earlier job as done and uses the latest job per stage', () => {

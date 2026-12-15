@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { boxesAt, frameAt, indexOverlay } from './overlayFrames'
+import { ballTrail, boxesAt, frameAt, indexBall, indexOverlay } from './overlayFrames'
 
 describe('overlayFrames', () => {
   const index = indexOverlay({
@@ -31,5 +31,28 @@ describe('overlayFrames', () => {
 
   it('is empty without data', () => {
     expect(boxesAt(indexOverlay(undefined), 0)).toEqual([])
+  })
+})
+
+describe('ball trail', () => {
+  it('returns the current ball with earlier points and stops at a gap', () => {
+    const index = indexBall({
+      fps: 25,
+      frames: [],
+      tracks: {},
+      ball: [
+        [1, 10, 10, 0],
+        [3, 30, 30, 0],
+        [4, 40, 40, 1],
+        [5, 50, 50, 0],
+      ],
+    })
+    expect(ballTrail(index, 5, 8)).toEqual([
+      [30, 30, 0],
+      [40, 40, 1],
+      [50, 50, 0],
+    ])
+    expect(ballTrail(index, 2, 8)).toEqual([])
+    expect(ballTrail(indexBall(undefined), 5, 8)).toEqual([])
   })
 })

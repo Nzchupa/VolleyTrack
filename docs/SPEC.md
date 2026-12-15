@@ -22,7 +22,7 @@ v1 user: the owner only, on his laptop. Goals in priority order:
 | Length | 1 min … 2 h per file. Several files per event (e.g. one per set) |
 | Formats | Anything ffmpeg reads (MP4/MOV, H.264/HEVC, VFR). Converted to a proxy (§5.1) |
 | Players | Identified by team + jersey number, assigned manually (OCR is v3). No names |
-| Ball | Not tracked in v1 (v3) |
+| Ball | Detected in v1 as an extra stage (§5.4b, D33); used for rally bounds and point hints only |
 | Trainings | Processed like matches: tracking, heatmaps, distances. No serve formation |
 
 ## 3. Domain model
@@ -88,6 +88,9 @@ data/
    ├─ calib_frame.jpg
    ├─ detections/part-00000.parquet …         raw detections, immutable
    ├─ detections/checkpoint.json
+   ├─ ball_detections/part-*.parquet …        raw ball candidates (≤ 5 per frame), immutable
+   ├─ ball_track.parquet                      derived: one ball per frame, smoothed
+   ├─ ball_hints.json                         derived: per rally id, ball hint (§5.8)
    ├─ tracks_raw.parquet                      tracker output, immutable
    ├─ team_colors.parquet                     per-track colour samples
    ├─ positions.parquet                       derived: metres, smoothed (recomputable)
@@ -106,12 +109,15 @@ statistics remain.
 - `detections/part-*.parquet`: `frame_idx i32, t_s f64, x1 f32, y1 f32, x2 f32, y2 f32, conf f32`
   (pixel coords of the proxy, class = person only).
 - `tracks_raw.parquet`: `frame_idx i32, t_s f64, track_no i32, x1, y1, x2, y2 f32, conf f32`.
+- `ball_detections/part-*.parquet`: same schema as `detections/`, ball class only.
+- `ball_track.parquet`: `frame_idx i32, t_s f64, x_px f32, y_px f32, conf f32, interpolated bool`
+  (proxy pixels; the ball is in the air, so no court metres except at the landing point).
 - `positions.parquet`: `frame_idx i32, t_s f64, track_id str, x_m f32, y_m f32, speed_mps f32,
   visible bool, interpolated bool` — after edits applied, filtering, interpolation, smoothing.
 
 ## 5. Processing pipeline
 
-A video goes through jobs in order: `proxy → (user calibrates) → detect → track → postprocess → stats`.
+A video goes through jobs in order: `proxy → (user calibrates) → detect → ball → track → postprocess → stats`.
 `detect` needs the GPU; the others are CPU. One GPU job at a time (queue, FIFO).
 
 ### 5.1 Ingest / proxy
@@ -160,6 +166,19 @@ A video goes through jobs in order: `proxy → (user calibrates) → detect → 
   On restart continue from the checkpoint. Progress = frames done / total.
 - Log measured processing fps to job `stage` text and to the milestone report.
 
+### 5.4b Ball (GPU, resumable, D33)
+- Same loop as §5.4 with `UltralyticsBallDetector`: stride 1, up to 5 candidates per frame, conf ≥ 0.05.
+  Presets: fast = nano @ 1280, balanced = small @ 1920, accurate = medium @ 1920.
+  `.env`: `BALL_MODEL` (own weights; empty = stock COCO class 32), `BALL_CLASS_ID`, `BALL_IMGSZ`,
+  `BALL_ENABLED`.
+- Trajectory (`build_ball_track`, CPU, seconds): drop boxes > 4 % of the frame width or aspect > 2.5;
+  drop spots that hold a candidate ≥ 4 s within an 8 s window (lamps, spare balls); link frame to
+  frame with a constant-velocity gate (Hungarian), gaps ≤ 0.2 s; keep tracklets with ≥ 4 detections
+  that move ≥ 1 % of the width, best total confidence first, one ball per frame; bridge gaps ≤ 0.4 s
+  between tracklets if the jump is plausible; Savitzky–Golay (5, 2).
+- No ball found is not an error (stats then have no ball hints). `POST /videos/{id}/ball` enqueues
+  `ball → stats` for an already processed video.
+
 ### 5.5 Tracking (CPU)
 - supervision `ByteTrack` fed with detections in frame order (`frame_rate` = proxy fps / stride).
 - Output `tracks_raw.parquet`. Re-runnable without re-detection (different tracker params).
@@ -195,6 +214,14 @@ Result: `positions.parquet`.
 - Hysteresis: start when activity > 1.2 m/s for ≥ 1.0 s; end when < 0.6 m/s for ≥ 2.0 s.
   Rally start is moved back to the last frame where a player stood behind an end line (serve), if
   within 3 s. Min rally 3 s; merge gaps < 1.5 s.
+- **Ball (if `ball_track.parquet` exists):** for each rally, ball points from 3 s before start to 2 s
+  after end; if they cover ≥ 30 % of the rally: auto start → first ball sighting, auto end →
+  floor bounce + 0.5 s (each only if within 3 s). Bounce = first local maximum of image y with a
+  sharp down→up turn from 1.5 s before the rally end on. Landing pixel → court metres via H →
+  side (net at 9 m), in (≤ 0.2 m outside) / out (≥ 0.5 m outside). Winner hint: in → the other
+  side's team, out → the landing side's team (team side = median `y_m` of its players in the rally).
+  Stored per rally id in `ball_hints.json`, returned as `ball` in `GET /videos/{id}/rallies`.
+  No bounce → `confidence: low`, no side, no winner. Hints never change manual rallies.
 - Thresholds live in settings (advanced). Auto rallies are editable (move boundaries, add, delete).
 - `serving_team_id`: team of the player behind an end line at rally start, if any.
 - Trainings: rally detection is skipped (can be enabled manually per video).
@@ -263,14 +290,15 @@ GET/PUT /videos/{id}/calibration
 POST    /videos/{id}/calibration/preview     points -> homography, error, projected lines (no save)
 POST    /videos/{id}/calibration/copy-from/{other_video_id}
 
-POST   /videos/{id}/process                  {preset} -> enqueues detect→track→postprocess→stats
+POST   /videos/{id}/process                  {preset} -> enqueues detect→ball→track→postprocess→stats
 GET    /jobs                                 ?status=
 GET    /jobs/{id}
 POST   /jobs/{id}/cancel
 POST   /jobs/{id}/retry
 WS     /ws/jobs                              push {job_id, status, progress, stage}
 
-GET    /videos/{id}/overlay?from_s=&to_s=    boxes for a time window (≤ 20 s), compact arrays
+GET    /videos/{id}/overlay?from_s=&to_s=    boxes (+ `ball`: [frame, x, y, interp]) for a time window (≤ 20 s)
+POST   /videos/{id}/ball                     enqueue ball → stats for a processed video
 GET    /videos/{id}/positions?from_s=&to_s=  metres for minimap
 GET    /videos/{id}/tracks                   list with thumbnails, team, player, duration
 GET    /tracks/{id}/thumb

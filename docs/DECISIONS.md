@@ -23,7 +23,7 @@ Decided with the owner on 2026-12-14. Change only with the owner's approval; add
 | D17 | Rallies: automatic detection + manual correction on a timeline | Needed for formation/tactics; heuristic is imperfect |
 | D18 | Track editor in v1: assign number, merge, split, delete (append-only edit log) | Trackers make mistakes; raw data stays intact |
 | D19 | Overlay drawn in the browser over the proxy video; MP4 export in v2 | No re-encoding needed in v1 |
-| D20 | Ball tracking not in v1 (v3) | Separate hard model; v1 works without it |
+| D20 | ~~Ball tracking not in v1 (v3)~~ — replaced by D33 on 2026-12-15 | Separate hard model; v1 works without it |
 | D21 | AI analysis in v2, not v1 | Accurate stats first |
 | D22 | Excel export (formatted .xlsx) in v1 | Coach-friendly |
 | D23 | UI Ukrainian now, German in v2; i18n from day one | |
@@ -33,3 +33,4 @@ Decided with the owner on 2026-12-14. Change only with the owner's approval; add
 | D27 | v2 priorities: login (base) → AI analysis → MP4 export + OneDrive → Modal cloud processing | Owner's priorities |
 | D28 | Branch per milestone + PR, Conventional Commits; each milestone split into parts (M<N>a, b, …), one Claude Code session per part, PR after the last part | Owner works with a cheaper model (DeepSeek); short sessions with checks in between are more reliable |
 | D29 | Code comments EN + DE, commits EN | Owner's preference |
+| D33 | 2026-12-15: ball detection moves into v1 as its own pipeline stage (`ball`, after `detect`). YOLO behind the `Detector` protocol: stock COCO weights, class "sports ball", by default; own fine-tuned single-class weights via `BALL_MODEL`. Trajectory = static-spot filter + constant-velocity linking + gap interpolation + Savitzky–Golay. Ball gives rally start/end and a point-winner *hint* (landing side, in/out); never overrides manual data. TrackNet-style heatmap model stays later | Owner wants the ball now for rallies/score. YOLO is already installed (no new dependency, AGPL-compatible); VolleyVision weights are CC BY-NC-ND → not used; TrackNetV3 (MIT) has only beach-volleyball weights and needs own labelling |

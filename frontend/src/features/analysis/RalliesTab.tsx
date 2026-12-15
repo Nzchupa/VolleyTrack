@@ -4,11 +4,26 @@ import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 
 import { Minimap } from '@/features/player/Minimap'
-import { ralliesApi, teamsApi, videosApi } from '@/lib/api'
+import { ralliesApi, teamsApi, videosApi, type BallHint } from '@/lib/api'
 
 function mmss(seconds: number): string {
   const s = Math.round(seconds)
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
+}
+
+function BallCell({ hint, teamName }: { hint: BallHint | null | undefined; teamName: (id: string | null) => string }) {
+  const { t } = useTranslation()
+  if (!hint) {
+    return <span className="text-muted-foreground">{t('rallies.noBall')}</span>
+  }
+  const landing = hint.landing ? t(`rallies.${hint.landing}`) : null
+  return (
+    <span title={hint.confidence === 'low' ? t('rallies.lowConfidence') : undefined}>
+      {hint.winner_team_id ? teamName(hint.winner_team_id) : '—'}
+      {landing && <span className="ml-1 text-xs text-muted-foreground">({landing})</span>}
+      {hint.confidence === 'low' && <span className="ml-1 text-xs text-muted-foreground">?</span>}
+    </span>
+  )
 }
 
 export function RalliesTab({ eventId }: { eventId: string }) {
@@ -45,6 +60,7 @@ export function RalliesTab({ eventId }: { eventId: string }) {
             <th className="p-2">{t('rallies.start')}</th>
             <th className="p-2">{t('rallies.duration')}</th>
             <th className="p-2">{t('rallies.serving')}</th>
+            <th className="p-2">{t('rallies.point')}</th>
           </tr>
         </thead>
         <tbody>
@@ -64,9 +80,15 @@ export function RalliesTab({ eventId }: { eventId: string }) {
                 {((rally.frame_end - rally.frame_start) / fps).toFixed(1)} с
               </td>
               <td className="p-2">{teamName(rally.serving_team_id)}</td>
+              <td className="p-2">
+                <BallCell hint={rally.ball} teamName={teamName} />
+              </td>
             </tr>
           ))}
         </tbody>
+        <caption className="caption-bottom p-2 text-left text-xs text-muted-foreground">
+          {t('rallies.ballHint')}
+        </caption>
       </table>
 
       <div>

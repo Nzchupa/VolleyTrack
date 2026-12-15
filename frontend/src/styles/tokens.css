@@ -15,6 +15,7 @@
   --danger: #ef4444;
   --warning: #f59e0b;
   --info: #38bdf8;
+  --ball: #facc15; /* ball marker on video (both themes: drawn over the picture) */
   --focus: #22c55e;
 
   --court-floor: #0f1a14;
@@ -39,6 +40,7 @@
   --danger: #dc2626;
   --warning: #b45309;
   --info: #0369a1;
+  --ball: #facc15;
   --focus: #15803d;
 
   --court-floor: #e3ede6;

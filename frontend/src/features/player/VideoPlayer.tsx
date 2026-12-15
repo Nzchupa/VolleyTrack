@@ -7,12 +7,23 @@ import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import { overlayApi } from '@/lib/api'
 
-import { boxesAt, frameAt, indexOverlay, type OverlayIndex } from './overlayFrames'
+import {
+  ballTrail,
+  boxesAt,
+  frameAt,
+  indexBall,
+  indexOverlay,
+  type BallIndex,
+  type OverlayIndex,
+} from './overlayFrames'
 
 const WINDOW_S = 20
 // Start loading the next window this long before playback reaches it.
 // DE: Das nächste Fenster so lange vorher laden, bevor die Wiedergabe es erreicht.
 const PREFETCH_LEAD_S = 5
+// Frames of ball trail drawn behind the ball (~0.3 s at 30 fps).
+// DE: Frames der Ballspur hinter dem Ball (~0,3 s bei 30 fps).
+const BALL_TRAIL_FRAMES = 10
 
 // requestVideoFrameCallback is missing from older TS DOM typings and some browsers.
 // DE: requestVideoFrameCallback fehlt in älteren TS-Typen und manchen Browsern.
@@ -40,6 +51,7 @@ export function VideoPlayer({ videoId, fps, onTimeChange, seekTo }: VideoPlayerP
   const [speed, setSpeed] = useState(1)
   const [showBoxes, setShowBoxes] = useState(true)
   const [showIds, setShowIds] = useState(true)
+  const [showBall, setShowBall] = useState(true)
   const [currentTime, setCurrentTime] = useState(0)
 
   const queryClient = useQueryClient()
@@ -53,12 +65,14 @@ export function VideoPlayer({ videoId, fps, onTimeChange, seekTo }: VideoPlayerP
   // The draw loop runs outside React renders, so it reads the latest state from a ref.
   // DE: Die Zeichenschleife läuft außerhalb von React-Renders und liest den Zustand aus einem Ref.
   const indexRef = useRef<OverlayIndex>(new Map())
-  const optionsRef = useRef({ showBoxes, showIds, fps })
+  const ballRef = useRef<BallIndex>(new Map())
+  const optionsRef = useRef({ showBoxes, showIds, showBall, fps })
   useEffect(() => {
     indexRef.current = indexOverlay(overlay.data)
-    optionsRef.current = { showBoxes, showIds, fps }
+    ballRef.current = indexBall(overlay.data)
+    optionsRef.current = { showBoxes, showIds, showBall, fps }
     drawOverlay(videoRef.current?.currentTime ?? 0)
-  }, [overlay.data, fps, showBoxes, showIds])
+  }, [overlay.data, fps, showBoxes, showIds, showBall])
 
   // Prefetch the next window so boxes do not vanish while it loads at the boundary.
   // DE: Nächstes Fenster vorladen, damit Boxen an der Grenze nicht verschwinden.
@@ -135,7 +149,7 @@ export function VideoPlayer({ videoId, fps, onTimeChange, seekTo }: VideoPlayerP
     if (!canvas || !video) {
       return
     }
-    const { showBoxes, showIds, fps } = optionsRef.current
+    const { showBoxes, showIds, showBall, fps } = optionsRef.current
     const ctx = canvas.getContext('2d')
     if (!ctx) {
       return
@@ -149,12 +163,11 @@ export function VideoPlayer({ videoId, fps, onTimeChange, seekTo }: VideoPlayerP
     }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
     ctx.clearRect(0, 0, width, height)
-    if (!showBoxes) {
-      return
-    }
 
-    const boxes = boxesAt(indexRef.current, frameAt(time, fps))
-    if (boxes.length === 0) {
+    const frame = frameAt(time, fps)
+    const boxes = showBoxes ? boxesAt(indexRef.current, frame) : []
+    const trail = showBall ? ballTrail(ballRef.current, frame, BALL_TRAIL_FRAMES) : []
+    if (boxes.length === 0 && trail.length === 0) {
       return
     }
     const vw = video.videoWidth || 1
@@ -179,6 +192,34 @@ export function VideoPlayer({ videoId, fps, onTimeChange, seekTo }: VideoPlayerP
         ctx.font = '12px system-ui, sans-serif'
         ctx.setLineDash([])
         ctx.fillText(trackId, ox + x1 * scale, oy + y1 * scale - 4)
+      }
+    }
+
+    if (trail.length > 0) {
+      const ball = cssVar('--ball')
+      ctx.setLineDash([])
+      ctx.strokeStyle = ball
+      ctx.lineWidth = 2
+      // Fading trail: older segments are more transparent.
+      // DE: Verblassende Spur: ältere Abschnitte sind transparenter.
+      for (let i = 1; i < trail.length; i += 1) {
+        ctx.globalAlpha = i / trail.length
+        ctx.beginPath()
+        ctx.moveTo(ox + trail[i - 1][0] * scale, oy + trail[i - 1][1] * scale)
+        ctx.lineTo(ox + trail[i][0] * scale, oy + trail[i][1] * scale)
+        ctx.stroke()
+      }
+      ctx.globalAlpha = 1
+      const [bx, by, interpolated] = trail[trail.length - 1]
+      ctx.beginPath()
+      ctx.arc(ox + bx * scale, oy + by * scale, 7, 0, 2 * Math.PI)
+      // Hollow = interpolated between detections, filled = seen on this frame.
+      // DE: Hohl = zwischen Erkennungen interpoliert, gefüllt = in diesem Frame erkannt.
+      if (interpolated) {
+        ctx.stroke()
+      } else {
+        ctx.fillStyle = ball
+        ctx.fill()
       }
     }
   }
@@ -254,6 +295,10 @@ export function VideoPlayer({ videoId, fps, onTimeChange, seekTo }: VideoPlayerP
         <label className="flex items-center gap-1 text-sm">
           <input type="checkbox" checked={showIds} onChange={(event) => setShowIds(event.target.checked)} />
           {t('player.ids')}
+        </label>
+        <label className="flex items-center gap-1 text-sm">
+          <input type="checkbox" checked={showBall} onChange={(event) => setShowBall(event.target.checked)} />
+          {t('player.ball')}
         </label>
       </div>
     </div>
