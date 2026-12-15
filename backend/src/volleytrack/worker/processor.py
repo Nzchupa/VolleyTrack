@@ -364,14 +364,18 @@ class LocalGPUProcessor:
         for rally, team_id in zip(stored, teams, strict=True):
             # Keep a serving team the owner set by hand.
             # DE: Ein von Hand gesetztes Aufschlagteam behalten.
-            if rally.source == "auto" or rally.serving_team_id is None:
+            if rally.serving_source != "manual" and (
+                rally.source == "auto" or rally.serving_team_id is None
+            ):
                 rally.serving_team_id = team_id
+                rally.serving_source = "auto" if team_id is not None else None
         result["rallies"] = [
             {
                 "frame_start": r.frame_start,
                 "frame_end": r.frame_end,
                 "source": r.source,
                 "serving_team_id": r.serving_team_id,
+                "point_team_id": r.point_team_id,
             }
             for r in stored
         ]

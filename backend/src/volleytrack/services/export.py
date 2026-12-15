@@ -28,6 +28,11 @@ def export_event_xlsx(db: Session, user: User, storage: Storage, event_id: str) 
     players = data.get("players", {})
     rallies = data.get("rallies", [])
 
+    team_names = {
+        team.id: team.name for team in db.scalars(select(Team).where(Team.owner_id == user.id))
+    }
+    score = data.get("score") or {}
+
     workbook = Workbook()
     bold = Font(bold=True)
 
@@ -37,12 +42,16 @@ def export_event_xlsx(db: Session, user: User, storage: Storage, event_id: str) 
     sheet.append(["Назва", event.title])
     sheet.append(["Дата", str(event.date or "")])
     sheet.append(["Тип", event.kind])
+    team_a = team_names.get(score.get("team_a_id") or "", "")
+    team_b = team_names.get(score.get("team_b_id") or "", "")
+    sheet.append(["Команди", f"{team_a} — {team_b}" if team_a or team_b else ""])
     sheet.append(["Відео", data.get("videos", 0)])
+    if score.get("sets"):
+        won = score.get("sets_won", [0, 0])
+        sets_text = ", ".join(f"{s['points'][0]}:{s['points'][1]}" for s in score["sets"])
+        sheet.append(["Рахунок", f"{won[0]}:{won[1]} ({sets_text})"])
 
     # Sheet 2 — Гравці
-    team_names = {
-        team.id: team.name for team in db.scalars(select(Team).where(Team.owner_id == user.id))
-    }
     ws = workbook.create_sheet("Гравці")
     headers = [
         "гравець",
@@ -86,7 +95,9 @@ def export_event_xlsx(db: Session, user: User, storage: Storage, event_id: str) 
 
     # Sheet 3 — Розіграші
     ws = workbook.create_sheet("Розіграші")
-    ws.append(["№", "відео", "start", "end", "duration_s", "подає"])
+    ws.append(
+        ["№", "відео", "start", "end", "duration_s", "подає", "сет", "очко", "рахунок", "джерело"]
+    )
     for cell in ws[1]:
         cell.font = bold
     ws.freeze_panes = "A2"
@@ -102,6 +113,10 @@ def export_event_xlsx(db: Session, user: User, storage: Storage, event_id: str) 
                 _mmss(end, fps),
                 round((end - start) / fps, 2),
                 team_names.get(rally.get("serving_team_id") or "", ""),
+                rally.get("set_no"),
+                team_names.get(rally.get("point_team_id") or "", ""),
+                _score_text(rally),
+                rally.get("point_source") or "",
             ]
         )
 
@@ -116,10 +131,26 @@ def export_event_xlsx(db: Session, user: User, storage: Storage, event_id: str) 
         cell.font = bold
     ws.append(["Дистанція", "Сума кроків за валідні видимі семпли (м)"])
     ws.append(["Макс. швидкість", "Максимум швидкості, усередненої вікном 0.5 с (м/с)"])
+    ws.append(
+        [
+            "Рахунок",
+            "Після розіграшу; сет до 25 (5-й до 15) з перевагою 2 очки. "
+            "Джерело очка: manual (вручну) або auto (автоматично)",
+        ]
+    )
 
     buffer = io.BytesIO()
     workbook.save(buffer)
     return buffer.getvalue()
+
+
+def _score_text(rally: dict) -> str:
+    """Points after the rally as "A:B" (empty without a score).
+
+    DE: Punkte nach dem Ballwechsel als "A:B" (leer ohne Spielstand).
+    """
+    after = rally.get("points_after")
+    return f"{after[0]}:{after[1]}" if after else ""
 
 
 def _mmss(frame: int, fps: float = 25.0) -> str:

@@ -9,13 +9,13 @@ from __future__ import annotations
 
 import json
 
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from volleytrack.core.storage import Storage
-from volleytrack.db.models import Player, Rally, User
+from volleytrack.db.models import Player, User
 from volleytrack.db.repositories import events as events_repo
 from volleytrack.db.repositories import videos as videos_repo
+from volleytrack.services import score as score_service
 
 
 def _load_players(storage: Storage, video) -> dict[str, dict]:
@@ -72,34 +72,22 @@ def event_stats(db: Session, user: User, storage: Storage, event_id: str) -> dic
                 }
 
     # Rallies come from the table, not stats.json, so manual edits show up without a
-    # re-run of the stats job.
-    # DE: Ballwechsel aus der Tabelle statt aus stats.json, damit manuelle Änderungen
-    # ohne neuen Stats-Lauf sichtbar sind.
-    if videos:
-        by_id = {video.id: video for video in videos}
-        for rally in db.scalars(
-            select(Rally)
-            .where(Rally.video_id.in_(by_id), Rally.deleted.is_(False))
-            .order_by(Rally.video_id, Rally.frame_start)
-        ):
-            video = by_id[rally.video_id]
-            rallies.append(
-                {
-                    "video_id": video.id,
-                    "video": video.original_filename,
-                    "fps": video.fps or 25.0,
-                    "frame_start": rally.frame_start,
-                    "frame_end": rally.frame_end,
-                    "source": rally.source,
-                    "serving_team_id": rally.serving_team_id,
-                }
-            )
+    # re-run of the stats job; they carry the derived score (SPEC §5.8a).
+    # DE: Ballwechsel aus der Tabelle statt aus stats.json, mit abgeleitetem Spielstand.
+    score = score_service.event_score(db, user, event_id) or {}
+    rallies = score.get("rallies", [])
 
     return {
         "event_id": event_id,
         "videos": len(videos),
         "players": players,
         "rallies": rallies,
+        "score": {
+            "team_a_id": score.get("team_a_id"),
+            "team_b_id": score.get("team_b_id"),
+            "sets": score.get("sets", []),
+            "sets_won": score.get("sets_won", [0, 0]),
+        },
     }
 
 
