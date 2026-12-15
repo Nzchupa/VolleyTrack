@@ -369,3 +369,15 @@ def test_non_undone_edits_format(api, sample_video) -> None:
     )
     edits = edits_service.non_undone_edits(session, video_id)
     assert any(e["op"] == "delete" and e["track_no"] == 1 for e in edits)
+
+
+def test_populate_tracks_marks_referee_hidden(api, sample_video) -> None:
+    session = api.session
+    _, video_id = _seed(api, sample_video)
+
+    from volleytrack.db.models import Track, Video
+
+    video = session.get(Video, video_id)
+    tracks_service.populate_tracks(session, video, api.storage, hidden_track_nos={1})
+    track = session.scalar(select(Track).where(Track.video_id == video_id, Track.track_no == 1))
+    assert track.hidden is True

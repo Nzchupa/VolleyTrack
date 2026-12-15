@@ -11,10 +11,11 @@ from typing import Protocol
 
 import numpy as np
 import pyarrow.parquet as pq
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from volleytrack.core.storage import Storage
+from volleytrack.cv.camera_motion import detect_camera_motion
 from volleytrack.cv.detect import PRESETS, UltralyticsDetector, detect_video
 from volleytrack.cv.ingest import extract_thumb, ffprobe, transcode_proxy
 from volleytrack.cv.postprocess import (
@@ -25,8 +26,9 @@ from volleytrack.cv.postprocess import (
 )
 from volleytrack.cv.rallies import activity_signal, detect_rallies
 from volleytrack.cv.stats import compute_stats
+from volleytrack.cv.teams import assign_teams, hex_to_lab, sample_jersey_colors
 from volleytrack.cv.track import track_video
-from volleytrack.db.models import Calibration, Job, Player, Track, Video, utcnow
+from volleytrack.db.models import Calibration, CameraMotion, Job, Player, Team, Track, Video, utcnow
 from volleytrack.services import jobs as jobs_service
 from volleytrack.services import rallies as rallies_service
 from volleytrack.services import track_edits as track_edits_service
@@ -130,14 +132,68 @@ class LocalGPUProcessor:
         polygon = np.array(calibration.visible_polygon, dtype=np.float32)
         fps = video.fps or 25.0
         rows = pq.read_table(self._path(video, "tracks_raw.parquet")).to_pylist()
+
+        segments = self._detect_camera_motion(db, video, calibration, fps)
         filtered = filter_tracks(rows, homography=homography, fps=fps)
         edits = track_edits_service.non_undone_edits(db, video.id)
         edited = apply_edits(filtered.kept_rows, edits)
         positions = compute_positions(
-            edited, homography=homography, visible_polygon=polygon, fps=fps
+            edited,
+            homography=homography,
+            visible_polygon=polygon,
+            fps=fps,
+            camera_motion_segments=segments,
         )
         write_positions(positions, self._path(video, "positions.parquet"))
-        tracks_service.populate_tracks(db, video, self.storage)
+        tracks_service.populate_tracks(
+            db, video, self.storage, hidden_track_nos=set(filtered.hidden_track_nos)
+        )
+        self._assign_teams(db, video)
+
+    def _detect_camera_motion(
+        self, db: Session, video: Video, calibration: Calibration, fps: float
+    ):
+        segments = detect_camera_motion(
+            self._path(video, "proxy.mp4"),
+            fps=fps,
+            calibration_frame_idx=calibration.frame_idx,
+            homography=np.array(calibration.homography),
+        )
+        db.execute(delete(CameraMotion).where(CameraMotion.video_id == video.id))
+        for segment in segments:
+            db.add(
+                CameraMotion(
+                    video_id=video.id,
+                    frame_start=segment.frame_start,
+                    frame_end=segment.frame_end,
+                    shift_px=segment.shift_px,
+                )
+            )
+        return segments
+
+    def _assign_teams(self, db: Session, video: Video) -> None:
+        teams = db.scalars(select(Team).where(Team.owner_id == video.owner_id)).all()
+        if len(teams) < 2:
+            return
+        track_rows = pq.read_table(self._path(video, "tracks_raw.parquet")).to_pylist()
+        rows = [{**row, "track_id": str(row["track_no"])} for row in track_rows]
+        track_colors = sample_jersey_colors(
+            self._path(video, "proxy.mp4"), rows, fps=video.fps or 25.0
+        )
+        team_colors = [
+            {
+                "name": team.id,
+                "primary": hex_to_lab(team.color_primary),
+                "libero": hex_to_lab(team.color_libero) if team.color_libero else None,
+            }
+            for team in teams
+        ]
+        assignment = assign_teams(track_colors, team_colors)
+        for track in db.scalars(select(Track).where(Track.video_id == video.id)):
+            result = assignment.get(str(track.track_no))
+            if result:
+                track.team_id = result["team"]
+                track.team_confidence = result["confidence"]
 
     def _process_stats(self, db: Session, job: Job, video: Video) -> None:
         job.stage = "computing stats"
