@@ -8,6 +8,11 @@ cd "$(dirname "$0")/.."
 # Ensure the DB exists and the local user is seeded before the API starts.
 (cd backend && uv run alembic upgrade head)
 
+# Warn if the GPU/CV toolchain is missing (the worker needs ultralytics).
+if ! (cd backend && ./.venv/bin/python -c "import ultralytics" 2>/dev/null); then
+  echo "WARNING: ultralytics is not installed; run 'cd backend && uv sync --extra gpu'" >&2
+fi
+
 API_PID=""
 WORKER_PID=""
 FRONTEND_PID=""
