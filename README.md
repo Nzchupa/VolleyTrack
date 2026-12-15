@@ -42,6 +42,10 @@ Verify the GPU toolchain:
 uv run python ../scripts/check-gpu.py
 ```
 
+On Windows the whole app (API, worker, frontend) starts with a double click on
+[`scripts/windows/start.bat`](scripts/windows/start.bat) and stops with `stop.bat`;
+see [`docs/SETUP.md`](docs/SETUP.md) §6 for the desktop shortcut.
+
 Checks:
 
 ```bash
