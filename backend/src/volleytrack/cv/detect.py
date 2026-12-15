@@ -30,6 +30,9 @@ _SCHEMA = pa.schema(
         ("x2", pa.float32()),
         ("y2", pa.float32()),
         ("conf", pa.float32()),
+        # 17 COCO keypoints, flat [x, y, conf] × 17; null for box-only detectors.
+        # DE: 17 COCO-Punkte, flach [x, y, conf] × 17; null bei reinen Box-Detektoren.
+        ("kp", pa.list_(pa.float32(), 51)),
     ]
 )
 
@@ -39,11 +42,14 @@ class Detections:
     """Detections for one frame.
 
     ``boxes`` is an (N, 5) float32 array of ``[x1, y1, x2, y2, conf]`` in proxy pixel
-    coordinates, person class only.
-    DE: Erkennungen eines Frames in Proxy-Pixelkoordinaten (nur Person-Klasse).
+    coordinates, person class only. ``keypoints`` is an optional (N, 17, 3) array of
+    ``[x, y, conf]`` per COCO keypoint (pose models).
+    DE: Erkennungen eines Frames in Proxy-Pixelkoordinaten (nur Person-Klasse), optional
+    mit 17 Körperpunkten je Person (Pose-Modelle).
     """
 
     boxes: np.ndarray
+    keypoints: np.ndarray | None = None
 
 
 class Detector(Protocol):
@@ -64,25 +70,57 @@ class DetectionPreset:
     stride: int  # process every N-th frame
 
 
-# YOLO11 is the stable detection family shipped with the installed ultralytics.
+# YOLO11 pose models: one pass gives the person box and 17 body keypoints (D30).
+# DE: YOLO11-Pose-Modelle: ein Durchlauf liefert Box und 17 Körperpunkte (D30).
 PRESETS: dict[str, DetectionPreset] = {
-    "fast": DetectionPreset(model="yolo11n.pt", imgsz=960, stride=2),
-    "balanced": DetectionPreset(model="yolo11s.pt", imgsz=1280, stride=1),
-    "accurate": DetectionPreset(model="yolo11m.pt", imgsz=1280, stride=1),
+    "fast": DetectionPreset(model="yolo11n-pose.pt", imgsz=960, stride=2),
+    "balanced": DetectionPreset(model="yolo11s-pose.pt", imgsz=1280, stride=1),
+    "accurate": DetectionPreset(model="yolo11m-pose.pt", imgsz=1280, stride=1),
 }
 DEFAULT_PRESET = "balanced"
 
 
+def fake_keypoints(box: np.ndarray) -> np.ndarray:
+    """A plausible standing skeleton inside ``box`` (17, 3) — for tests and the fake detector.
+
+    DE: Plausibles stehendes Skelett innerhalb der Box — für Tests und den Fake-Detektor.
+    """
+    x1, y1, x2, y2 = (float(v) for v in box[:4])
+    w, h = x2 - x1, y2 - y1
+    # (x, y) as fractions of the box for the COCO-17 order.
+    # DE: (x, y) als Anteile der Box in COCO-17-Reihenfolge.
+    rel = [
+        (0.5, 0.08), (0.45, 0.06), (0.55, 0.06), (0.4, 0.08), (0.6, 0.08),
+        (0.3, 0.2), (0.7, 0.2), (0.25, 0.38), (0.75, 0.38), (0.25, 0.52), (0.75, 0.52),
+        (0.38, 0.55), (0.62, 0.55), (0.38, 0.77), (0.62, 0.77), (0.38, 0.97), (0.62, 0.97),
+    ]  # fmt: skip
+    return np.array([[x1 + fx * w, y1 + fy * h, 0.9] for fx, fy in rel], dtype=np.float32)
+
+
 class FakeDetector:
-    """Deterministic detector for tests — returns the same fixed person box per frame."""
+    """Deterministic detector for tests — returns the same fixed person box per frame.
+
+    With ``pose=True`` (default) it also returns a fixed standing skeleton in the box.
+    DE: Deterministischer Detektor für Tests; mit ``pose=True`` auch ein festes Skelett.
+    """
 
     def __init__(
-        self, box: tuple[float, float, float, float, float] = (10, 10, 60, 110, 0.9)
+        self,
+        box: tuple[float, float, float, float, float] = (10, 10, 60, 110, 0.9),
+        *,
+        pose: bool = True,
     ) -> None:
         self._box = np.asarray(box, dtype=np.float32)
+        self._kp = fake_keypoints(self._box)[None] if pose else None
 
     def detect(self, frames: list[np.ndarray]) -> list[Detections]:
-        return [Detections(boxes=self._box.reshape(1, 5).copy()) for _ in frames]
+        return [
+            Detections(
+                boxes=self._box.reshape(1, 5).copy(),
+                keypoints=None if self._kp is None else self._kp.copy(),
+            )
+            for _ in frames
+        ]
 
 
 class UltralyticsDetector:
@@ -94,7 +132,7 @@ class UltralyticsDetector:
 
     def __init__(
         self,
-        model_name: str = "yolo11s.pt",
+        model_name: str = "yolo11s-pose.pt",
         imgsz: int = 1280,
         # Low on purpose: ByteTrack uses boxes between 0.1 and its activation threshold
         # to keep tracks alive; at 0.25 that second stage never got any boxes.
@@ -136,7 +174,15 @@ class UltralyticsDetector:
                 continue
             xyxy = boxes.xyxy.detach().cpu().numpy().astype(np.float32)
             confs = boxes.conf.detach().cpu().numpy().astype(np.float32)[:, None]
-            out.append(Detections(boxes=np.concatenate([xyxy, confs], axis=1)))
+            # Pose models fill ``keypoints`` (N, 17, 3); plain detectors leave it None.
+            # DE: Pose-Modelle füllen ``keypoints`` (N, 17, 3); reine Detektoren nicht.
+            kps = getattr(result, "keypoints", None)
+            keypoints = (
+                kps.data.detach().cpu().numpy().astype(np.float32)
+                if kps is not None and kps.data is not None and kps.data.shape[-1] == 3
+                else None
+            )
+            out.append(Detections(boxes=np.concatenate([xyxy, confs], axis=1), keypoints=keypoints))
         return out
 
 
@@ -365,7 +411,7 @@ def detect_video(
             for (frame_idx, t_s, _arr), det in zip(batch, dets, strict=True):
                 frames_processed += 1
                 last_frame_idx = frame_idx
-                for x1, y1, x2, y2, conf in det.boxes:
+                for k, (x1, y1, x2, y2, conf) in enumerate(det.boxes):
                     rows.append(
                         {
                             "frame_idx": int(frame_idx),
@@ -375,6 +421,11 @@ def detect_video(
                             "x2": float(x2),
                             "y2": float(y2),
                             "conf": float(conf),
+                            "kp": (
+                                det.keypoints[k].reshape(-1).tolist()
+                                if det.keypoints is not None
+                                else None
+                            ),
                         }
                     )
                 if frames_processed % checkpoint_interval == 0:

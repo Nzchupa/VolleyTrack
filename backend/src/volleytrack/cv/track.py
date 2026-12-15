@@ -24,6 +24,7 @@ _SCHEMA = pa.schema(
         ("x2", pa.float32()),
         ("y2", pa.float32()),
         ("conf", pa.float32()),
+        ("kp", pa.list_(pa.float32(), 51)),
     ]
 )
 
@@ -108,6 +109,9 @@ def track_video(
         x2 = table.column("x2").to_numpy()
         y2 = table.column("y2").to_numpy()
         conf = table.column("conf").to_numpy()
+        # Keypoints are absent in parts written before pose detection.
+        # DE: In Parts von vor der Pose-Erkennung fehlen die Punkte.
+        kp = table.column("kp").to_pylist() if "kp" in table.column_names else [None] * len(fidx)
 
         n = len(fidx)
         i = 0
@@ -126,6 +130,9 @@ def track_video(
                     xyxy=xyxy,
                     confidence=conf[i:j].astype(np.float32),
                     class_id=np.zeros(j - i, dtype=int),
+                    # Carries the input row through ByteTrack's filtering and reordering.
+                    # DE: Trägt die Eingabezeile durch ByteTracks Filterung/Umordnung.
+                    data={"row": np.arange(i, j)},
                 )
             )
             # ByteTrack returns only the detections it matched to a track, in its own
@@ -140,8 +147,12 @@ def track_video(
                     if tracked.confidence is not None
                     else np.zeros(len(tracked), dtype=np.float32)
                 )
-                for box, box_conf, tracker_id in zip(
-                    tracked.xyxy, tracked_conf, tracked.tracker_id, strict=True
+                for box, box_conf, tracker_id, src_row in zip(
+                    tracked.xyxy,
+                    tracked_conf,
+                    tracked.tracker_id,
+                    tracked.data["row"],
+                    strict=True,
                 ):
                     track_no = int(tracker_id)
                     track_ids_seen.add(track_no)
@@ -155,6 +166,7 @@ def track_video(
                             "x2": float(box[2]),
                             "y2": float(box[3]),
                             "conf": float(box_conf),
+                            "kp": kp[int(src_row)],
                         }
                     )
             frames += 1

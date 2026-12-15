@@ -21,6 +21,7 @@ import pyarrow.parquet as pq
 from scipy.signal import savgol_filter
 
 from volleytrack.cv.geometry import project_points
+from volleytrack.cv.keypoints import foot_point
 
 # Play area = court + 1.5 m at the sides and 6 m behind each end line (SPEC §5.6).
 PLAY_AREA = (-1.5, 10.5, -6.0, 24.0)
@@ -45,8 +46,11 @@ POSITIONS_SCHEMA = pa.schema(
 
 
 def foot_points(rows, homography: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Project the bottom-centre of each box to court metres (x_m, y_m)."""
-    centers = np.array([[(r["x1"] + r["x2"]) / 2.0, r["y2"]] for r in rows], dtype=np.float64)
+    """Project each player's ground point (mid-ankles, else box bottom) to metres (x_m, y_m).
+
+    DE: Bodenpunkt jedes Spielers (Knöchelmitte, sonst Box-Unterkante) in Meter projizieren.
+    """
+    centers = np.array([foot_point(r) for r in rows], dtype=np.float64).reshape(-1, 2)
     projected = project_points(homography, centers)
     return projected[:, 0], projected[:, 1]
 
@@ -305,6 +309,20 @@ def write_positions(positions: list[dict], path) -> None:
     pq.write_table(table, path)
 
 
+def _lerp_keypoints(kp_a, kp_b, frac: float) -> list[float] | None:
+    """Interpolate flat keypoints; a point stays only if visible at both ends (min conf).
+
+    DE: Flache Punkte interpolieren; ein Punkt bleibt nur, wenn an beiden Enden sichtbar.
+    """
+    if kp_a is None or kp_b is None:
+        return None
+    a = np.asarray(kp_a, dtype=np.float32).reshape(-1, 3)
+    b = np.asarray(kp_b, dtype=np.float32).reshape(-1, 3)
+    out = a + frac * (b - a)
+    out[:, 2] = np.minimum(a[:, 2], b[:, 2])
+    return out.reshape(-1).tolist()
+
+
 def fill_box_gaps(rows: list[dict], *, max_gap_frames: int) -> list[dict]:
     """Linearly interpolate pixel boxes inside short gaps of each raw track (for display).
 
@@ -341,6 +359,7 @@ def fill_box_gaps(rows: list[dict], *, max_gap_frames: int) -> list[dict]:
                         "frame_idx": f,
                         "track_no": a["track_no"],
                         "conf": 0.0,
+                        "kp": _lerp_keypoints(a.get("kp"), b.get("kp"), frac),
                         "interpolated": True,
                     }
                 )

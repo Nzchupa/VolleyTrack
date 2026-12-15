@@ -102,3 +102,27 @@ def test_fill_box_gaps_interpolates_short_gaps_only() -> None:
     assert track1[2]["x1"] == pytest.approx(20.0)
     assert track1[2]["t_s"] == pytest.approx(2 / 30.0)
     assert [r["frame_idx"] for r in out if r["track_no"] == 2] == [0]
+
+
+def test_fill_box_gaps_interpolates_keypoints() -> None:
+    kp_a = [0.0, 0.0, 0.9] * 17
+    kp_b = [10.0, 20.0, 0.2] * 17
+
+    def row(f: int, kp) -> dict:
+        return {
+            "frame_idx": f,
+            "t_s": f / 30.0,
+            "track_no": 1,
+            "x1": 0.0,
+            "y1": 0.0,
+            "x2": 1.0,
+            "y2": 1.0,
+            "conf": 0.9,
+            "kp": kp,
+        }
+
+    out = fill_box_gaps([row(0, kp_a), row(2, kp_b)], max_gap_frames=5)
+    mid = next(r for r in out if r["frame_idx"] == 1)
+    assert mid["kp"][:3] == pytest.approx([5.0, 10.0, 0.2])  # conf = min of both ends
+    out = fill_box_gaps([row(0, kp_a), row(2, None)], max_gap_frames=5)
+    assert next(r for r in out if r["frame_idx"] == 1)["kp"] is None

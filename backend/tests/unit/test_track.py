@@ -29,9 +29,22 @@ def test_track_video_assigns_stable_ids(sample_video, tmp_path) -> None:
     assert summary.tracks == 1  # one fixed box per frame → a single track
 
     table = pq.read_table(tracks_path)
-    assert table.column_names == ["frame_idx", "t_s", "track_no", "x1", "y1", "x2", "y2", "conf"]
+    assert table.column_names == [
+        "frame_idx",
+        "t_s",
+        "track_no",
+        "x1",
+        "y1",
+        "x2",
+        "y2",
+        "conf",
+        "kp",
+    ]
     track_nos = table.column("track_no").to_pylist()
     assert len(set(track_nos)) == 1  # stable ID across all frames
+    # Keypoints travel with the matched detection through ByteTrack.
+    # DE: Die Punkte wandern mit der zugeordneten Erkennung durch ByteTrack.
+    assert all(kp is not None and len(kp) == 51 for kp in table.column("kp").to_pylist())
 
 
 def test_debug_render_writes_mp4(sample_video, tmp_path) -> None:

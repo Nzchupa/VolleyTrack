@@ -15,6 +15,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from volleytrack.cv.keypoints import torso_rect
+
 
 def hex_to_lab(hex_color: str) -> tuple[float, float, float]:
     """Convert a ``#RRGGBB`` colour to CIE L*a*b* (L 0–100, a/b ~±128)."""
@@ -133,15 +135,24 @@ def assign_teams(
 
 
 def _torso_lab(frame: np.ndarray, row: dict) -> tuple[float, float, float] | None:
-    x1, y1 = int(row["x1"]), int(row["y1"])
-    x2, y2 = int(row["x2"]), int(row["y2"])
-    h = y2 - y1
-    w = x2 - x1
-    # Torso crop: height 20–50 %, width 25–75 %.
-    tx0 = max(0, x1 + int(0.25 * w))
-    tx1 = x1 + int(0.75 * w)
-    ty0 = max(0, y1 + int(0.20 * h))
-    ty1 = y1 + int(0.50 * h)
+    # Prefer the area between shoulders and hips from the pose keypoints: a fixed share
+    # of the box hits the floor or a neighbour when the player bends or dives.
+    # DE: Bevorzugt den Bereich zwischen Schultern und Hüften aus den Pose-Punkten: ein
+    # fester Box-Anteil trifft beim Bücken/Hechten Boden oder Nachbarn.
+    rect = torso_rect(row)
+    if rect is not None:
+        tx0, ty0, tx1, ty1 = rect
+        tx0, ty0 = max(0, tx0), max(0, ty0)
+    else:
+        x1, y1 = int(row["x1"]), int(row["y1"])
+        x2, y2 = int(row["x2"]), int(row["y2"])
+        h = y2 - y1
+        w = x2 - x1
+        # Torso crop: height 20–50 %, width 25–75 %.
+        tx0 = max(0, x1 + int(0.25 * w))
+        tx1 = x1 + int(0.75 * w)
+        ty0 = max(0, y1 + int(0.20 * h))
+        ty1 = y1 + int(0.50 * h)
     torso = frame[ty0:ty1, tx0:tx1]
     if torso.size == 0:
         return None

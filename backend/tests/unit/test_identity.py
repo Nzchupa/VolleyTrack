@@ -1,0 +1,144 @@
+"""Tests for cv/identity.py: stitching tracklets into stable player slots (synthetic).
+
+DE: Tests für cv/identity.py: Tracklets zu stabilen Spieler-Slots verbinden (synthetisch).
+"""
+
+from __future__ import annotations
+
+import numpy as np
+
+from volleytrack.cv.identity import (
+    Tracklet,
+    apply_identity_edits,
+    make_tracklets,
+    stitch_identities,
+)
+
+FPS = 10.0
+
+
+def _player_path(seed: int, t: np.ndarray, side: float) -> np.ndarray:
+    """Smooth wandering path inside one half of the court (x 0–9 m, y 0–9 or 9–18 m)."""
+    rng = np.random.default_rng(seed)
+    base = np.array([rng.uniform(1.5, 7.5), rng.uniform(1.5, 7.5) + side])
+    phase = rng.uniform(0, 2 * np.pi, size=2)
+    return base + 1.2 * np.stack([np.sin(0.4 * t + phase[0]), np.cos(0.3 * t + phase[1])], axis=1)
+
+
+def _fragments(
+    path: np.ndarray, t: np.ndarray, cuts: list[tuple[float, float]]
+) -> list[tuple[np.ndarray, np.ndarray]]:
+    """Split a path into visible pieces, dropping the (start, end) gaps in ``cuts``."""
+    visible = np.ones(len(t), dtype=bool)
+    for start, end in cuts:
+        visible &= ~((t >= start) & (t < end))
+    pieces = []
+    idx = np.flatnonzero(visible)
+    for run in np.split(idx, np.flatnonzero(np.diff(idx) > 1) + 1):
+        if len(run):
+            pieces.append((t[run], path[run]))
+    return pieces
+
+
+def _scenario(rng_seed: int = 0):
+    t = np.arange(0, 60, 1 / FPS)
+    rng = np.random.default_rng(rng_seed)
+    tracklets: list[Tracklet] = []
+    truth: dict[int, str] = {}
+    track_no = 0
+    for team, side in (("team-a", 0.0), ("team-b", 9.0)):
+        for player in range(6):
+            path = _player_path(100 * rng_seed + 10 * player + (side > 0), t, side)
+            # Several short losses (0.3–3 s) per player, at random times.
+            # DE: Mehrere kurze Verluste (0,3–3 s) je Spieler zu zufälligen Zeiten.
+            starts = np.sort(rng.uniform(2, 55, size=5))
+            cuts = [(s, s + rng.uniform(0.3, 3.0)) for s in starts]
+            for times, xy in _fragments(path, t, cuts):
+                track_no += 1
+                truth[track_no] = f"{team}:{player}"
+                [tracklet] = make_tracklets(
+                    {track_no: [{"t_s": float(v)} for v in times]},
+                    {track_no: (xy[:, 0], xy[:, 1])},
+                    {track_no: team},
+                )
+                tracklets.append(tracklet)
+    return tracklets, truth
+
+
+def _purity(result: dict[int, str], truth: dict[int, str]) -> float:
+    """Share of tracklets whose slot's majority true player is their own player."""
+    by_slot: dict[str, list[str]] = {}
+    for track_no, slot in result.items():
+        by_slot.setdefault(slot, []).append(truth[track_no])
+    correct = sum(max(members.count(p) for p in set(members)) for members in by_slot.values())
+    return correct / len(result)
+
+
+def test_short_losses_are_stitched_into_six_slots_per_team() -> None:
+    for seed in range(3):
+        tracklets, truth = _scenario(seed)
+        # No libero in this scenario, so capacity is exactly 6 per team.
+        # DE: Kein Libero im Szenario, daher Kapazität genau 6 je Team.
+        result = stitch_identities(
+            tracklets,
+            group_labels={"team-a": "A", "team-b": "B"},
+            capacity={"team-a": 6, "team-b": 6},
+        )
+
+        assert set(result) == {t.track_no for t in tracklets}
+        slots_a = {v for v in result.values() if v.startswith("A")}
+        slots_b = {v for v in result.values() if v.startswith("B")}
+        assert len(slots_a) == 6 and len(slots_b) == 6
+        assert _purity(result, truth) >= 0.95
+
+
+def test_teams_are_never_mixed() -> None:
+    tracklets, truth = _scenario(1)
+    result = stitch_identities(tracklets, group_labels={"team-a": "A", "team-b": "B"})
+    for tracklet in tracklets:
+        assert result[tracklet.track_no][0] == ("A" if tracklet.group == "team-a" else "B")
+
+
+def test_impossible_jump_is_not_linked_but_capacity_merges_long_absence() -> None:
+    # Player leaves at 10 s and re-enters at 40 s far away; with capacity 1 the
+    # long-absence step still puts both pieces into one slot (substitute / return).
+    # DE: Lange Abwesenheit: die Kapazität legt beide Stücke in einen Slot.
+    a = Tracklet(1, "t", 0.0, 10.0, (1.0, 1.0), (1.0, 1.0))
+    b = Tracklet(2, "t", 40.0, 50.0, (8.0, 8.0), (8.0, 8.0))
+    assert stitch_identities([a, b], group_labels={"t": "A"}) == {1: "A1", 2: "A2"}
+    assert stitch_identities([a, b], group_labels={"t": "A"}, capacity={"t": 1}) == {
+        1: "A1",
+        2: "A1",
+    }
+
+
+def test_overlapping_tracklets_never_share_a_slot() -> None:
+    a = Tracklet(1, "t", 0.0, 10.0, (1.0, 1.0), (1.0, 1.0))
+    b = Tracklet(2, "t", 5.0, 15.0, (1.0, 1.0), (1.0, 1.0))
+    result = stitch_identities([a, b], group_labels={"t": "A"}, capacity={"t": 1})
+    assert result[1] != result[2]
+
+
+def test_unknown_team_gets_question_prefix() -> None:
+    a = Tracklet(1, "", 0.0, 1.0, (1.0, 1.0), (1.0, 1.0))
+    assert stitch_identities([a], group_labels={}) == {1: "?1"}
+
+
+def test_make_tracklets_uses_median_of_ends() -> None:
+    rows = [{"t_s": i / 10.0} for i in range(10)]
+    xs = np.array([0.0, 0.0, 9.0, 0.0, 0.0, 5.0, 5.0, 5.0, 5.0, 5.0])
+    ys = np.zeros(10)
+    [tracklet] = make_tracklets({3: rows}, {3: (xs, ys)}, {3: None})
+    assert tracklet.start_xy == (0.0, 0.0)  # outlier 9.0 ignored
+    assert tracklet.end_xy == (5.0, 0.0)
+    assert tracklet.group == ""
+    assert (tracklet.t_start, tracklet.t_end) == (0.0, 0.9)
+
+
+def test_identity_edits_override_in_order() -> None:
+    edits = [
+        {"op": "identity", "track_no": 1, "identity": "A5"},
+        {"op": "merge", "track_nos": [1, 2]},
+        {"op": "identity", "track_no": 1, "identity": "A2"},
+    ]
+    assert apply_identity_edits({1: "A1", 2: "A1"}, edits) == {1: "A2", 2: "A1"}
