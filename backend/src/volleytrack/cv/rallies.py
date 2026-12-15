@@ -103,3 +103,51 @@ def detect_rallies(
         for start, end in merged
         if end - start + 1 >= min_frames
     ]
+
+
+def base_track_no(track_id: str) -> int | None:
+    """Raw track number behind a positions ``track_id`` ("12", "12a" → 12; "m1" → None).
+
+    DE: Roh-Tracknummer hinter einer ``track_id`` ("12", "12a" → 12; "m1" → None).
+    """
+    digits = track_id.rstrip("ab")
+    return int(digits) if digits.isdigit() else None
+
+
+def serving_teams(
+    rallies: list[tuple[int, int]],
+    positions: list[dict],
+    track_teams: dict[str, str],
+    *,
+    fps: float,
+    window_s: float = 1.0,
+    court_length_m: float = 18.0,
+) -> list[str | None]:
+    """Team of the player standing behind an end line at each rally start (SPEC §5.8).
+
+    Looks at positions within ``window_s`` around ``frame_start``; the behind-the-line
+    track nearest in time to the start wins. ``track_teams`` maps positions
+    ``track_id`` → team id; unknown tracks give no answer for that rally.
+    DE: Team des Spielers hinter der Grundlinie zu Beginn jedes Ballwechsels (SPEC §5.8).
+    """
+    window = max(1, int(round(window_s * fps)))
+    behind: dict[int, list[str]] = defaultdict(list)
+    for position in positions:
+        y_m = float(position["y_m"])
+        if y_m < 0.0 or y_m > court_length_m:
+            behind[int(position["frame_idx"])].append(str(position["track_id"]))
+
+    result: list[str | None] = []
+    for frame_start, _frame_end in rallies:
+        team: str | None = None
+        # Nearest frames first: 0, -1, +1, -2, +2, …
+        # DE: Nächste Frames zuerst.
+        for offset in sorted(range(-window, window + 1), key=abs):
+            teams = {
+                track_teams[t] for t in behind.get(frame_start + offset, []) if t in track_teams
+            }
+            if len(teams) == 1:
+                team = teams.pop()
+                break
+        result.append(team)
+    return result
