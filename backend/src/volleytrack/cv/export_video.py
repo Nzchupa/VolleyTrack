@@ -361,16 +361,22 @@ def draw_minimap(frame: np.ndarray, layout: _MapLayout, dots: list[MapDot]) -> N
     if x0 < 0 or y0 + h > frame.shape[0]:
         return
     roi = frame[y0 : y0 + h, x0 : x0 + w]
-    panel = layout.background.copy()
-    radius = max(3, round(layout.scale * 0.45))
-    font_scale = max(0.3, radius / 14)
+    # Dark translucent panel so the map reads on any video; dots go on top unblended so
+    # team colours stay true.
+    # DE: Dunkles, halbtransparentes Feld; Punkte darüber ungemischt, damit die
+    # Teamfarben stimmen.
+    cv2.addWeighted(roi, 0.35, layout.background, 0.65, 0, dst=roi)
+    radius = max(4, round(layout.scale * 0.6))
+    font_scale = max(0.3, radius / 18)
     for dot in dots:
         center = (round((dot.x_m + 1) * layout.scale), round((19 - dot.y_m) * layout.scale))
         color = hex_to_bgr(dot.color)
-        cv2.circle(panel, center, radius, color, -1, cv2.LINE_AA)
+        cv2.circle(roi, center, radius, color, -1, cv2.LINE_AA)
+        if not dot.label:
+            continue
         (tw, th), _ = cv2.getTextSize(dot.label, cv2.FONT_HERSHEY_SIMPLEX, font_scale, 1)
         cv2.putText(
-            panel,
+            roi,
             dot.label,
             (center[0] - tw // 2, center[1] + th // 2),
             cv2.FONT_HERSHEY_SIMPLEX,
@@ -379,9 +385,6 @@ def draw_minimap(frame: np.ndarray, layout: _MapLayout, dots: list[MapDot]) -> N
             1,
             cv2.LINE_AA,
         )
-    # Dark translucent panel so the map reads on any video.
-    # DE: Dunkles, halbtransparentes Feld, damit die Karte auf jedem Video lesbar ist.
-    cv2.addWeighted(roi, 0.35, panel, 0.65, 0, dst=roi)
 
 
 def render_export(
