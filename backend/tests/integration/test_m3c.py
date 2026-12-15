@@ -139,10 +139,50 @@ def test_overlay_and_positions(api, sample_video) -> None:
     overlay = client.get(f"/api/videos/{video_id}/overlay", params={"from_s": 0, "to_s": 1.0})
     assert overlay.status_code == 200
     assert len(overlay.json()["frames"]) == 5
+    assert overlay.json()["frames"][0][1][0] == ["1", 10.0, 10.0, 50.0, 100.0, 0]
 
     positions = client.get(f"/api/videos/{video_id}/positions", params={"from_s": 0, "to_s": 1.0})
     assert positions.status_code == 200
     assert len(positions.json()["frames"]) == 5
+
+
+def test_overlay_fills_short_gaps_across_window_edges(api, sample_video) -> None:
+    _, video_id = _seed(api, sample_video)
+    video = api.session.scalar(select(Video).where(Video.id == video_id))
+    fps = video.fps or 25.0
+
+    def row(f: int, x: float) -> dict:
+        return {
+            "frame_idx": f,
+            "t_s": f / fps,
+            "track_no": 7,
+            "x1": x,
+            "y1": 10.0,
+            "x2": x + 40.0,
+            "y2": 100.0,
+            "conf": 0.9,
+        }
+
+    # Frames 10..13 missing (short gap, crosses the window start at frame 12) and
+    # 20..99 missing (longer than OVERLAY_MAX_GAP_S, must stay empty).
+    # DE: Kurze Lücke über den Fensteranfang wird gefüllt, lange bleibt leer.
+    _save_parquet(
+        api.storage,
+        f"{video.storage_dir}/tracks_raw.parquet",
+        [row(f, 0.0) for f in range(10)]
+        + [row(14, 50.0)]
+        + [row(f, 50.0) for f in range(15, 20)]
+        + [row(100, 50.0)],
+    )
+
+    data = api.client.get(
+        f"/api/videos/{video_id}/overlay", params={"from_s": 12 / fps, "to_s": 110 / fps}
+    ).json()
+    by_frame = {frame: boxes for frame, boxes in data["frames"]}
+
+    assert sorted(by_frame) == [12, 13, 14, 15, 16, 17, 18, 19, 100]
+    assert by_frame[12][0][5] == 1 and by_frame[14][0][5] == 0
+    assert by_frame[12][0][1] == pytest.approx(30.0)  # 3/5 of the way from x=0 to x=50
 
 
 def test_tracks_list_and_thumb(api, sample_video) -> None:
