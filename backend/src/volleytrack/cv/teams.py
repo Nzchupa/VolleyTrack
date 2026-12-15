@@ -9,6 +9,7 @@ DE: Trikotfarben-Sampling und Teamzuordnung (SPEC §5.6).
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Callable
 from pathlib import Path
 
 import cv2
@@ -131,47 +132,84 @@ def assign_teams(
     return result
 
 
-def sample_jersey_colors(
-    video_path: Path, rows: list[dict], *, fps: float, max_samples: int = 30
-) -> dict[str, tuple[float, float, float]]:
-    """Sample each track's torso median colour in CIELAB (up to ``max_samples`` frames)."""
-    cap = cv2.VideoCapture(str(video_path))
-    if not cap.isOpened():
-        raise ValueError(f"could not open video {video_path}")
+def _torso_lab(frame: np.ndarray, row: dict) -> tuple[float, float, float] | None:
+    x1, y1 = int(row["x1"]), int(row["y1"])
+    x2, y2 = int(row["x2"]), int(row["y2"])
+    h = y2 - y1
+    w = x2 - x1
+    # Torso crop: height 20–50 %, width 25–75 %.
+    tx0 = max(0, x1 + int(0.25 * w))
+    tx1 = x1 + int(0.75 * w)
+    ty0 = max(0, y1 + int(0.20 * h))
+    ty1 = y1 + int(0.50 * h)
+    torso = frame[ty0:ty1, tx0:tx1]
+    if torso.size == 0:
+        return None
+    bgr = np.median(torso.reshape(-1, 3), axis=0)
+    return bgr_to_lab((float(bgr[0]), float(bgr[1]), float(bgr[2])))
 
+
+def sample_jersey_colors(
+    video_path: Path,
+    rows: list[dict],
+    *,
+    fps: float,
+    max_samples: int = 30,
+    progress_callback: Callable[[int, int], None] | None = None,
+) -> dict[str, tuple[float, float, float]]:
+    """Sample each track's torso median colour in CIELAB (up to ``max_samples`` frames).
+
+    The video is read once, front to back, and only the planned frames are decoded to
+    images. Seeking per sample (the old approach) costs ~0.3 s per seek on a 1080p H.264
+    proxy and took hours for a few hundred tracks.
+    ``progress_callback(frame_idx, last_frame_idx)`` is called about once per second
+    of video; it may raise to stop early.
+    DE: Torso-Medianfarbe je Track in CIELAB. Das Video wird einmal sequenziell gelesen;
+    Suchen pro Sample (alt) kostete ~0,3 s je Sprung und dauerte Stunden.
+    """
     by_track: dict[str, list[dict]] = defaultdict(list)
     for row in rows:
         by_track[row["track_id"]].append(row)
 
-    track_colors: dict[str, tuple[float, float, float]] = {}
+    # Plan: frame index → rows to sample in that frame.
+    # DE: Plan: Frame-Index → in diesem Frame zu messende Zeilen.
+    plan: dict[int, list[dict]] = defaultdict(list)
+    for track_rows in by_track.values():
+        ordered = sorted(track_rows, key=lambda r: int(r["frame_idx"]))
+        step = max(1, len(ordered) // max_samples)
+        for row in ordered[::step][:max_samples]:
+            plan[int(row["frame_idx"])].append(row)
+    if not plan:
+        return {}
+
+    cap = cv2.VideoCapture(str(video_path))
+    if not cap.isOpened():
+        raise ValueError(f"could not open video {video_path}")
+
+    samples: dict[str, list[tuple[float, float, float]]] = defaultdict(list)
+    last_needed = max(plan)
+    report_every = max(1, int(round(fps)))
     try:
-        for track_id, track_rows in by_track.items():
-            ordered = sorted(track_rows, key=lambda r: int(r["frame_idx"]))
-            step = max(1, len(ordered) // max_samples)
-            samples: list[tuple[float, float, float]] = []
-            for row in ordered[::step]:
-                cap.set(cv2.CAP_PROP_POS_FRAMES, int(row["frame_idx"]))
-                ok, frame = cap.read()
-                if not ok:
-                    continue
-                x1, y1 = int(row["x1"]), int(row["y1"])
-                x2, y2 = int(row["x2"]), int(row["y2"])
-                h = y2 - y1
-                w = x2 - x1
-                # Torso crop: height 20–50 %, width 25–75 %.
-                tx0 = x1 + int(0.25 * w)
-                tx1 = x1 + int(0.75 * w)
-                ty0 = y1 + int(0.20 * h)
-                ty1 = y1 + int(0.50 * h)
-                torso = frame[ty0:ty1, tx0:tx1]
-                if torso.size == 0:
-                    continue
-                bgr = np.median(torso.reshape(-1, 3), axis=0)
-                samples.append(bgr_to_lab((float(bgr[0]), float(bgr[1]), float(bgr[2]))))
-            if samples:
-                track_colors[track_id] = tuple(
-                    float(np.median([s[i] for s in samples])) for i in range(3)
-                )
-        return track_colors
+        frame_idx = 0
+        while frame_idx <= last_needed and cap.grab():
+            planned = plan.get(frame_idx)
+            if planned:
+                ok, frame = cap.retrieve()
+                if ok:
+                    for row in planned:
+                        lab = _torso_lab(frame, row)
+                        if lab is not None:
+                            samples[row["track_id"]].append(lab)
+            if progress_callback is not None and frame_idx % report_every == 0:
+                progress_callback(frame_idx, last_needed)
+            frame_idx += 1
     finally:
         cap.release()
+    if progress_callback is not None:
+        progress_callback(last_needed, last_needed)
+
+    return {
+        track_id: tuple(float(np.median([s[i] for s in values])) for i in range(3))
+        for track_id, values in samples.items()
+        if values
+    }

@@ -328,3 +328,98 @@ def test_run_worker_survives_a_crashing_processor(factory) -> None:
 
     _add_job(factory, "detect")
     run_worker(Boom(), once=True, session_factory=factory)  # must not raise
+
+
+def test_job_row_deleted_during_run_does_not_crash(factory, tmp_path, monkeypatch) -> None:
+    # Regression (worker log): the job row vanished during a run; the commit raised
+    # StaleDataError and the handler then read job.id → PendingRollbackError.
+    # DE: Regression: Job-Zeile während des Laufs gelöscht → PendingRollbackError.
+    from volleytrack.core.storage import LocalStorage
+    from volleytrack.worker import processor as processor_module
+
+    def handler(self, db, job, video):
+        other = factory()
+        other.query(Job).filter(Job.id == job.id).delete()
+        other.commit()
+        other.close()
+        job.stage = "still working"  # pending change that hits the deleted row
+
+    monkeypatch.setattr(processor_module.LocalGPUProcessor, "_process_proxy", handler)
+    job_id = _add_job(factory, "proxy", status="running")
+    session = factory()
+    job = session.get(Job, job_id)
+    processor_module.LocalGPUProcessor(LocalStorage(tmp_path / "s")).process(session, job)
+    session.close()
+
+
+def test_postprocess_reports_stages_and_finishes(factory, tmp_path, sample_video) -> None:
+    import shutil
+
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    from volleytrack.core.storage import LocalStorage
+    from volleytrack.db.models import Calibration, Team
+    from volleytrack.worker.processor import LocalGPUProcessor
+
+    storage = LocalStorage(tmp_path / "storage")
+    session = factory()
+    video = session.scalar(select(Video))
+    user = session.scalar(select(User))
+    video.fps = 25.0
+    for name, colour in (("A", "#FF0000"), ("B", "#0000FF")):
+        session.add(Team(owner_id=user.id, name=name, color_primary=colour))
+    # 20 px = 1 m; the box foot points land inside the court.
+    # DE: 20 px = 1 m; die Fußpunkte liegen im Feld.
+    h = [[0.05, 0, 0], [0, 0.05, 0], [0, 0, 1]]
+    polygon = [[0, 0], [9, 0], [9, 18], [0, 18]]
+    session.add(
+        Calibration(
+            video_id=video.id,
+            frame_idx=0,
+            points={},
+            homography=h,
+            reprojection_error_px=0.0,
+            visible_polygon=polygon,
+        )
+    )
+    job = Job(owner_id=user.id, video_id=video.id, kind="postprocess", status="running")
+    session.add(job)
+    session.commit()
+    base = storage.path_for(video.storage_dir)
+    base.mkdir(parents=True)
+    shutil.copy(sample_video, base / "proxy.mp4")
+    rows = [
+        {
+            "frame_idx": f,
+            "t_s": f / 25.0,
+            "track_no": no,
+            "x1": 40.0 + 80 * no,
+            "y1": 20.0,
+            "x2": 70.0 + 80 * no,
+            "y2": 100.0,
+            "conf": 0.9,
+        }
+        for f in range(25)
+        for no in (1, 2)
+    ]
+    pq.write_table(pa.Table.from_pylist(rows), base / "tracks_raw.parquet")
+
+    processor = LocalGPUProcessor(storage)
+    stages: list[str] = []
+    original = processor._stage_progress
+
+    def spy(db, job, stage, start, end):
+        stages.append(stage)
+        return original(db, job, stage, start, end)
+
+    processor._stage_progress = spy
+    processor.process(session, job)
+    session.close()
+
+    session = factory()
+    stored = session.scalar(select(Job).where(Job.kind == "postprocess"))
+    assert stored.status == "done", stored.error
+    assert stages == ["camera motion", "filtering tracks", "positions", "team colours"]
+    assert (base / "positions.parquet").exists()
+    session.close()
