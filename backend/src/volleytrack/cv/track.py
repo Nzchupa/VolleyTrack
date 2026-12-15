@@ -28,6 +28,22 @@ _SCHEMA = pa.schema(
 )
 
 
+# ByteTrack settings (SPEC §5.5). The detector keeps boxes down to conf 0.1 so that
+# ByteTrack's second association stage can hold a track through a weak detection
+# (partly hidden player); new tracks still need ``TRACK_ACTIVATION_THRESHOLD + 0.1``.
+# DE: Der Detektor behält Boxen ab conf 0.1, damit ByteTracks zweite Zuordnungsstufe
+# einen Track über eine schwache Erkennung halten kann; neue Tracks brauchen weiter
+# ``TRACK_ACTIVATION_THRESHOLD + 0.1``.
+TRACK_ACTIVATION_THRESHOLD = 0.25
+# How long a lost track waits to be re-found (occlusion at the net, crossing players).
+# DE: Wie lange ein verlorener Track auf Wiederfindung wartet (Verdeckung am Netz).
+LOST_TRACK_BUFFER_S = 2.0
+MINIMUM_MATCHING_THRESHOLD = 0.8
+# A track must be seen this long before it gets an id — suppresses one-frame ghosts.
+# DE: So lange muss ein Track gesehen werden, bevor er eine ID bekommt (gegen Geister).
+MIN_CONFIRM_S = 0.1
+
+
 @dataclass
 class TrackSummary:
     tracks: int
@@ -35,18 +51,44 @@ class TrackSummary:
     boxes: int
 
 
-def track_video(detections_dir: Path, tracks_path: Path, *, frame_rate: float) -> TrackSummary:
-    """Run ByteTrack over detection parts and write ``tracks_raw.parquet``.
+def make_tracker(frame_rate: float):
+    """ByteTrack configured in seconds, so the behaviour does not depend on fps/stride.
 
-    Frames are fed to ByteTrack in the order they appear in the parts. A processed
-    frame with zero detections is absent from the parquet and therefore not fed as an
-    empty frame — a known minor accuracy limitation for heavily occluded clips.
-    DE: ByteTrack über die Detektions-Parts laufen lassen und ``tracks_raw.parquet`` schreiben.
+    supervision rescales ``lost_track_buffer`` by ``frame_rate / 30``, so the buffer is
+    given in 30-fps frames.
+    DE: ByteTrack in Sekunden konfiguriert, unabhängig von fps/Stride.
     """
     from supervision import ByteTrack
+
+    return ByteTrack(
+        track_activation_threshold=TRACK_ACTIVATION_THRESHOLD,
+        lost_track_buffer=max(1, round(LOST_TRACK_BUFFER_S * 30)),
+        minimum_matching_threshold=MINIMUM_MATCHING_THRESHOLD,
+        frame_rate=max(1, round(frame_rate)),
+        minimum_consecutive_frames=max(1, round(MIN_CONFIRM_S * frame_rate)),
+    )
+
+
+def track_video(
+    detections_dir: Path, tracks_path: Path, *, frame_rate: float, stride: int = 1
+) -> TrackSummary:
+    """Run ByteTrack over detection parts and write ``tracks_raw.parquet``.
+
+    Frames are fed to ByteTrack in order. A processed frame with zero detections is
+    absent from the parquet, so it is fed as an empty frame (every ``stride``-th frame):
+    otherwise lost tracks would not age and Kalman predictions would skip time.
+    DE: ByteTrack über die Detektions-Parts laufen lassen und ``tracks_raw.parquet``
+    schreiben. Verarbeitete Frames ohne Erkennung werden als leere Frames eingespeist.
+    """
     from supervision import Detections as SVDetections
 
-    tracker = ByteTrack(frame_rate=frame_rate)
+    tracker = make_tracker(frame_rate)
+    empty = SVDetections(
+        xyxy=np.empty((0, 4), dtype=np.float32),
+        confidence=np.empty(0, dtype=np.float32),
+        class_id=np.empty(0, dtype=int),
+    )
+    prev_frame: int | None = None
     parts = sorted(detections_dir.glob("part-*.parquet"))
     if not parts:
         raise ValueError(f"no detection parts in {detections_dir}")
@@ -73,6 +115,11 @@ def track_video(detections_dir: Path, tracks_path: Path, *, frame_rate: float) -
             j = i + 1
             while j < n and fidx[j] == fidx[i]:
                 j += 1
+            if prev_frame is not None:
+                for _ in range(prev_frame + stride, int(fidx[i]), stride):
+                    tracker.update_with_detections(empty)
+                    frames += 1
+            prev_frame = int(fidx[i])
             xyxy = np.stack([x1[i:j], y1[i:j], x2[i:j], y2[i:j]], axis=1).astype(np.float32)
             tracked = tracker.update_with_detections(
                 SVDetections(

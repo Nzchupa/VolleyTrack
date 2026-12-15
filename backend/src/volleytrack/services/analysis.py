@@ -11,16 +11,37 @@ import cv2
 import pyarrow.parquet as pq
 
 from volleytrack.core.storage import Storage
+from volleytrack.cv.postprocess import fill_box_gaps
 from volleytrack.db.models import Video
 from volleytrack.services.videos import proxy_key
 
+# Boxes missing for up to this long inside one track are interpolated for display.
+# DE: Bis zu dieser Dauer fehlende Boxen eines Tracks werden für die Anzeige interpoliert.
+OVERLAY_MAX_GAP_S = 1.0
+
 
 def overlay(storage: Storage, video: Video, *, from_s: float, to_s: float) -> dict | None:
-    """Pixel boxes for a time window (≤ 20 s), compact arrays (SPEC §6)."""
+    """Pixel boxes for a time window (≤ 20 s), compact arrays (SPEC §6).
+
+    Each box is ``[track_id, x1, y1, x2, y2, interpolated]``; short gaps in a track are
+    filled on read (``interpolated`` = 1) so boxes do not flicker when the detector
+    misses a player for a few frames. The window is read with a margin so gaps that
+    cross its edges are filled too.
+    DE: Kurze Lücken eines Tracks werden beim Lesen gefüllt (``interpolated`` = 1),
+    damit Boxen nicht flackern; das Fenster wird mit Rand gelesen.
+    """
     path = storage.path_for(f"{video.storage_dir}/tracks_raw.parquet")
     if not path.exists():
         return None
-    rows = pq.read_table(path).to_pylist()
+    fps = video.fps or 25.0
+    table = pq.read_table(
+        path,
+        filters=[
+            ("t_s", ">=", from_s - OVERLAY_MAX_GAP_S),
+            ("t_s", "<=", to_s + OVERLAY_MAX_GAP_S),
+        ],
+    )
+    rows = fill_box_gaps(table.to_pylist(), max_gap_frames=max(1, round(OVERLAY_MAX_GAP_S * fps)))
     frames: dict[int, list] = defaultdict(list)
     for row in rows:
         t = float(row["t_s"])
@@ -32,10 +53,11 @@ def overlay(storage: Storage, video: Video, *, from_s: float, to_s: float) -> di
                     float(row["y1"]),
                     float(row["x2"]),
                     float(row["y2"]),
+                    1 if row["interpolated"] else 0,
                 ]
             )
     return {
-        "fps": video.fps or 25.0,
+        "fps": fps,
         "frames": [[frame, frames[frame]] for frame in sorted(frames)],
         "tracks": {},
     }

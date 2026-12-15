@@ -240,6 +240,7 @@ class LocalGPUProcessor:
             self._path(video, "detections"),
             self._path(video, "tracks_raw.parquet"),
             frame_rate=frame_rate,
+            stride=stride,
         )
 
     def _process_postprocess(self, db: Session, job: Job, video: Video) -> None:

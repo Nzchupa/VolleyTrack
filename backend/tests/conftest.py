@@ -62,10 +62,8 @@ def db_session(db_engine) -> Session:
     session.close()
 
 
-@pytest.fixture
-def sample_video(tmp_path) -> Path:
-    """A tiny synthetic MP4 (ffmpeg testsrc, 25 frames) — no network, no GPU."""
-    path = tmp_path / "sample.mp4"
+def make_sample_video(path: Path, frames: int = 25) -> Path:
+    """Write a tiny synthetic MP4 (ffmpeg testsrc, 25 fps) — no network, no GPU."""
     subprocess.run(
         [
             "ffmpeg",
@@ -75,7 +73,7 @@ def sample_video(tmp_path) -> Path:
             "-i",
             "testsrc=size=320x240:rate=25",
             "-frames:v",
-            "25",
+            str(frames),
             "-c:v",
             "libx264",
             "-pix_fmt",
@@ -88,3 +86,15 @@ def sample_video(tmp_path) -> Path:
         capture_output=True,
     )
     return path
+
+
+@pytest.fixture
+def sample_video(tmp_path) -> Path:
+    """A tiny synthetic MP4 with 25 frames (1 s)."""
+    return make_sample_video(tmp_path / "sample.mp4")
+
+
+@pytest.fixture
+def long_sample_video(tmp_path) -> Path:
+    """A synthetic MP4 with 50 frames (2 s), long enough to survive the 1 s track filter."""
+    return make_sample_video(tmp_path / "sample_long.mp4", frames=50)

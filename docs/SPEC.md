@@ -285,7 +285,8 @@ GET    /compare                              ?team_id=&event_ids=
 GET/PUT /settings
 ```
 
-Overlay response format: `{fps, frames: [[frame_idx, [[track_id, x1, y1, x2, y2], …]], …]}` with
+Overlay response format: `{fps, frames: [[frame_idx, [[track_id, x1, y1, x2, y2, interpolated], …]], …]}`
+(`interpolated` = 1 for boxes filled on read inside track gaps ≤ 1 s, drawn dashed) with
 track metadata (`team`, `number`, `color`) sent once per response.
 
 Errors: RFC 7807-style `{type, title, detail}`; 404 also for objects of other owners.

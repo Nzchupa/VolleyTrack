@@ -303,3 +303,46 @@ def write_positions(positions: list[dict], path) -> None:
     """Write positions to ``positions.parquet`` (SPEC §4.3)."""
     table = pa.Table.from_pylist(positions, schema=POSITIONS_SCHEMA)
     pq.write_table(table, path)
+
+
+def fill_box_gaps(rows: list[dict], *, max_gap_frames: int) -> list[dict]:
+    """Linearly interpolate pixel boxes inside short gaps of each raw track (for display).
+
+    ByteTrack only outputs a track on frames where it matched a detection, so a box
+    vanishes whenever the detector misses a player for a frame or two (and on every
+    other frame with stride 2). Gaps of at most ``max_gap_frames`` missing frames are
+    filled; filled rows carry ``interpolated=True``. Input rows are not modified — raw
+    tracks stay immutable, this is applied on read.
+    DE: Pixelboxen in kurzen Lücken jedes Roh-Tracks linear interpolieren (für die
+    Anzeige). Eingabezeilen bleiben unverändert — wird beim Lesen angewendet.
+    """
+    by_track: dict[object, list[dict]] = defaultdict(list)
+    for row in rows:
+        by_track[row["track_no"]].append(row)
+
+    out: list[dict] = []
+    for track_rows in by_track.values():
+        track_rows.sort(key=lambda r: int(r["frame_idx"]))
+        for a, b in zip(track_rows, track_rows[1:], strict=False):
+            out.append({**a, "interpolated": False})
+            fa, fb = int(a["frame_idx"]), int(b["frame_idx"])
+            missing = fb - fa - 1
+            if missing <= 0 or missing > max_gap_frames:
+                continue
+            for f in range(fa + 1, fb):
+                frac = (f - fa) / (fb - fa)
+                filled = {
+                    key: float(a[key]) + frac * (float(b[key]) - float(a[key]))
+                    for key in ("t_s", "x1", "y1", "x2", "y2")
+                }
+                out.append(
+                    {
+                        **filled,
+                        "frame_idx": f,
+                        "track_no": a["track_no"],
+                        "conf": 0.0,
+                        "interpolated": True,
+                    }
+                )
+        out.append({**track_rows[-1], "interpolated": False})
+    return out

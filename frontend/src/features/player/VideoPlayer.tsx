@@ -1,13 +1,25 @@
 import { useEffect, useRef, useState } from 'react'
 
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Pause, Play, StepBack, StepForward } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
 import { overlayApi } from '@/lib/api'
 
+import { boxesAt, frameAt, indexOverlay, type OverlayIndex } from './overlayFrames'
+
 const WINDOW_S = 20
+// Start loading the next window this long before playback reaches it.
+// DE: Das nächste Fenster so lange vorher laden, bevor die Wiedergabe es erreicht.
+const PREFETCH_LEAD_S = 5
+
+// requestVideoFrameCallback is missing from older TS DOM typings and some browsers.
+// DE: requestVideoFrameCallback fehlt in älteren TS-Typen und manchen Browsern.
+type FrameCallbackVideo = HTMLVideoElement & {
+  requestVideoFrameCallback?: (cb: (now: number, meta: { mediaTime: number }) => void) => number
+  cancelVideoFrameCallback?: (handle: number) => void
+}
 
 interface VideoPlayerProps {
   videoId: string
@@ -30,14 +42,35 @@ export function VideoPlayer({ videoId, fps, onTimeChange, seekTo }: VideoPlayerP
   const [showIds, setShowIds] = useState(true)
   const [currentTime, setCurrentTime] = useState(0)
 
+  const queryClient = useQueryClient()
   const windowStart = Math.floor(currentTime / WINDOW_S) * WINDOW_S
-  const overlay = useQuery({
-    queryKey: ['overlay', videoId, windowStart],
-    queryFn: () => overlayApi.get(videoId, windowStart, windowStart + WINDOW_S),
+  const overlayQuery = (start: number) => ({
+    queryKey: ['overlay', videoId, start],
+    queryFn: () => overlayApi.get(videoId, start, start + WINDOW_S),
   })
+  const overlay = useQuery(overlayQuery(windowStart))
+
+  // The draw loop runs outside React renders, so it reads the latest state from a ref.
+  // DE: Die Zeichenschleife läuft außerhalb von React-Renders und liest den Zustand aus einem Ref.
+  const indexRef = useRef<OverlayIndex>(new Map())
+  const optionsRef = useRef({ showBoxes, showIds, fps })
+  useEffect(() => {
+    indexRef.current = indexOverlay(overlay.data)
+    optionsRef.current = { showBoxes, showIds, fps }
+    drawOverlay(videoRef.current?.currentTime ?? 0)
+  }, [overlay.data, fps, showBoxes, showIds])
+
+  // Prefetch the next window so boxes do not vanish while it loads at the boundary.
+  // DE: Nächstes Fenster vorladen, damit Boxen an der Grenze nicht verschwinden.
+  useEffect(() => {
+    if (currentTime > windowStart + WINDOW_S - PREFETCH_LEAD_S) {
+      void queryClient.prefetchQuery(overlayQuery(windowStart + WINDOW_S))
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentTime, windowStart, videoId])
 
   useEffect(() => {
-    const video = videoRef.current
+    const video = videoRef.current as FrameCallbackVideo | null
     if (!video) {
       return
     }
@@ -45,12 +78,50 @@ export function VideoPlayer({ videoId, fps, onTimeChange, seekTo }: VideoPlayerP
       const time = video.currentTime
       setCurrentTime(time)
       onTimeChange(time)
-      drawOverlay(time)
     }
+    // Redraw on every presented video frame. `timeupdate` fires only ~4× per second,
+    // which made boxes jump and trail behind the players.
+    // DE: Bei jedem angezeigten Videoframe neu zeichnen; `timeupdate` kommt nur ~4×/s,
+    // dadurch sprangen die Boxen und hingen den Spielern hinterher.
+    let handle = 0
+    let stopped = false
+    const useFrameCallback = typeof video.requestVideoFrameCallback === 'function'
+    const loop = () => {
+      if (stopped) {
+        return
+      }
+      if (useFrameCallback) {
+        handle = video.requestVideoFrameCallback!((_now, meta) => {
+          drawOverlay(meta.mediaTime)
+          loop()
+        })
+      } else {
+        handle = requestAnimationFrame(() => {
+          drawOverlay(video.currentTime)
+          loop()
+        })
+      }
+    }
+    const redraw = () => drawOverlay(video.currentTime)
+    loop()
     video.addEventListener('timeupdate', onTime)
-    return () => video.removeEventListener('timeupdate', onTime)
+    video.addEventListener('seeked', redraw)
+    video.addEventListener('loadeddata', redraw)
+    window.addEventListener('resize', redraw)
+    return () => {
+      stopped = true
+      if (useFrameCallback) {
+        video.cancelVideoFrameCallback?.(handle)
+      } else {
+        cancelAnimationFrame(handle)
+      }
+      video.removeEventListener('timeupdate', onTime)
+      video.removeEventListener('seeked', redraw)
+      video.removeEventListener('loadeddata', redraw)
+      window.removeEventListener('resize', redraw)
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [overlay.data, fps, showBoxes, showIds])
+  }, [videoId])
 
   useEffect(() => {
     if (seekTo && videoRef.current) {
@@ -61,9 +132,10 @@ export function VideoPlayer({ videoId, fps, onTimeChange, seekTo }: VideoPlayerP
   function drawOverlay(time: number) {
     const canvas = canvasRef.current
     const video = videoRef.current
-    if (!canvas || !video || !overlay.data) {
+    if (!canvas || !video) {
       return
     }
+    const { showBoxes, showIds, fps } = optionsRef.current
     const ctx = canvas.getContext('2d')
     if (!ctx) {
       return
@@ -81,25 +153,32 @@ export function VideoPlayer({ videoId, fps, onTimeChange, seekTo }: VideoPlayerP
       return
     }
 
-    const frameIdx = Math.round(time * fps)
-    const frame = overlay.data.frames.find(([idx]) => idx === frameIdx)
-    if (!frame) {
+    const boxes = boxesAt(indexRef.current, frameAt(time, fps))
+    if (boxes.length === 0) {
       return
     }
     const vw = video.videoWidth || 1
     const vh = video.videoHeight || 1
-    const sx = width / vw
-    const sy = height / vh
+    // The video is letterboxed (object-fit: contain) inside the 16:9 box; map boxes into
+    // the drawn picture, not the whole canvas, or non-16:9 videos get shifted boxes.
+    // DE: Das Video ist eingepasst (contain); Boxen ins sichtbare Bild abbilden.
+    const scale = Math.min(width / vw, height / vh)
+    const ox = (width - vw * scale) / 2
+    const oy = (height - vh * scale) / 2
     const accent = cssVar('--accent')
 
-    for (const [trackId, x1, y1, x2, y2] of frame[1]) {
+    for (const [trackId, x1, y1, x2, y2, interpolated] of boxes) {
       ctx.strokeStyle = accent
       ctx.lineWidth = 2
-      ctx.strokeRect(x1 * sx, y1 * sy, (x2 - x1) * sx, (y2 - y1) * sy)
+      // Dashed = filled in between detections, not seen by the detector on this frame.
+      // DE: Gestrichelt = zwischen Erkennungen ergänzt, in diesem Frame nicht erkannt.
+      ctx.setLineDash(interpolated ? [6, 4] : [])
+      ctx.strokeRect(ox + x1 * scale, oy + y1 * scale, (x2 - x1) * scale, (y2 - y1) * scale)
       if (showIds) {
         ctx.fillStyle = accent
         ctx.font = '12px system-ui, sans-serif'
-        ctx.fillText(trackId, x1 * sx, y1 * sy - 4)
+        ctx.setLineDash([])
+        ctx.fillText(trackId, ox + x1 * scale, oy + y1 * scale - 4)
       }
     }
   }
@@ -125,9 +204,10 @@ export function VideoPlayer({ videoId, fps, onTimeChange, seekTo }: VideoPlayerP
     }
     video.pause()
     setPlaying(false)
-    const frame = Math.round(video.currentTime * fps) + direction
-    video.currentTime = Math.max(0, frame / fps)
-    drawOverlay(video.currentTime)
+    // Seek to the middle of the target frame so the browser cannot land on its neighbour.
+    // DE: In die Mitte des Zielframes springen, damit der Browser nicht beim Nachbarn landet.
+    const frame = Math.max(0, frameAt(video.currentTime, fps) + direction)
+    video.currentTime = (frame + 0.5) / fps
   }
 
   return (

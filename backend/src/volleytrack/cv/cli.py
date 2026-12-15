@@ -73,9 +73,10 @@ def track(
     detections_dir: Annotated[Path, typer.Argument(help="detections dir")],
     tracks_path: Annotated[Path, typer.Argument(help="output tracks_raw.parquet")],
     frame_rate: Annotated[float, typer.Option(help="proxy fps / stride")],
+    stride: Annotated[int, typer.Option(help="detection stride (preset)")] = 1,
 ) -> None:
     """Run ByteTrack over detection parts → tracks_raw.parquet."""
-    summary = track_video(detections_dir, tracks_path, frame_rate=frame_rate)
+    summary = track_video(detections_dir, tracks_path, frame_rate=frame_rate, stride=stride)
     typer.echo(
         f"{summary.tracks} tracks, {summary.frames} frames, {summary.boxes} boxes -> {tracks_path}"
     )

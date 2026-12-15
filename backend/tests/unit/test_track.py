@@ -12,7 +12,7 @@ import pytest
 from volleytrack.cv.detect import _SCHEMA as _DET_SCHEMA
 from volleytrack.cv.detect import FakeDetector, detect_video
 from volleytrack.cv.render import debug_render
-from volleytrack.cv.track import track_video
+from volleytrack.cv.track import make_tracker, track_video
 
 
 def test_track_video_assigns_stable_ids(sample_video, tmp_path) -> None:
@@ -23,7 +23,9 @@ def test_track_video_assigns_stable_ids(sample_video, tmp_path) -> None:
     summary = track_video(detections_dir, tracks_path, frame_rate=25.0)
 
     assert summary.frames == 25
-    assert summary.boxes == 25
+    # The first frames only confirm the track (MIN_CONFIRM_S) and carry no id yet.
+    # DE: Die ersten Frames bestätigen den Track nur und tragen noch keine ID.
+    assert summary.boxes == 25 - make_tracker(25.0).minimum_consecutive_frames
     assert summary.tracks == 1  # one fixed box per frame → a single track
 
     table = pq.read_table(tracks_path)
@@ -102,3 +104,73 @@ def test_track_video_handles_unmatched_detections(tmp_path) -> None:
         person = round((row["x1"] - row["frame_idx"]) / 40.0)
         person_by_track.setdefault(row["track_no"], set()).add(person)
     assert all(len(people) == 1 for people in person_by_track.values())
+
+
+def _write_rows(detections_dir, rows) -> None:
+    detections_dir.mkdir(parents=True)
+    pq.write_table(
+        pa.Table.from_pylist(rows, schema=_DET_SCHEMA), detections_dir / "part-00000.parquet"
+    )
+
+
+def _box(f: int, x: float, conf: float = 0.9) -> dict:
+    return {
+        "frame_idx": f,
+        "t_s": f / 30.0,
+        "x1": x,
+        "y1": 100.0,
+        "x2": x + 30.0,
+        "y2": 180.0,
+        "conf": conf,
+    }
+
+
+def test_track_survives_missed_detections_and_weak_boxes(tmp_path) -> None:
+    # A player seen only weakly for a while (conf 0.15, e.g. partly hidden at the net)
+    # and then missed for 10 frames keeps one id: weak boxes hold the tracked state, empty
+    # frames age it and the next strong box re-finds it.
+    # DE: Ein zeitweise nur schwach erkannter, dann 10 Frames verpasster Spieler behält
+    # eine ID: schwache Boxen halten den Track, der nächste starke findet ihn wieder.
+    rows = [_box(f, 100.0 + 2 * f) for f in range(20)]
+    rows += [_box(f, 100.0 + 2 * f, conf=0.15) for f in range(20, 40)]
+    rows += [_box(f, 100.0 + 2 * f) for f in range(50, 60)]
+    rows += [_box(f, 900.0) for f in range(30)]  # a second player keeps frames non-empty
+    rows.sort(key=lambda r: r["frame_idx"])
+    detections_dir = tmp_path / "detections"
+    _write_rows(detections_dir, rows)
+
+    tracks_path = tmp_path / "tracks_raw.parquet"
+    track_video(detections_dir, tracks_path, frame_rate=30.0)
+
+    moving = [r for r in pq.read_table(tracks_path).to_pylist() if r["x1"] < 800]
+    assert {r["track_no"] for r in moving} == {moving[0]["track_no"]}
+    frames = {r["frame_idx"] for r in moving}
+    assert 39 in frames  # weak boxes were kept
+    assert 59 in frames  # re-found after the gap
+
+
+def test_track_ignores_single_frame_ghosts(tmp_path) -> None:
+    rows = [_box(f, 100.0) for f in range(30)]
+    rows.append(_box(10, 600.0))  # one-frame false positive
+    rows.sort(key=lambda r: r["frame_idx"])
+    detections_dir = tmp_path / "detections"
+    _write_rows(detections_dir, rows)
+
+    tracks_path = tmp_path / "tracks_raw.parquet"
+    summary = track_video(detections_dir, tracks_path, frame_rate=30.0)
+
+    assert summary.tracks == 1
+
+
+def test_track_feeds_empty_frames_with_stride(tmp_path) -> None:
+    # With stride 2 only even frames exist; frames 20..38 have no boxes at all and must
+    # still be counted as processed (empty) frames.
+    # DE: Bei Stride 2 zählen leere verarbeitete Frames trotzdem.
+    rows = [_box(f, 100.0) for f in range(0, 20, 2)] + [_box(f, 100.0) for f in range(40, 60, 2)]
+    detections_dir = tmp_path / "detections"
+    _write_rows(detections_dir, rows)
+
+    summary = track_video(detections_dir, tmp_path / "t.parquet", frame_rate=15.0, stride=2)
+
+    assert summary.frames == 30
+    assert summary.tracks == 1
