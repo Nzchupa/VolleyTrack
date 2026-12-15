@@ -120,6 +120,22 @@ With hundreds of raw tracks that is thousands of seeks (hours). Benchmark on a 2
   `--reload`; `dev.sh` watches only `src/`. Not reproduced here (cloud Linux shows ~1 %), so this
   is the likely cause, not a proven one.
 
+## Stats, back buttons, processing ring (after GoPro test 2)
+
+- **Stats looked empty.** `cv/stats.compute_stats` keyed rows by player but overwrote earlier tracks
+  of the same player instead of merging them, and assigned players had no `track_id`, so the heatmap
+  stayed blank. Now positions are grouped per player first (`track_ids` lists all merged tracks),
+  and `services/stats.event_stats` sums time/distance across videos correctly.
+- Players tab: sorted by time on court, short unassigned fragments (< 10 s) hidden behind a toggle,
+  and a hint with a link to the track editor while no numbers are assigned.
+- Formation / Rallies tabs: explain why they are empty (no rallies detected; trainings skip auto
+  detection) instead of showing nothing. Rallies table shows the serving team.
+- "Назад" button (`components/BackButton.tsx`) on Event, Calibration, Track editor and Queue pages:
+  goes back in history, falls back to the parent page when opened directly.
+- Processing ring (`features/jobs/ProcessingRing.tsx`) on each video row: five segments
+  proxy → detect → track → postprocess → stats, current stage + percent; jobs poll every 2 s while
+  something runs. Video row now wraps on narrow screens.
+
 ## Assumptions
 
 - Item 5 keys players by `player:<team_id>:<number>` internally; the frontend renders the `label`

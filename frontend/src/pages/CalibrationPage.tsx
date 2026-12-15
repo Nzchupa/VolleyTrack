@@ -3,6 +3,8 @@ import { useMemo, useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { useParams } from 'react-router-dom'
+
+import { BackButton } from '@/components/BackButton'
 import { toast } from 'sonner'
 
 import { CourtDiagram } from '@/features/calibration/CourtDiagram'
@@ -81,6 +83,7 @@ export default function CalibrationPage() {
 
   return (
     <div>
+      <BackButton fallback={`/events/${eventId}`} />
       <h1 className="text-2xl font-bold md:text-3xl">{t('calibration.title')}</h1>
 
       <div className="mt-4 grid gap-6 lg:grid-cols-[1fr_260px]">

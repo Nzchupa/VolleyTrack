@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { toast } from 'sonner'
 
+import { BackButton } from '@/components/BackButton'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Progress } from '@/components/ui/progress'
@@ -14,8 +15,9 @@ import { Tabs } from '@/components/ui/tabs'
 import { FormationTab } from '@/features/analysis/FormationTab'
 import { PlayersTab } from '@/features/analysis/PlayersTab'
 import { RalliesTab } from '@/features/analysis/RalliesTab'
+import { ProcessingRing } from '@/features/jobs/ProcessingRing'
 import { PlayerView } from '@/features/player/PlayerView'
-import { downloadExport, eventsApi, settingsApi, videosApi, type Video } from '@/lib/api'
+import { downloadExport, eventsApi, jobsApi, settingsApi, videosApi, type Video } from '@/lib/api'
 
 export default function EventPage() {
   const { eventId } = useParams<{ eventId: string }>()
@@ -46,7 +48,8 @@ export default function EventPage() {
 
   return (
     <div>
-      <div className="flex items-start justify-between gap-4">
+      <BackButton fallback="/" />
+      <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold md:text-3xl">{event.data?.title ?? '…'}</h1>
           <p className="mt-1 text-sm text-muted-foreground">
@@ -102,8 +105,24 @@ function VideoTab({ eventId }: { eventId: string }) {
   const [selectedVideoId, setSelectedVideoId] = useState<string | null>(null)
   const [preset, setPreset] = useState('balanced')
 
-  const videos = useQuery({ queryKey: ['videos', eventId], queryFn: () => videosApi.list(eventId) })
+  // Poll jobs while something runs so the progress rings and statuses stay live.
+  // DE: Jobs abfragen, solange etwas läuft, damit Fortschrittsringe und Status aktuell bleiben.
+  const jobs = useQuery({
+    queryKey: ['jobs'],
+    queryFn: () => jobsApi.list(),
+    refetchInterval: (query) =>
+      query.state.data?.some((job) => job.status === 'queued' || job.status === 'running')
+        ? 2000
+        : false,
+  })
+  const anyActive = jobs.data?.some((job) => job.status === 'queued' || job.status === 'running')
+  const videos = useQuery({
+    queryKey: ['videos', eventId],
+    queryFn: () => videosApi.list(eventId),
+    refetchInterval: anyActive ? 4000 : false,
+  })
   const settings = useQuery({ queryKey: ['settings'], queryFn: settingsApi.get })
+  const jobsFor = (videoId: string) => (jobs.data ?? []).filter((job) => job.video_id === videoId)
 
   useEffect(() => {
     const value = (settings.data?.default_preset as { value?: string } | undefined)?.value
@@ -204,7 +223,10 @@ function VideoTab({ eventId }: { eventId: string }) {
           {[...videos.data]
             .sort((a, b) => a.order_index - b.order_index)
             .map((video, index, list) => (
-              <div key={video.id} className="flex items-center gap-3 rounded-lg border border-border bg-card p-3">
+              <div
+                key={video.id}
+                className="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-card p-3"
+              >
                 <div className="flex flex-col">
                   <button
                     type="button"
@@ -225,16 +247,18 @@ function VideoTab({ eventId }: { eventId: string }) {
                     <ArrowDown size={14} />
                   </button>
                 </div>
-                <div className="min-w-0 flex-1">
+                <div className="min-w-0 flex-1 basis-32">
                   <div className="truncate text-sm font-medium">{video.original_filename}</div>
                   <div className="text-xs text-muted-foreground">
                     {video.width}×{video.height}
                     {video.duration_s ? ` · ${video.duration_s.toFixed(1)} s` : ''}
                   </div>
                 </div>
+                {jobsFor(video.id).length > 0 && <ProcessingRing jobs={jobsFor(video.id)} />}
                 <Badge variant={STATUS_VARIANT[video.status] ?? 'muted'}>
                   {t(`event.videoStatus.${video.status}`, { defaultValue: video.status })}
                 </Badge>
+                <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
                 <button
                   type="button"
                   onClick={() => setSelectedVideoId(video.id)}
@@ -284,6 +308,7 @@ function VideoTab({ eventId }: { eventId: string }) {
                 >
                   <Trash2 size={16} />
                 </button>
+                </div>
               </div>
             ))}
         </div>
