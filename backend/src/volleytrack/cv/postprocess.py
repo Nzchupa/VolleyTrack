@@ -87,7 +87,12 @@ def filter_tracks(
         in_play = sum(in_play_area(float(x), float(y)) for x, y in zip(xs, ys, strict=True))
         if in_play / len(track_rows) < min_in_play_ratio:
             continue
-        if len(track_rows) / fps < min_duration_s:
+        # Duration from the time span, not the row count: with stride 2 a track has
+        # half as many rows as frames, so counting rows halved every duration.
+        # DE: Dauer aus der Zeitspanne, nicht aus der Zeilenzahl (bei Stride 2 halbiert).
+        t_values = [float(r["t_s"]) for r in track_rows]
+        duration_s = max(t_values) - min(t_values) + 1.0 / fps
+        if duration_s < min_duration_s:
             continue
         median_x = float(np.median(xs))
         median_y = float(np.median(ys))
