@@ -10,6 +10,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # Ingest and proxy tests shell out to ffmpeg/ffprobe, which the runner image lacks.
+      # DE: Ingest- und Proxy-Tests rufen ffmpeg/ffprobe auf; das Runner-Image hat sie nicht.
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
