@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from volleytrack.api import schemas
 from volleytrack.core.auth import get_current_user
+from volleytrack.core.storage import Storage, get_storage
 from volleytrack.db.models import User
 from volleytrack.db.session import get_db, get_session_factory
 from volleytrack.services import jobs as jobs_service
@@ -21,6 +22,7 @@ router = APIRouter(tags=["jobs"])
 
 Db = Annotated[Session, Depends(get_db)]
 CurrentUser = Annotated[User, Depends(get_current_user)]
+StorageDep = Annotated[Storage, Depends(get_storage)]
 
 
 @router.get("/jobs", response_model=list[schemas.JobOut])
@@ -45,8 +47,8 @@ def cancel_job(job_id: str, db: Db, user: CurrentUser):
 
 
 @router.delete("/jobs/{job_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_job(job_id: str, db: Db, user: CurrentUser) -> None:
-    result = jobs_service.delete_job(db, user, job_id)
+def delete_job(job_id: str, db: Db, user: CurrentUser, storage: StorageDep) -> None:
+    result = jobs_service.delete_job(db, user, job_id, storage)
     if result is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "job not found")
     if result is False:

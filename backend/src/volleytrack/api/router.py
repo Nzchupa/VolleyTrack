@@ -9,6 +9,7 @@ from volleytrack.api import (
     analysis,
     calibration,
     events,
+    exports,
     health,
     jobs,
     lineups,
@@ -29,6 +30,7 @@ api_router.include_router(events.router)
 api_router.include_router(videos.router)
 api_router.include_router(calibration.router)
 api_router.include_router(jobs.router)
+api_router.include_router(exports.router)
 api_router.include_router(analysis.router)
 api_router.include_router(rallies.router)
 api_router.include_router(track_edits.router)
