@@ -66,7 +66,9 @@ tracks         id, video_id, track_no INT, frame_from INT, frame_to INT,
 track_edits    id, video_id, op ('assign'|'merge'|'split'|'delete'|'restore'|'identity'),
                payload JSON, undone BOOL default false, created_at
 rallies        id, video_id, frame_start INT, frame_end INT, source ('auto'|'manual'),
-               serving_team_id NULL, deleted BOOL
+               serving_team_id NULL, serving_source ('auto'|'manual') NULL,
+               point_team_id NULL, point_source ('manual'|'auto') NULL,
+               set_start BOOL NULL (NULL = by the rules), deleted BOOL   (§5.8a)
 camera_motion  id, video_id, frame_start INT, frame_end INT, shift_px REAL
 lineups        id, owner_id, video_id, team_id, from_frame INT (set start, 0 = video start),
                zones JSON {"1".."6": number}, libero INT NULL   (D32, §5.6b)
@@ -238,6 +240,27 @@ Result: `positions.parquet`.
 - `serving_team_id`: team of the player behind an end line at rally start, if any.
 - Trainings: rally detection is skipped (can be enabled manually per video).
 
+### 5.8a Score (point winner per rally)
+- Every rally can carry the team that won it (`point_team_id`, team A or B of the event). In v1 it is
+  entered by hand with one click (`point_source = 'manual'`); ball tracking may fill it later
+  (`'auto'`). A manual value is never overwritten by an automatic one.
+- The score is **derived, never stored**: rallies of all the event's videos in video order
+  (`order_index`, then `frame_start`). Rally-point scoring; a set ends after the rally that brings a team
+  to 25 points (5th set: 15) with a 2-point lead; the next rally starts the next set. Rallies without a
+  winner leave the score unchanged.
+- Set boundary overrides per rally: `set_start = true` starts a new set at this rally, `false` keeps
+  counting the current set (e.g. trainings to 30). A starting lineup saved from a frame > 0 (§5.6b)
+  also starts a new set at the next rally unless that rally says `false`.
+- Serving team per rally: manual (`serving_source = 'manual'`) > winner of the previous rally in the set
+  > auto end-line heuristic (§5.8). A team that wins a rally served by the other team rotates once
+  (side-out); rotation resets at every set start. With a lineup for the serving team, the server's
+  jersey number = the lineup's zone (rotation mod 6) + 1 player.
+- Re-processing recreates auto rallies; point winner, manual server and set override move to the new
+  auto rally that overlaps the old one most.
+- `GET /events/{id}/score` returns per rally: set_no, points/sets before and after, serving team and
+  its source, server number, rotation; per set: points, winner, finished; and sets won. Without team A
+  and B it lists the rallies with `needs_teams = true`.
+
 ### 5.9 Statistics (definitions — use exactly these)
 All per final Player (team + number) and also per unassigned track.
 - **Visible time** `visible_s`: time with valid, visible samples.
@@ -256,7 +279,8 @@ All per final Player (team + number) and also per unassigned track.
 - **Serve formation**: for every rally, positions of all players at `frame_start`. Per player: mean
   position + all points. Group by serving team; when a server of the team is identified, group by that
   server's jersey number ("rotation key").
-- **Rally stats**: duration, distance per player within the rally, serving team.
+- **Rally stats**: duration, distance per player within the rally, serving team, set, point winner and
+  score after the rally (§5.8a).
 - **Event stats** = aggregate over the event's videos (time-weighted), excluding unreliable segments by
   default.
 
@@ -266,10 +290,12 @@ For players of the team with `is_mine = true`, across selected events: `distance
 
 ### 5.11 Excel export (`/events/{id}/export.xlsx`, openpyxl)
 Sheets (Ukrainian headers, bold, frozen first row, number formats, column widths):
-1. `Подія` — title, date, kind, teams, videos, total duration, processed time, preset.
+1. `Подія` — title, date, kind, teams, videos, total duration, processed time, preset, score by sets
+   ("3:1 (25:20, …)").
 2. `Гравці` — team, number, visible min, distance m, distance/min, avg km/h, max km/h, sprints,
    zone 1–6 %.
-3. `Розіграші` — no., video, start (mm:ss), end, duration s, serving team.
+3. `Розіграші` — no., video, start (mm:ss), end, duration s, serving team, set, point winner,
+   score after, point source.
 4. `Розстановка` — rally no., team, number, x_m, y_m at rally start.
 5. `Довідка` — definitions from §5.9 in Ukrainian.
 
@@ -287,6 +313,7 @@ DELETE            /players/{id}
 GET/POST          /events                    ?kind=&q=&from=&to=
 GET/PATCH/DELETE  /events/{id}
 GET               /events/{id}/stats         ?include_unreliable=false
+GET               /events/{id}/score         derived score per rally and set (§5.8a)
 GET               /events/{id}/export.xlsx
 
 POST   /events/{id}/videos                   multipart streaming upload -> video + proxy job
@@ -316,7 +343,8 @@ GET    /tracks/{id}/thumb
 POST   /videos/{id}/track-edits              {op, payload}
 POST   /track-edits/{id}/undo
 GET/POST          /videos/{id}/rallies
-PATCH/DELETE      /rallies/{id}
+PATCH/DELETE      /rallies/{id}             PATCH also: point_team_id, serving_team_id, set_start
+                                             (explicit null clears; §5.8a)
 
 GET    /players/{id}/stats                   ?event_ids=
 GET    /compare                              ?team_id=&event_ids=
@@ -367,13 +395,17 @@ Tabs:
 - **Відео** — ordered list of videos (drag to reorder) with status and actions (Калібрувати, Обробити
   [preset], Редактор треків, Видалити медіа). Upload zone (drag & drop, multiple files, progress).
   Below: **player view** for the selected video: video with canvas overlay (boxes, ID/number labels,
-  toggles), synced minimap, timeline with rallies (drag boundaries, add/delete) and camera-motion
+  toggles), synced minimap with a **scoreboard** above it (teams, sets, points, serving team, server
+  number; during a rally the score before it, after it the score after it; one click on a team sets the
+  rally's point winner; serving team and set boundary can be overridden), timeline with rallies (a
+  stripe in the point winner's colour) (drag boundaries, add/delete) and camera-motion
   segments highlighted, playback speed 0.5/1/2×, frame step.
 - **Гравці** — table of players (team, number, stats from §5.9); select a player → heatmap with
   invisible area masked + zone grid + numbers.
 - **Розстановка** — court with serve-formation points per player; filter by serving team and rotation
   key; per-rally scrubber.
-- **Розіграші** — list (no., duration, serving team); click → jump in player view; mini-court replay.
+- **Розіграші** — list of all the event's rallies in video order (no., start, duration, serving team,
+  set, score, point winner buttons) with the set score above; click → mini-court replay.
 
 ### 9.3 Калібрування
 Left: video frame (choose frame via slider), zoom/pan, click to place a point, then pick its name from

@@ -254,6 +254,56 @@ export interface Rally {
   frame_end: number
   source: string
   serving_team_id: string | null
+  serving_source?: string | null
+  point_team_id?: string | null
+  point_source?: string | null
+  set_start?: boolean | null
+}
+
+export interface RallyUpdate {
+  frame_start?: number
+  frame_end?: number
+  point_team_id?: string | null
+  serving_team_id?: string | null
+  set_start?: boolean | null
+}
+
+/** Score around one rally (SPEC §5.8a); index 0 = team A, 1 = team B. */
+export interface RallyScore {
+  id: string
+  video_id: string
+  video: string
+  fps: number
+  frame_start: number
+  frame_end: number
+  source: string
+  point_team_id: string | null
+  point_source: string | null
+  set_start: boolean | null
+  set_no: number | null
+  points_before?: [number, number]
+  points_after?: [number, number]
+  sets_before?: [number, number]
+  sets_after?: [number, number]
+  serving_team_id: string | null
+  serving_source: string | null
+  server_number?: number | null
+  rotation?: [number, number]
+  set_ended?: boolean
+}
+
+export interface EventScore {
+  event_id: string
+  team_a_id: string | null
+  team_b_id: string | null
+  needs_teams?: boolean
+  rallies: RallyScore[]
+  sets: { set_no: number; points: [number, number]; winner_team_id: string | null; finished: boolean }[]
+  sets_won: [number, number]
+}
+
+export const scoreApi = {
+  event: (eventId: string) => request<EventScore>(`/events/${eventId}/score`),
 }
 
 export const overlayApi = {
@@ -386,7 +436,7 @@ export const ralliesApi = {
       method: 'POST',
       body: JSON.stringify({ frame_start, frame_end }),
     }),
-  update: (rallyId: string, data: Partial<{ frame_start: number; frame_end: number }>) =>
+  update: (rallyId: string, data: RallyUpdate) =>
     request<Rally>(`/rallies/${rallyId}`, { method: 'PATCH', body: JSON.stringify(data) }),
   remove: (rallyId: string) => request<void>(`/rallies/${rallyId}`, { method: 'DELETE' }),
 }
