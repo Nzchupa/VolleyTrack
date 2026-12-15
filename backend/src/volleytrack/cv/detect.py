@@ -113,13 +113,14 @@ class UltralyticsDetector:
         self._half = half
 
     def detect(self, frames: list[np.ndarray]) -> list[Detections]:
-        # classes=[0] keeps the person class only.
+        # classes=[0] keeps the person class only. `half=True` maps to the FP16
+        # `quantize=16` scheme (the deprecated `half` flag was removed upstream).
         results = self._model.predict(
             frames,
             imgsz=self._imgsz,
             conf=self._conf,
             device=self._device,
-            half=self._half,
+            quantize=16 if self._half else None,
             classes=[0],
             verbose=False,
         )
