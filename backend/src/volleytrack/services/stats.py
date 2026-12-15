@@ -44,13 +44,32 @@ def event_stats(db: Session, user: User, storage: Storage, event_id: str) -> dic
                 if key not in players:
                     players[key] = dict(player_stats)
                     players[key]["videos"] = 1
+                    players[key]["video_id"] = video.id
                 else:
-                    players[key]["distance_m"] += player_stats.get("distance_m", 0.0)
-                    players[key]["sprints"] += player_stats.get("sprints", 0)
+                    total = players[key]
+                    total["distance_m"] += player_stats.get("distance_m", 0.0)
+                    total["sprints"] += player_stats.get("sprints", 0)
+                    total["visible_s"] = total.get("visible_s", 0.0) + player_stats.get(
+                        "visible_s", 0.0
+                    )
+                    total["max_speed_mps"] = max(
+                        total.get("max_speed_mps", 0.0), player_stats.get("max_speed_mps", 0.0)
+                    )
+                    # Rates follow the summed totals.
+                    # DE: Raten aus den summierten Werten.
+                    if total["visible_s"] > 0:
+                        total["avg_speed_mps"] = total["distance_m"] / total["visible_s"]
+                        total["distance_per_min"] = total["distance_m"] / (
+                            total["visible_s"] / 60.0
+                        )
                     players[key]["videos"] += 1
             else:
                 # Unassigned tracks stay per-video and are not summed.
-                players[f"{video.id}:{key}"] = dict(player_stats)
+                players[f"{video.id}:{key}"] = {
+                    **player_stats,
+                    "key": f"{video.id}:{key}",
+                    "video_id": video.id,
+                }
 
     # Rallies come from the table, not stats.json, so manual edits show up without a
     # re-run of the stats job.
