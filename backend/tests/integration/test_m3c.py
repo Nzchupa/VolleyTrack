@@ -233,3 +233,47 @@ def test_compare_events(api, sample_video) -> None:
     assert len(data["players"]) == 1
     assert data["players"][0]["track_id"] == "1"
     assert "distance_per_min" in data["players"][0]["per_event"][event1]
+
+
+def test_process_requires_proxy_and_calibration(api, sample_video) -> None:
+    client, session = api.client, api.session
+    event_id = client.post("/api/events", json={"title": "Proc"}).json()["id"]
+    video_id = client.post(
+        f"/api/events/{event_id}/videos",
+        files={"file": ("s.mp4", sample_video.read_bytes(), "video/mp4")},
+    ).json()["id"]
+
+    assert (
+        client.post(f"/api/videos/{video_id}/process", json={"preset": "balanced"}).status_code
+        == 409
+    )
+
+    from volleytrack.db.models import Video
+
+    video = session.get(Video, video_id)
+    video.status = "proxy_ready"
+    session.commit()
+
+    assert (
+        client.post(f"/api/videos/{video_id}/process", json={"preset": "balanced"}).status_code
+        == 409
+    )
+
+    points = {
+        "corner_bl": [0, 240],
+        "corner_br": [320, 240],
+        "corner_tl": [0, 0],
+        "corner_tr": [320, 0],
+    }
+    assert (
+        client.put(
+            f"/api/videos/{video_id}/calibration",
+            json={"frame_idx": 0, "points": points, "width": 320, "height": 240},
+        ).status_code
+        == 200
+    )
+
+    assert (
+        client.post(f"/api/videos/{video_id}/process", json={"preset": "balanced"}).status_code
+        == 202
+    )

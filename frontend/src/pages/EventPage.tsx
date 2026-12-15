@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowDown, ArrowUp, Download, Play, Trash2, Upload } from 'lucide-react'
@@ -9,12 +9,13 @@ import { toast } from 'sonner'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Progress } from '@/components/ui/progress'
+import { Select } from '@/components/ui/select'
 import { Tabs } from '@/components/ui/tabs'
 import { FormationTab } from '@/features/analysis/FormationTab'
 import { PlayersTab } from '@/features/analysis/PlayersTab'
 import { RalliesTab } from '@/features/analysis/RalliesTab'
 import { PlayerView } from '@/features/player/PlayerView'
-import { downloadExport, eventsApi, videosApi, type Video } from '@/lib/api'
+import { downloadExport, eventsApi, settingsApi, videosApi, type Video } from '@/lib/api'
 
 export default function EventPage() {
   const { eventId } = useParams<{ eventId: string }>()
@@ -92,8 +93,17 @@ function VideoTab({ eventId }: { eventId: string }) {
   const [uploading, setUploading] = useState(false)
   const [progress, setProgress] = useState(0)
   const [selectedVideoId, setSelectedVideoId] = useState<string | null>(null)
+  const [preset, setPreset] = useState('balanced')
 
   const videos = useQuery({ queryKey: ['videos', eventId], queryFn: () => videosApi.list(eventId) })
+  const settings = useQuery({ queryKey: ['settings'], queryFn: settingsApi.get })
+
+  useEffect(() => {
+    const value = (settings.data?.default_preset as { value?: string } | undefined)?.value
+    if (value) {
+      setPreset(value)
+    }
+  }, [settings.data])
 
   const upload = useMutation({
     mutationFn: (file: File) => {
@@ -131,7 +141,8 @@ function VideoTab({ eventId }: { eventId: string }) {
   })
 
   const process = useMutation({
-    mutationFn: (id: string) => videosApi.process(id, 'balanced'),
+    mutationFn: ({ id, preset: selected }: { id: string; preset: string }) =>
+      videosApi.process(id, selected),
     onSuccess: () => toast.success(t('event.processQueued')),
     onError: (error) => toast.error(error.message),
   })
@@ -169,6 +180,11 @@ function VideoTab({ eventId }: { eventId: string }) {
             event.target.value = ''
           }}
         />
+        <Select className="w-40" value={preset} onChange={(event) => setPreset(event.target.value)}>
+          <option value="fast">{t('preset.fast')}</option>
+          <option value="balanced">{t('preset.balanced')}</option>
+          <option value="accurate">{t('preset.accurate')}</option>
+        </Select>
       </div>
 
       {uploading && <Progress value={progress} />}
@@ -227,7 +243,12 @@ function VideoTab({ eventId }: { eventId: string }) {
                 >
                   {t('event.editor')}
                 </Link>
-                <Button size="sm" variant="secondary" onClick={() => process.mutate(video.id)}>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={video.status === 'imported' || video.status === 'proxy_ready'}
+                  onClick={() => process.mutate({ id: video.id, preset })}
+                >
                   {t('event.process')}
                 </Button>
                 {!video.media_deleted && (
