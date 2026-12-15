@@ -21,6 +21,7 @@ export default function EventPage() {
   const { eventId } = useParams<{ eventId: string }>()
   const { t } = useTranslation()
   const navigate = useNavigate()
+  const queryClient = useQueryClient()
   const [tab, setTab] = useState('videos')
 
   const event = useQuery({ queryKey: ['event', eventId], queryFn: () => eventsApi.get(eventId!) })
@@ -28,6 +29,8 @@ export default function EventPage() {
   const remove = useMutation({
     mutationFn: () => eventsApi.remove(eventId!),
     onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['events'] })
+      queryClient.invalidateQueries({ queryKey: ['jobs'] })
       toast.success(t('common.deleted'))
       navigate('/')
     },
@@ -58,7 +61,11 @@ export default function EventPage() {
             <Download size={16} />
             {t('event.export')}
           </Button>
-          <Button variant="ghost" onClick={() => remove.mutate()} disabled={remove.isPending}>
+          <Button
+            variant="ghost"
+            onClick={() => window.confirm(t('confirm.deleteEvent')) && remove.mutate()}
+            disabled={remove.isPending}
+          >
             <Trash2 size={16} />
             {t('common.delete')}
           </Button>
@@ -126,6 +133,8 @@ function VideoTab({ eventId }: { eventId: string }) {
     mutationFn: (id: string) => videosApi.remove(id),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['videos', eventId] })
+      queryClient.invalidateQueries({ queryKey: ['jobs'] })
+      queryClient.invalidateQueries({ queryKey: ['event-stats', eventId] })
       toast.success(t('common.deleted'))
     },
     onError: (error) => toast.error(error.message),
@@ -135,6 +144,7 @@ function VideoTab({ eventId }: { eventId: string }) {
     mutationFn: (id: string) => videosApi.deleteMedia(id),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['videos', eventId] })
+      queryClient.invalidateQueries({ queryKey: ['jobs'] })
       toast.success(t('event.mediaDeleted'))
     },
     onError: (error) => toast.error(error.message),
@@ -222,7 +232,8 @@ function VideoTab({ eventId }: { eventId: string }) {
                     {video.duration_s ? ` · ${video.duration_s.toFixed(1)} s` : ''}
                   </div>
                 </div>
-                <Badge variant={STATUS_VARIANT[video.status] ?? 'muted'}>{t(`event.videoStatus.${video.status}`, { defaultValue: video.status })}
+                <Badge variant={STATUS_VARIANT[video.status] ?? 'muted'}>
+                  {t(`event.videoStatus.${video.status}`, { defaultValue: video.status })}
                 </Badge>
                 <button
                   type="button"
@@ -267,7 +278,7 @@ function VideoTab({ eventId }: { eventId: string }) {
                 )}
                 <button
                   type="button"
-                  onClick={() => remove.mutate(video.id)}
+                  onClick={() => window.confirm(t('confirm.deleteVideo')) && remove.mutate(video.id)}
                   className="rounded-md p-1 hover:bg-accent"
                   aria-label={t('common.delete')}
                 >

@@ -1,11 +1,12 @@
 import { useEffect } from 'react'
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { RotateCcw, XCircle } from 'lucide-react'
+import { RotateCcw, Trash2, XCircle } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import { Progress } from '@/components/ui/progress'
 import { jobsApi, type Job } from '@/lib/api'
 
@@ -39,7 +40,23 @@ export default function QueuePage() {
   const cancel = useMutation({
     mutationFn: (id: string) => jobsApi.cancel(id),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['jobs'] }),
+    onError: (error) => toast.error(error.message),
   })
+
+  const remove = useMutation({
+    mutationFn: (id: string) => jobsApi.remove(id),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['jobs'] }),
+    onError: (error) => toast.error(error.message),
+  })
+
+  const clearFinished = useMutation({
+    mutationFn: () => jobsApi.clearFinished(),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['jobs'] }),
+    onError: (error) => toast.error(error.message),
+  })
+
+  const isActive = (job: Job) => job.status === 'queued' || job.status === 'running'
+  const hasFinished = (jobs.data ?? []).some((job) => !isActive(job))
 
   const retry = useMutation({
     mutationFn: (id: string) => jobsApi.retry(id),
@@ -49,7 +66,18 @@ export default function QueuePage() {
 
   return (
     <div>
-      <h1 className="text-2xl font-bold md:text-3xl">{t('pages.queue.title')}</h1>
+      <div className="flex items-center justify-between gap-4">
+        <h1 className="text-2xl font-bold md:text-3xl">{t('pages.queue.title')}</h1>
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={!hasFinished || clearFinished.isPending}
+          onClick={() => clearFinished.mutate()}
+        >
+          <Trash2 size={16} />
+          {t('job.clearFinished')}
+        </Button>
+      </div>
 
       {jobs.data && jobs.data.length > 0 ? (
         <div className="mt-4 space-y-2">
@@ -60,13 +88,14 @@ export default function QueuePage() {
                   {t(`job.kind.${job.kind}`, job.kind)}
                   {job.preset ? ` · ${job.preset}` : ''}
                 </span>
-                <Badge variant={STATUS_VARIANT[job.status] ?? 'muted'}>{t(`job.status.${job.status}`, { defaultValue: job.status })}
+                <Badge variant={STATUS_VARIANT[job.status] ?? 'muted'}>
+                  {t(`job.status.${job.status}`, { defaultValue: job.status })}
                 </Badge>
                 <button
                   type="button"
                   onClick={() => cancel.mutate(job.id)}
                   className="rounded p-1 hover:bg-accent disabled:opacity-30"
-                  disabled={job.status === 'done' || job.status === 'cancelled'}
+                  disabled={!isActive(job)}
                   aria-label={t('job.cancel')}
                 >
                   <XCircle size={16} />
@@ -79,6 +108,15 @@ export default function QueuePage() {
                   aria-label={t('job.retry')}
                 >
                   <RotateCcw size={16} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => remove.mutate(job.id)}
+                  className="rounded p-1 hover:bg-accent disabled:opacity-30"
+                  disabled={isActive(job)}
+                  aria-label={t('job.remove')}
+                >
+                  <Trash2 size={16} />
                 </button>
               </div>
               <Progress value={job.progress * 100} className="mt-2" />

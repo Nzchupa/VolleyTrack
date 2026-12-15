@@ -187,6 +187,8 @@ export const jobsApi = {
   list: (status?: string) =>
     request<Job[]>(`/jobs${status ? `?status=${encodeURIComponent(status)}` : ''}`),
   cancel: (id: string) => request<Job>(`/jobs/${id}/cancel`, { method: 'POST' }),
+  remove: (id: string) => request<void>(`/jobs/${id}`, { method: 'DELETE' }),
+  clearFinished: () => request<{ removed: number }>('/jobs/clear-finished', { method: 'POST' }),
   retry: (id: string) => request<Job>(`/jobs/${id}/retry`, { method: 'POST' }),
 }
 

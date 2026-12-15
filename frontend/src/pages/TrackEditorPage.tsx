@@ -12,7 +12,7 @@ import { Label } from '@/components/ui/label'
 import { Select } from '@/components/ui/select'
 import { teamsApi, tracksApi, videosApi } from '@/lib/api'
 
-type Filter = 'all' | 'unassigned' | 'assigned'
+type Filter = 'all' | 'unassigned' | 'assigned' | 'hidden'
 
 export default function TrackEditorPage() {
   const { videoId } = useParams<{ videoId: string }>()
@@ -68,7 +68,11 @@ export default function TrackEditorPage() {
     }
   }
 
+  // Deleted (and referee/merged-away) tracks are hidden; they only show under their own
+  // filter so they can be restored. Before, a deleted track looked unchanged.
   const filtered = (tracks.data ?? []).filter((track) => {
+    if (filter === 'hidden') return track.hidden
+    if (track.hidden) return false
     if (filter === 'unassigned') return track.number == null
     if (filter === 'assigned') return track.number != null
     return true
@@ -103,7 +107,7 @@ export default function TrackEditorPage() {
       <h1 className="text-2xl font-bold md:text-3xl">{t('editor.title')}</h1>
 
       <div className="mt-4 flex flex-wrap gap-2">
-        {(['all', 'unassigned', 'assigned'] as const).map((value) => (
+        {(['all', 'unassigned', 'assigned', 'hidden'] as const).map((value) => (
           <button
             key={value}
             type="button"
@@ -140,6 +144,7 @@ export default function TrackEditorPage() {
               <span className="flex-1 text-sm text-muted-foreground tabular-nums">
                 {((track.frame_to - track.frame_from) / fps).toFixed(1)} с
               </span>
+              {track.hidden && <Badge variant="destructive">{t('editor.hiddenBadge')}</Badge>}
               {track.number != null ? (
                 <Badge>№{track.number}</Badge>
               ) : (
