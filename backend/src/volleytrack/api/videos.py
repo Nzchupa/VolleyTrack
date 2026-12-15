@@ -138,3 +138,16 @@ def process_video(video_id: str, payload: schemas.ProcessRequest, db: Db, user: 
     if jobs_service.enqueue_process(db, user, video_id, payload.preset) is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "video not found")
     return {"queued": True}
+
+
+@router.post("/videos/{video_id}/ball", status_code=status.HTTP_202_ACCEPTED)
+def find_ball(video_id: str, payload: schemas.ProcessRequest, db: Db, user: CurrentUser):
+    """Enqueue only ball → stats for a processed video (adds the ball to old videos).
+
+    DE: Nur Ball → Statistik für ein verarbeitetes Video anlegen.
+    """
+    video = _get_video_or_404(db, user, video_id)
+    if video.status != "processed":
+        raise HTTPException(status.HTTP_409_CONFLICT, "video is not processed")
+    jobs_service.enqueue_ball(db, user, video_id, payload.preset)
+    return {"queued": True}

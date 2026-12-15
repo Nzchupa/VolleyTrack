@@ -13,6 +13,7 @@ import numpy as np
 import pyarrow.parquet as pq
 import typer
 
+from volleytrack.cv import ball as ball_cv
 from volleytrack.cv.detect import DEFAULT_PRESET, PRESETS, UltralyticsDetector, detect_video
 from volleytrack.cv.geometry import (
     COURT_POINTS,
@@ -79,6 +80,38 @@ def track(
     summary = track_video(detections_dir, tracks_path, frame_rate=frame_rate, stride=stride)
     typer.echo(
         f"{summary.tracks} tracks, {summary.frames} frames, {summary.boxes} boxes -> {tracks_path}"
+    )
+
+
+@app.command()
+def ball(
+    src: Annotated[Path, typer.Argument(help="proxy video")],
+    out_dir: Annotated[Path, typer.Argument(help="output dir (candidates + ball_track.parquet)")],
+    preset: Annotated[str, typer.Option(help="fast | balanced | accurate")] = DEFAULT_PRESET,
+    model: Annotated[str, typer.Option(help="own weights (.pt); empty = COCO sports ball")] = "",
+    class_id: Annotated[int, typer.Option(help="ball class id in own weights")] = 0,
+    imgsz: Annotated[int, typer.Option(help="inference size; 0 = preset")] = 0,
+) -> None:
+    """Find the ball (needs the GPU): raw candidates → smoothed ball_track.parquet."""
+    if preset not in ball_cv.BALL_PRESETS:
+        raise typer.BadParameter(f"unknown preset {preset!r}")
+    cfg = ball_cv.BALL_PRESETS[preset]
+    detector = ball_cv.UltralyticsBallDetector(
+        model_name=model or cfg.model,
+        imgsz=imgsz or cfg.imgsz,
+        class_id=class_id if model else ball_cv.COCO_SPORTS_BALL,
+    )
+    candidates_dir = out_dir / "ball_detections"
+    summary = detect_video(src, candidates_dir, detector, preset=f"ball-{preset}", model=model)
+    meta = ffprobe(src)
+    track_rows = ball_cv.build_ball_track(
+        ball_cv.read_candidates(candidates_dir), fps=meta.fps, width_px=float(meta.width)
+    )
+    ball_cv.write_ball_track(track_rows, out_dir / "ball_track.parquet")
+    seen = sum(1 for row in track_rows if not row["interpolated"])
+    typer.echo(
+        f"ball in {seen}/{summary.frames_done} frames, {len(track_rows)} with interpolation, "
+        f"{summary.processing_fps:.1f} fps"
     )
 
 
