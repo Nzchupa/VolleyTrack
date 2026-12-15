@@ -44,7 +44,8 @@ def test_detect_video_writes_parts_and_checkpoint(sample_video, tmp_path) -> Non
         "part-00002.parquet",
     ]
     checkpoint = json.loads((detections_dir / "checkpoint.json").read_text())
-    assert checkpoint == {"last_frame_idx": 24, "part_no": 2}
+    assert checkpoint["last_frame_idx"] == 24
+    assert checkpoint["part_no"] == 2
 
     table = pq.read_table(parts[0])
     assert table.column_names == ["frame_idx", "t_s", "x1", "y1", "x2", "y2", "conf"]
@@ -67,3 +68,19 @@ def test_detect_video_resumes_from_checkpoint(sample_video, tmp_path) -> None:
         rows.extend(pq.read_table(part).to_pylist())
     frame_idxs = sorted({row["frame_idx"] for row in rows})
     assert frame_idxs == list(range(25))
+
+
+def test_detect_video_starts_fresh_on_model_mismatch(sample_video, tmp_path) -> None:
+    detections_dir = tmp_path / "detections"
+    detector = FakeDetector()
+    detect_video(sample_video, detections_dir, detector, checkpoint_interval=10, model="yolo11s.pt")
+    # Simulate an incomplete checkpoint from a different model.
+    (detections_dir / "checkpoint.json").write_text(
+        json.dumps(
+            {"last_frame_idx": 9, "part_no": 0, "preset": None, "model": "yolo11s.pt", "stride": 1}
+        )
+    )
+    summary = detect_video(
+        sample_video, detections_dir, detector, checkpoint_interval=10, model="yolo11n.pt"
+    )
+    assert summary.frames_processed == 25  # fresh start, not resumed from frame 10

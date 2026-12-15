@@ -9,10 +9,11 @@ import io
 
 from openpyxl import Workbook
 from openpyxl.styles import Font
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from volleytrack.core.storage import Storage
-from volleytrack.db.models import User
+from volleytrack.db.models import Team, User
 from volleytrack.services import stats as stats_service
 
 
@@ -39,30 +40,47 @@ def export_event_xlsx(db: Session, user: User, storage: Storage, event_id: str) 
     sheet.append(["Відео", data.get("videos", 0)])
 
     # Sheet 2 — Гравці
+    team_names = {
+        team.id: team.name for team in db.scalars(select(Team).where(Team.owner_id == user.id))
+    }
     ws = workbook.create_sheet("Гравці")
     headers = [
-        "track_id",
-        "visible_s",
+        "гравець",
+        "команда",
+        "номер",
+        "visible_min",
         "distance_m",
         "distance_per_min",
         "avg_kmh",
         "max_kmh",
         "sprints",
+        "z1",
+        "z2",
+        "z3",
+        "z4",
+        "z5",
+        "z6",
     ]
     ws.append(headers)
     for cell in ws[1]:
         cell.font = bold
     ws.freeze_panes = "A2"
-    for track_id, pstats in players.items():
+    for key, pstats in players.items():
         ws.append(
             [
-                track_id,
-                round(pstats.get("visible_s", 0.0), 1),
+                pstats.get("label", key),
+                team_names.get(pstats.get("team_id") or "", ""),
+                pstats.get("number"),
+                round(pstats.get("visible_s", 0.0) / 60.0, 1),
                 round(pstats.get("distance_m", 0.0), 1),
                 round(pstats.get("distance_per_min", 0.0), 1),
                 round(pstats.get("avg_speed_mps", 0.0) * 3.6, 2),
                 round(pstats.get("max_speed_mps", 0.0) * 3.6, 2),
                 pstats.get("sprints", 0),
+                *[
+                    round(pstats.get("zones_pct", {}).get(str(z), 0.0) * 100, 1)
+                    for z in range(1, 7)
+                ],
             ]
         )
 

@@ -82,7 +82,7 @@ volleytrack/
 
 Backend (from `backend/`):
 ```
-uv sync                                   # install
+uv sync --extra gpu                       # install (core + dev + CUDA/CV)
 uv run alembic upgrade head               # migrate
 uv run uvicorn volleytrack.main:app --reload --host 127.0.0.1 --port 8000
 uv run python -m volleytrack.worker       # worker

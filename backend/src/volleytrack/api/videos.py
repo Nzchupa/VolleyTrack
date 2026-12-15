@@ -9,13 +9,14 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, status
 from fastapi.responses import FileResponse
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from volleytrack.api import schemas
 from volleytrack.core.auth import get_current_user
 from volleytrack.core.storage import Storage, get_storage
 from volleytrack.cv.ingest import extract_frame
-from volleytrack.db.models import User
+from volleytrack.db.models import Calibration, User
 from volleytrack.db.session import get_db
 from volleytrack.services import jobs as jobs_service
 from volleytrack.services import videos as videos_service
@@ -122,6 +123,11 @@ def frame(video_id: str, idx: int, db: Db, user: CurrentUser, storage: StorageDe
 @router.post("/videos/{video_id}/process", status_code=status.HTTP_202_ACCEPTED)
 def process_video(video_id: str, payload: schemas.ProcessRequest, db: Db, user: CurrentUser):
     """Enqueue the detect → track → postprocess → stats chain (SPEC §6)."""
+    video = _get_video_or_404(db, user, video_id)
+    if video.status == "imported":
+        raise HTTPException(status.HTTP_409_CONFLICT, "proxy is not ready")
+    if db.scalar(select(Calibration).where(Calibration.video_id == video_id)) is None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "video is not calibrated")
     if jobs_service.enqueue_process(db, user, video_id, payload.preset) is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "video not found")
     return {"queued": True}

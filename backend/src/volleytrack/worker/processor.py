@@ -6,15 +6,17 @@ DE: Processor-Schnittstelle und der lokale GPU-Prozessor.
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 from typing import Protocol
 
 import numpy as np
 import pyarrow.parquet as pq
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from volleytrack.core.storage import Storage
+from volleytrack.cv.camera_motion import detect_camera_motion
 from volleytrack.cv.detect import PRESETS, UltralyticsDetector, detect_video
 from volleytrack.cv.ingest import extract_thumb, ffprobe, transcode_proxy
 from volleytrack.cv.postprocess import (
@@ -25,11 +27,16 @@ from volleytrack.cv.postprocess import (
 )
 from volleytrack.cv.rallies import activity_signal, detect_rallies
 from volleytrack.cv.stats import compute_stats
+from volleytrack.cv.teams import assign_teams, hex_to_lab, sample_jersey_colors
 from volleytrack.cv.track import track_video
-from volleytrack.db.models import Calibration, Job, Video, utcnow
+from volleytrack.db.models import Calibration, CameraMotion, Job, Player, Team, Track, Video, utcnow
+from volleytrack.services import jobs as jobs_service
 from volleytrack.services import rallies as rallies_service
+from volleytrack.services import track_edits as track_edits_service
 from volleytrack.services import tracks as tracks_service
 from volleytrack.services.videos import original_key
+
+logger = logging.getLogger("volleytrack.worker")
 
 
 class Processor(Protocol):
@@ -45,27 +52,40 @@ class LocalGPUProcessor:
     def process(self, db: Session, job: Job) -> None:
         video = db.get(Video, job.video_id)
         if video is None:
-            job.status = "failed"
-            job.error = "video not found"
-            job.finished_at = utcnow()
+            db.refresh(job)
+            if job.status == "running":
+                job.status = "failed"
+                job.error = "video not found"
+                job.finished_at = utcnow()
             db.commit()
             return
         handler = getattr(self, f"_process_{job.kind}", None)
         if handler is None:
-            job.status = "failed"
-            job.error = f"unknown job kind: {job.kind}"
-            job.finished_at = utcnow()
+            db.refresh(job)
+            if job.status == "running":
+                job.status = "failed"
+                job.error = f"unknown job kind: {job.kind}"
+                job.finished_at = utcnow()
             db.commit()
             return
         try:
             handler(db, job, video)
-            job.status = "done"
-            job.progress = 1.0
+            # Re-check so a cancel during the run is not overwritten.
+            db.refresh(job)
+            if job.status == "running":
+                job.status = "done"
+                job.progress = 1.0
         except Exception as exc:  # noqa: BLE001 - record any failure on the job row
-            job.status = "failed"
-            job.error = str(exc)
+            logger.exception("job %s (%s) failed", job.id, job.kind)
+            db.refresh(job)
+            if job.status == "running":
+                job.status = "failed"
+                job.error = str(exc)
+                jobs_service.cancel_downstream(db, job)
         finally:
-            job.finished_at = utcnow()
+            db.refresh(job)
+            if job.status in ("done", "failed"):
+                job.finished_at = utcnow()
             db.commit()
 
     def _path(self, video: Video, key: str) -> Path:
@@ -87,14 +107,24 @@ class LocalGPUProcessor:
         preset = job.preset or "balanced"
         cfg = PRESETS[preset]
         job.stage = "detecting"
+
+        def progress(frames_done: int, total: int) -> None:
+            job.progress = frames_done / total if total else 0.0
+            job.stage = f"detecting {frames_done}/{total}"
+            db.commit()
+
         detector = UltralyticsDetector(model_name=cfg.model, imgsz=cfg.imgsz)
         summary = detect_video(
             self._path(video, "proxy.mp4"),
             self._path(video, "detections"),
             detector,
             stride=cfg.stride,
+            preset=preset,
+            model=cfg.model,
+            progress_callback=progress,
         )
         job.stage = f"{summary.frames_processed} frames @ {summary.processing_fps:.1f} fps"
+        job.progress = 1.0
         video.status = "processing"
 
     def _process_track(self, db: Session, job: Job, video: Video) -> None:
@@ -116,23 +146,98 @@ class LocalGPUProcessor:
         polygon = np.array(calibration.visible_polygon, dtype=np.float32)
         fps = video.fps or 25.0
         rows = pq.read_table(self._path(video, "tracks_raw.parquet")).to_pylist()
+
+        segments = self._detect_camera_motion(db, video, calibration, fps)
         filtered = filter_tracks(rows, homography=homography, fps=fps)
-        edited = apply_edits(filtered.kept_rows, [])
+        edits = track_edits_service.non_undone_edits(db, video.id)
+        edited = apply_edits(filtered.kept_rows, edits)
         positions = compute_positions(
-            edited, homography=homography, visible_polygon=polygon, fps=fps
+            edited,
+            homography=homography,
+            visible_polygon=polygon,
+            fps=fps,
+            camera_motion_segments=segments,
         )
         write_positions(positions, self._path(video, "positions.parquet"))
-        tracks_service.populate_tracks(db, video, self.storage)
+        tracks_service.populate_tracks(
+            db, video, self.storage, hidden_track_nos=set(filtered.hidden_track_nos)
+        )
+        self._assign_teams(db, video)
+
+    def _detect_camera_motion(
+        self, db: Session, video: Video, calibration: Calibration, fps: float
+    ):
+        segments = detect_camera_motion(
+            self._path(video, "proxy.mp4"),
+            fps=fps,
+            calibration_frame_idx=calibration.frame_idx,
+            homography=np.array(calibration.homography),
+        )
+        db.execute(delete(CameraMotion).where(CameraMotion.video_id == video.id))
+        for segment in segments:
+            db.add(
+                CameraMotion(
+                    video_id=video.id,
+                    frame_start=segment.frame_start,
+                    frame_end=segment.frame_end,
+                    shift_px=segment.shift_px,
+                )
+            )
+        return segments
+
+    def _assign_teams(self, db: Session, video: Video) -> None:
+        teams = db.scalars(select(Team).where(Team.owner_id == video.owner_id)).all()
+        if len(teams) < 2:
+            return
+        track_rows = pq.read_table(self._path(video, "tracks_raw.parquet")).to_pylist()
+        rows = [{**row, "track_id": str(row["track_no"])} for row in track_rows]
+        track_colors = sample_jersey_colors(
+            self._path(video, "proxy.mp4"), rows, fps=video.fps or 25.0
+        )
+        team_colors = [
+            {
+                "name": team.id,
+                "primary": hex_to_lab(team.color_primary),
+                "libero": hex_to_lab(team.color_libero) if team.color_libero else None,
+            }
+            for team in teams
+        ]
+        assignment = assign_teams(track_colors, team_colors)
+        for track in db.scalars(select(Track).where(Track.video_id == video.id)):
+            result = assignment.get(str(track.track_no))
+            if result:
+                track.team_id = result["team"]
+                track.team_confidence = result["confidence"]
 
     def _process_stats(self, db: Session, job: Job, video: Video) -> None:
         job.stage = "computing stats"
         positions = pq.read_table(self._path(video, "positions.parquet")).to_pylist()
         fps = video.fps or 25.0
+        track_meta = self._track_meta(db, video)
         rallies = detect_rallies(activity_signal(positions, fps=fps), fps=fps)
-        result = compute_stats(positions, fps=fps)
+        result = compute_stats(positions, fps=fps, track_meta=track_meta)
         result["rallies"] = [
             {"frame_start": r.frame_start, "frame_end": r.frame_end} for r in rallies
         ]
         self._path(video, "stats.json").write_text(json.dumps(result, indent=2))
         rallies_service.populate_rallies(db, video, rallies)
         video.status = "processed"
+
+    def _track_meta(self, db: Session, video: Video) -> dict[str, dict]:
+        """Map track id → {"team_id", "number"} from the assigned tracks table."""
+        tracks = db.scalars(select(Track).where(Track.video_id == video.id)).all()
+        player_ids = {t.player_id for t in tracks if t.player_id}
+        players = (
+            {
+                p.id: (p.team_id, p.number)
+                for p in db.scalars(select(Player).where(Player.id.in_(player_ids)))
+            }
+            if player_ids
+            else {}
+        )
+        meta: dict[str, dict] = {}
+        for track in tracks:
+            if track.player_id and track.player_id in players:
+                team_id, number = players[track.player_id]
+                meta[str(track.track_no)] = {"team_id": team_id, "number": number}
+        return meta

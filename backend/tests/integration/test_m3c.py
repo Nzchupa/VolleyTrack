@@ -108,7 +108,22 @@ def _seed(api, sample_video) -> tuple[str, str]:
         f"{video.storage_dir}/stats.json",
         json.dumps(
             {
-                "players": {"1": {"visible_s": 0.2, "distance_m": 1.0, "sprints": 0}},
+                "players": {
+                    "track:1": {
+                        "key": "track:1",
+                        "track_id": "1",
+                        "team_id": None,
+                        "number": None,
+                        "label": "#1",
+                        "visible_s": 0.2,
+                        "distance_m": 1.0,
+                        "distance_per_min": 300.0,
+                        "avg_speed_mps": 5.0,
+                        "max_speed_mps": 5.0,
+                        "sprints": 0,
+                        "zones_pct": {},
+                    }
+                },
                 "rallies": [{"frame_start": 0, "frame_end": 4}],
             }
         ).encode(),
@@ -174,7 +189,7 @@ def test_event_stats_and_export(api, sample_video) -> None:
 
     stats = client.get(f"/api/events/{event_id}/stats")
     assert stats.status_code == 200
-    assert "1" in stats.json()["players"]
+    assert len(stats.json()["players"]) >= 1
 
     exported = client.get(f"/api/events/{event_id}/export.xlsx")
     assert exported.status_code == 200
@@ -222,14 +237,147 @@ def test_merge_tracks_validation(api, sample_video) -> None:
 
 
 def test_compare_events(api, sample_video) -> None:
-    client = api.client
-    event1, _ = _seed(api, sample_video)
-    event2, _ = _seed(api, sample_video)
+    client, session, storage = api.client, api.session, api.storage
+    team_id = client.post("/api/teams", json={"name": "A"}).json()["id"]
+    event_ids = []
+    for _ in range(2):
+        event_id, video_id = _seed(api, sample_video)
+        event_ids.append(event_id)
+        video = session.scalar(select(Video).where(Video.id == video_id))
+        storage.save(
+            f"{video.storage_dir}/stats.json",
+            json.dumps(
+                {
+                    "players": {
+                        f"player:{team_id}:7": {
+                            "key": f"player:{team_id}:7",
+                            "team_id": team_id,
+                            "number": 7,
+                            "label": "№7",
+                            "distance_per_min": 10.0,
+                            "max_speed_mps": 5.0,
+                            "sprints": 1,
+                            "zones_pct": {},
+                        }
+                    },
+                    "rallies": [],
+                }
+            ).encode(),
+        )
 
-    response = client.get("/api/compare", params=[("event_ids", event1), ("event_ids", event2)])
+    response = client.get(
+        "/api/compare", params=[("event_ids", event_ids[0]), ("event_ids", event_ids[1])]
+    )
     assert response.status_code == 200
     data = response.json()
     assert len(data["events"]) == 2
     assert len(data["players"]) == 1
-    assert data["players"][0]["track_id"] == "1"
-    assert "distance_per_min" in data["players"][0]["per_event"][event1]
+    assert data["players"][0]["number"] == 7
+    assert "distance_per_min" in data["players"][0]["per_event"][event_ids[0]]
+
+
+def test_process_requires_proxy_and_calibration(api, sample_video) -> None:
+    client, session = api.client, api.session
+    event_id = client.post("/api/events", json={"title": "Proc"}).json()["id"]
+    video_id = client.post(
+        f"/api/events/{event_id}/videos",
+        files={"file": ("s.mp4", sample_video.read_bytes(), "video/mp4")},
+    ).json()["id"]
+
+    assert (
+        client.post(f"/api/videos/{video_id}/process", json={"preset": "balanced"}).status_code
+        == 409
+    )
+
+    from volleytrack.db.models import Video
+
+    video = session.get(Video, video_id)
+    video.status = "proxy_ready"
+    session.commit()
+
+    assert (
+        client.post(f"/api/videos/{video_id}/process", json={"preset": "balanced"}).status_code
+        == 409
+    )
+
+    points = {
+        "corner_bl": [0, 240],
+        "corner_br": [320, 240],
+        "corner_tl": [0, 0],
+        "corner_tr": [320, 0],
+    }
+    assert (
+        client.put(
+            f"/api/videos/{video_id}/calibration",
+            json={"frame_idx": 0, "points": points, "width": 320, "height": 240},
+        ).status_code
+        == 200
+    )
+
+    assert (
+        client.post(f"/api/videos/{video_id}/process", json={"preset": "balanced"}).status_code
+        == 202
+    )
+
+
+def test_undo_reverts_hidden(api, sample_video) -> None:
+    client, session = api.client, api.session
+    _, video_id = _seed(api, sample_video)
+
+    from volleytrack.db.models import Track
+
+    response = client.post(
+        f"/api/videos/{video_id}/track-edits",
+        json={"op": "delete", "payload": {"track_no": 1}},
+    )
+    edit_id = response.json()["id"]
+
+    track = session.scalar(select(Track).where(Track.video_id == video_id, Track.track_no == 1))
+    assert track.hidden is True
+
+    client.post(f"/api/track-edits/{edit_id}/undo")
+    session.refresh(track)
+    assert track.hidden is False
+
+
+def test_populate_tracks_preserves_assignment(api, sample_video) -> None:
+    client, session = api.client, api.session
+    _, video_id = _seed(api, sample_video)
+    team_id = client.post("/api/teams", json={"name": "A"}).json()["id"]
+    client.post(
+        f"/api/videos/{video_id}/track-edits",
+        json={"op": "assign", "payload": {"track_no": 1, "team_id": team_id, "number": 7}},
+    )
+
+    from volleytrack.db.models import Track, Video
+
+    tracks_service.populate_tracks(session, session.get(Video, video_id), api.storage)
+    track = session.scalar(select(Track).where(Track.video_id == video_id, Track.track_no == 1))
+    assert track.team_id == team_id
+    assert track.player_id is not None
+
+
+def test_non_undone_edits_format(api, sample_video) -> None:
+    client, session = api.client, api.session
+    _, video_id = _seed(api, sample_video)
+
+    from volleytrack.services import track_edits as edits_service
+
+    client.post(
+        f"/api/videos/{video_id}/track-edits",
+        json={"op": "delete", "payload": {"track_no": 1}},
+    )
+    edits = edits_service.non_undone_edits(session, video_id)
+    assert any(e["op"] == "delete" and e["track_no"] == 1 for e in edits)
+
+
+def test_populate_tracks_marks_referee_hidden(api, sample_video) -> None:
+    session = api.session
+    _, video_id = _seed(api, sample_video)
+
+    from volleytrack.db.models import Track, Video
+
+    video = session.get(Video, video_id)
+    tracks_service.populate_tracks(session, video, api.storage, hidden_track_nos={1})
+    track = session.scalar(select(Track).where(Track.video_id == video_id, Track.track_no == 1))
+    assert track.hidden is True

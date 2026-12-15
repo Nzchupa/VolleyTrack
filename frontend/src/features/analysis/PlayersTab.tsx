@@ -8,19 +8,19 @@ import { HeatmapCanvas } from './HeatmapCanvas'
 
 export function PlayersTab({ eventId }: { eventId: string }) {
   const { t } = useTranslation()
-  const [selectedTrack, setSelectedTrack] = useState<string | null>(null)
+  const [selectedKey, setSelectedKey] = useState<string | null>(null)
 
   const stats = useQuery({ queryKey: ['event-stats', eventId], queryFn: () => statsApi.event(eventId) })
   const videos = useQuery({ queryKey: ['videos', eventId], queryFn: () => videosApi.list(eventId) })
 
+  const players = Object.values(stats.data?.players ?? {})
+  const selected = players.find((player) => player.key === selectedKey)
   const firstVideoId = videos.data?.[0]?.id
   const heatmap = useQuery({
-    queryKey: ['heatmap', firstVideoId, selectedTrack],
-    queryFn: () => heatmapApi.get(firstVideoId!, selectedTrack!),
-    enabled: !!firstVideoId && !!selectedTrack,
+    queryKey: ['heatmap', firstVideoId, selected?.track_id],
+    queryFn: () => heatmapApi.get(firstVideoId!, selected!.track_id!),
+    enabled: !!firstVideoId && !!selected?.track_id,
   })
-
-  const players = Object.values(stats.data?.players ?? {})
 
   return (
     <div className="mt-4 grid gap-4 lg:grid-cols-[1fr_260px]">
@@ -37,15 +37,15 @@ export function PlayersTab({ eventId }: { eventId: string }) {
           <tbody>
             {players.map((player) => (
               <tr
-                key={player.track_id}
-                onClick={() => setSelectedTrack(player.track_id)}
+                key={player.key}
+                onClick={() => setSelectedKey(player.key)}
                 className={
-                  selectedTrack === player.track_id
+                  selectedKey === player.key
                     ? 'cursor-pointer bg-primary/10'
                     : 'cursor-pointer border-b border-border hover:bg-accent'
                 }
               >
-                <td className="p-2">{player.track_id}</td>
+                <td className="p-2">{player.label}</td>
                 <td className="p-2 tabular-nums">{player.distance_m.toFixed(1)} м</td>
                 <td className="p-2 tabular-nums">{(player.max_speed_mps * 3.6).toFixed(1)} км/год</td>
                 <td className="p-2 tabular-nums">{player.sprints}</td>
@@ -56,7 +56,7 @@ export function PlayersTab({ eventId }: { eventId: string }) {
       </div>
 
       <div>
-        {selectedTrack && heatmap.data ? (
+        {selected?.track_id && heatmap.data ? (
           <HeatmapCanvas heatmap={heatmap.data.heatmap} />
         ) : (
           <p className="text-sm text-muted-foreground">{t('players.select')}</p>
