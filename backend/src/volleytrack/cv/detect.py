@@ -194,9 +194,25 @@ def _write_part(detections_dir: Path, part_no: int, rows: list[dict]) -> None:
     pq.write_table(table, part_path)
 
 
-def _write_checkpoint(checkpoint_path: Path, last_frame_idx: int, part_no: int) -> None:
+def _write_checkpoint(
+    checkpoint_path: Path,
+    last_frame_idx: int,
+    part_no: int,
+    *,
+    preset: str | None,
+    model: str | None,
+    stride: int,
+) -> None:
     checkpoint_path.write_text(
-        json.dumps({"last_frame_idx": int(last_frame_idx), "part_no": int(part_no)})
+        json.dumps(
+            {
+                "last_frame_idx": int(last_frame_idx),
+                "part_no": int(part_no),
+                "preset": preset,
+                "model": model,
+                "stride": int(stride),
+            }
+        )
     )
 
 
@@ -209,22 +225,18 @@ def detect_video(
     batch_size: int = 8,
     checkpoint_interval: int = 1000,
     resume: bool = True,
+    preset: str | None = None,
+    model: str | None = None,
+    progress_callback=None,
 ) -> DetectionSummary:
     """Run person detection over a video, writing chunked Parquet + checkpoint.
 
-    On resume, processing continues from the last complete chunk; the final partial
-    chunk is re-detected. Completed parts are never rewritten in place.
+    The checkpoint stores the detection config (preset/model/stride); a resume is only
+    used when that config matches and the previous pass did not complete.
     DE: Personenerkennung über ein Video mit chunked Parquet + Checkpoint.
     """
     detections_dir.mkdir(parents=True, exist_ok=True)
     checkpoint_path = detections_dir / "checkpoint.json"
-
-    start_frame = 0
-    part_no = 0
-    if resume and checkpoint_path.exists():
-        checkpoint = json.loads(checkpoint_path.read_text())
-        start_frame = int(checkpoint["last_frame_idx"]) + 1
-        part_no = int(checkpoint["part_no"]) + 1
 
     container = av.open(str(src))
     video_stream = container.streams.video[0]
@@ -235,6 +247,25 @@ def detect_video(
             float(video_stream.duration * video_stream.time_base) if video_stream.duration else 0.0
         )
         total_frames = int(round(duration_s * fallback_fps))
+
+    start_frame = 0
+    part_no = 0
+    if resume and checkpoint_path.exists():
+        checkpoint = json.loads(checkpoint_path.read_text())
+        same_config = (
+            checkpoint.get("preset") == preset
+            and checkpoint.get("model") == model
+            and int(checkpoint.get("stride", stride)) == stride
+        )
+        incomplete = int(checkpoint["last_frame_idx"]) < total_frames - 1
+        if same_config and incomplete:
+            start_frame = int(checkpoint["last_frame_idx"]) + 1
+            part_no = int(checkpoint["part_no"]) + 1
+        else:
+            for part in detections_dir.glob("part-*.parquet"):
+                part.unlink()
+            start_frame = 0
+            part_no = 0
 
     queue: Queue = Queue(maxsize=batch_size * 4)
     stop_event = threading.Event()
@@ -250,11 +281,14 @@ def detect_video(
     last_frame_idx = start_frame - 1
     rows: list[dict] = []
     start = time.perf_counter()
+    last_callback = start
 
     def flush() -> None:
         nonlocal rows, part_no
         _write_part(detections_dir, part_no, rows)
-        _write_checkpoint(checkpoint_path, last_frame_idx=last_frame_idx, part_no=part_no)
+        _write_checkpoint(
+            checkpoint_path, last_frame_idx, part_no, preset=preset, model=model, stride=stride
+        )
         rows = []
         part_no += 1
 
@@ -290,6 +324,10 @@ def detect_video(
                     detections += 1
                 if frames_processed % checkpoint_interval == 0:
                     flush()
+                now = time.perf_counter()
+                if progress_callback is not None and now - last_callback >= 2.0:
+                    progress_callback(frames_processed, total_frames)
+                    last_callback = now
     finally:
         stop_event.set()
         reader.join()

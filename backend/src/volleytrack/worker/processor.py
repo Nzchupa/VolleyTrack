@@ -103,14 +103,24 @@ class LocalGPUProcessor:
         preset = job.preset or "balanced"
         cfg = PRESETS[preset]
         job.stage = "detecting"
+
+        def progress(frames_done: int, total: int) -> None:
+            job.progress = frames_done / total if total else 0.0
+            job.stage = f"detecting {frames_done}/{total}"
+            db.commit()
+
         detector = UltralyticsDetector(model_name=cfg.model, imgsz=cfg.imgsz)
         summary = detect_video(
             self._path(video, "proxy.mp4"),
             self._path(video, "detections"),
             detector,
             stride=cfg.stride,
+            preset=preset,
+            model=cfg.model,
+            progress_callback=progress,
         )
         job.stage = f"{summary.frames_processed} frames @ {summary.processing_fps:.1f} fps"
+        job.progress = 1.0
         video.status = "processing"
 
     def _process_track(self, db: Session, job: Job, video: Video) -> None:
