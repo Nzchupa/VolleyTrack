@@ -175,7 +175,13 @@ def serve_formation(positions: list[dict], rallies: list, *, fps: float) -> list
 
 
 def compute_stats(positions: list[dict], *, fps: float, track_meta: dict | None = None) -> dict:
-    """Aggregate per-player stats over all tracks (assigned and unassigned)."""
+    """Aggregate stats, keyed by player (team + number) where assigned, else by track.
+
+    ``track_meta`` maps a track id to ``{"team_id", "number"}``. Assigned tracks use a
+    stable player key so the same player can be summed across videos; unassigned tracks
+    keep a per-video track key.
+    DE: Statistiken nach Spieler (Team + Nummer) gruppiert, sonst nach Track.
+    """
     meta = track_meta or {}
     by_track: dict[str, list[dict]] = defaultdict(list)
     for position in positions:
@@ -184,9 +190,27 @@ def compute_stats(positions: list[dict], *, fps: float, track_meta: dict | None 
     players: dict[str, dict] = {}
     for track_id, track_positions in by_track.items():
         stats = player_stats(track_positions, fps=fps)
-        stats["track_id"] = track_id
-        stats["team"] = meta.get(track_id, {}).get("team")
-        stats["number"] = meta.get(track_id, {}).get("number")
-        players[track_id] = stats
+        assignment = meta.get(track_id) or {}
+        team_id = assignment.get("team_id")
+        number = assignment.get("number")
+        if team_id is not None and number is not None:
+            key = f"player:{team_id}:{number}"
+            players[key] = {
+                **stats,
+                "key": key,
+                "team_id": team_id,
+                "number": number,
+                "label": f"№{number}",
+            }
+        else:
+            key = f"track:{track_id}"
+            players[key] = {
+                **stats,
+                "key": key,
+                "team_id": None,
+                "number": None,
+                "track_id": track_id,
+                "label": f"#{track_id}",
+            }
 
     return {"fps": fps, "players": players}

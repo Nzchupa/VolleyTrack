@@ -26,7 +26,7 @@ from volleytrack.cv.postprocess import (
 from volleytrack.cv.rallies import activity_signal, detect_rallies
 from volleytrack.cv.stats import compute_stats
 from volleytrack.cv.track import track_video
-from volleytrack.db.models import Calibration, Job, Video, utcnow
+from volleytrack.db.models import Calibration, Job, Player, Track, Video, utcnow
 from volleytrack.services import jobs as jobs_service
 from volleytrack.services import rallies as rallies_service
 from volleytrack.services import track_edits as track_edits_service
@@ -143,11 +143,31 @@ class LocalGPUProcessor:
         job.stage = "computing stats"
         positions = pq.read_table(self._path(video, "positions.parquet")).to_pylist()
         fps = video.fps or 25.0
+        track_meta = self._track_meta(db, video)
         rallies = detect_rallies(activity_signal(positions, fps=fps), fps=fps)
-        result = compute_stats(positions, fps=fps)
+        result = compute_stats(positions, fps=fps, track_meta=track_meta)
         result["rallies"] = [
             {"frame_start": r.frame_start, "frame_end": r.frame_end} for r in rallies
         ]
         self._path(video, "stats.json").write_text(json.dumps(result, indent=2))
         rallies_service.populate_rallies(db, video, rallies)
         video.status = "processed"
+
+    def _track_meta(self, db: Session, video: Video) -> dict[str, dict]:
+        """Map track id → {"team_id", "number"} from the assigned tracks table."""
+        tracks = db.scalars(select(Track).where(Track.video_id == video.id)).all()
+        player_ids = {t.player_id for t in tracks if t.player_id}
+        players = (
+            {
+                p.id: (p.team_id, p.number)
+                for p in db.scalars(select(Player).where(Player.id.in_(player_ids)))
+            }
+            if player_ids
+            else {}
+        )
+        meta: dict[str, dict] = {}
+        for track in tracks:
+            if track.player_id and track.player_id in players:
+                team_id, number = players[track.player_id]
+                meta[str(track.track_no)] = {"team_id": team_id, "number": number}
+        return meta

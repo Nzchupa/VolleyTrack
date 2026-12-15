@@ -251,7 +251,11 @@ export const positionsApi = {
 }
 
 export interface PlayerStats {
-  track_id: string
+  key: string
+  label: string
+  team_id: string | null
+  number: number | null
+  track_id?: string
   visible_s: number
   distance_m: number
   distance_per_min: number
@@ -315,7 +319,9 @@ export const tracksApi = {
 }
 
 export interface ComparePlayer {
-  track_id: string
+  key: string
+  label: string
+  number: number | null
   avg_distance_per_min: number
   max_speed_mps: number
   sprints: number

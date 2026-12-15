@@ -108,7 +108,22 @@ def _seed(api, sample_video) -> tuple[str, str]:
         f"{video.storage_dir}/stats.json",
         json.dumps(
             {
-                "players": {"1": {"visible_s": 0.2, "distance_m": 1.0, "sprints": 0}},
+                "players": {
+                    "track:1": {
+                        "key": "track:1",
+                        "track_id": "1",
+                        "team_id": None,
+                        "number": None,
+                        "label": "#1",
+                        "visible_s": 0.2,
+                        "distance_m": 1.0,
+                        "distance_per_min": 300.0,
+                        "avg_speed_mps": 5.0,
+                        "max_speed_mps": 5.0,
+                        "sprints": 0,
+                        "zones_pct": {},
+                    }
+                },
                 "rallies": [{"frame_start": 0, "frame_end": 4}],
             }
         ).encode(),
@@ -174,7 +189,7 @@ def test_event_stats_and_export(api, sample_video) -> None:
 
     stats = client.get(f"/api/events/{event_id}/stats")
     assert stats.status_code == 200
-    assert "1" in stats.json()["players"]
+    assert len(stats.json()["players"]) >= 1
 
     exported = client.get(f"/api/events/{event_id}/export.xlsx")
     assert exported.status_code == 200
@@ -222,17 +237,43 @@ def test_merge_tracks_validation(api, sample_video) -> None:
 
 
 def test_compare_events(api, sample_video) -> None:
-    client = api.client
-    event1, _ = _seed(api, sample_video)
-    event2, _ = _seed(api, sample_video)
+    client, session, storage = api.client, api.session, api.storage
+    team_id = client.post("/api/teams", json={"name": "A"}).json()["id"]
+    event_ids = []
+    for _ in range(2):
+        event_id, video_id = _seed(api, sample_video)
+        event_ids.append(event_id)
+        video = session.scalar(select(Video).where(Video.id == video_id))
+        storage.save(
+            f"{video.storage_dir}/stats.json",
+            json.dumps(
+                {
+                    "players": {
+                        f"player:{team_id}:7": {
+                            "key": f"player:{team_id}:7",
+                            "team_id": team_id,
+                            "number": 7,
+                            "label": "№7",
+                            "distance_per_min": 10.0,
+                            "max_speed_mps": 5.0,
+                            "sprints": 1,
+                            "zones_pct": {},
+                        }
+                    },
+                    "rallies": [],
+                }
+            ).encode(),
+        )
 
-    response = client.get("/api/compare", params=[("event_ids", event1), ("event_ids", event2)])
+    response = client.get(
+        "/api/compare", params=[("event_ids", event_ids[0]), ("event_ids", event_ids[1])]
+    )
     assert response.status_code == 200
     data = response.json()
     assert len(data["events"]) == 2
     assert len(data["players"]) == 1
-    assert data["players"][0]["track_id"] == "1"
-    assert "distance_per_min" in data["players"][0]["per_event"][event1]
+    assert data["players"][0]["number"] == 7
+    assert "distance_per_min" in data["players"][0]["per_event"][event_ids[0]]
 
 
 def test_process_requires_proxy_and_calibration(api, sample_video) -> None:
