@@ -8,7 +8,7 @@ from __future__ import annotations
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from volleytrack.db.models import Event, Player, Rally, Team, Track, User
+from volleytrack.db.models import Event, Lineup, Player, Rally, Team, Track, User
 from volleytrack.db.repositories import players as players_repo
 from volleytrack.db.repositories import teams as teams_repo
 
@@ -54,6 +54,9 @@ def delete_team(db: Session, user: User, team_id: str) -> bool:
             .where(Event.owner_id == user.id, column == team.id)
             .values({column.key: None})
         )
+    db.execute(
+        Lineup.__table__.delete().where(Lineup.team_id == team.id, Lineup.owner_id == user.id)
+    )
     db.execute(
         Player.__table__.delete().where(Player.team_id == team.id, Player.owner_id == user.id)
     )

@@ -17,6 +17,7 @@ from volleytrack.db.models import (
     Calibration,
     CameraMotion,
     Job,
+    Lineup,
     Rally,
     Track,
     TrackEdit,
@@ -110,7 +111,7 @@ def update_video(db: Session, user: User, video_id: str, **fields) -> Video | No
 # Rows that belong to exactly one video and go with it (SPEC §4.2: deleting a video
 # removes its media, derived data and history).
 # DE: Zeilen, die genau einem Video gehören und mit ihm gelöscht werden.
-VIDEO_CHILD_MODELS = (Job, Track, TrackEdit, Rally, Calibration, CameraMotion)
+VIDEO_CHILD_MODELS = (Job, Track, TrackEdit, Rally, Calibration, CameraMotion, Lineup)
 
 
 def remove_video(db: Session, storage: Storage, video: Video) -> None:

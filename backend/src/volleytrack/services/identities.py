@@ -152,12 +152,14 @@ def assign_slot(
     team_id: str,
     number: int,
     from_frame: int | None = None,
+    to_frame: int | None = None,
     storage: Storage,
 ) -> list[int] | None:
     """Assign (team, number) to every track of a slot, optionally from ``from_frame`` on.
 
     ``from_frame`` models a substitution: tracks of the slot that start at or after it get
-    the new number, earlier ones keep theirs. Returns the assigned track numbers.
+    the new number, earlier ones keep theirs; ``to_frame`` (exclusive) limits it to tracks
+    starting before the next set. Returns the assigned track numbers.
     DE: (Team, Nummer) allen Tracks eines Slots zuordnen, optional ab ``from_frame``
     (Auswechslung). Liefert die zugeordneten Tracknummern.
     """
@@ -168,12 +170,14 @@ def assign_slot(
         return None
     identities = load_identities(db, storage, video)
     track_nos = sorted(no for no, label in identities.items() if label == identity)
-    if from_frame is not None:
+    if from_frame is not None or to_frame is not None:
         starts = {
             t.track_no: t.frame_from
             for t in db.scalars(select(Track).where(Track.video_id == video_id))
         }
-        track_nos = [no for no in track_nos if starts.get(no, -1) >= from_frame]
+        lo = from_frame if from_frame is not None else -1
+        hi = to_frame if to_frame is not None else float("inf")
+        track_nos = [no for no in track_nos if lo <= starts.get(no, -1) < hi]
     assigned: list[int] = []
     for no in track_nos:
         track = track_edits_service.assign_track(

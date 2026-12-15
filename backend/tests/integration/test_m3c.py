@@ -507,3 +507,73 @@ def test_slots_label_overlay_positions_and_assign_whole_slot(api, sample_video) 
         },
     )
     assert sub.json()["track_nos"] == []
+
+
+def test_lineup_numbers_slots_by_zone_at_first_rally(api, sample_video) -> None:
+    from volleytrack.cv.lineup import zone_centres
+    from volleytrack.db.models import Rally, Track
+
+    _, video_id = _seed(api, sample_video)
+    client, session, storage = api.client, api.session, api.storage
+    video = session.scalar(select(Video).where(Video.id == video_id))
+    team_id = client.post("/api/teams", json={"name": "Mine"}).json()["id"]
+    other_id = client.post("/api/teams", json={"name": "Them"}).json()["id"]
+
+    # Six slots of "Mine" on the near half, labelled so slot ≠ zone; one "Them" slot.
+    # DE: Sechs Slots von "Mine" auf der nahen Hälfte (Slot ≠ Zone) und ein "Them"-Slot.
+    slot_of_zone = {1: "A4", 2: "A6", 3: "A1", 4: "A2", 5: "A5", 6: "A3"}
+    centres = zone_centres(True)
+    positions, identities = [], {}
+    session.query(Track).delete()
+    for zone, slot in slot_of_zone.items():
+        no = 100 + zone
+        identities[str(no)] = slot
+        session.add(
+            Track(video_id=video_id, track_no=no, frame_from=0, frame_to=60, team_id=team_id)
+        )
+        x, y = centres[zone]
+        positions += [
+            {
+                "frame_idx": f,
+                "t_s": f / 25.0,
+                "track_id": str(no),
+                "x_m": x + 0.3,
+                "y_m": y - 0.2,
+                "speed_mps": 0.0,
+                "visible": True,
+                "interpolated": False,
+            }
+            for f in range(60)
+        ]
+    identities["200"] = "B1"
+    session.add(Track(video_id=video_id, track_no=200, frame_from=0, frame_to=60, team_id=other_id))
+    session.add(Rally(video_id=video_id, frame_start=25, frame_end=50, source="auto"))
+    session.commit()
+    _save_parquet(storage, f"{video.storage_dir}/positions.parquet", positions)
+    storage.save(f"{video.storage_dir}/identities.json", json.dumps(identities).encode())
+
+    zones = {str(z): 10 + z for z in range(1, 7)}
+    response = client.post(
+        f"/api/videos/{video_id}/lineups", json={"team_id": team_id, "zones": zones, "libero": 99}
+    )
+    assert response.status_code == 201, response.text
+    applied = response.json()["applied"]
+    assert applied["frame"] == 25
+    assert applied["missing_zones"] == []
+    assert {slot: v["number"] for slot, v in applied["slots"].items()} == {
+        slot: 10 + zone for zone, slot in slot_of_zone.items()
+    }
+    labels = {
+        t["track_no"]: t["label"] for t in client.get(f"/api/videos/{video_id}/tracks").json()
+    }
+    assert labels[101] == "11" and labels[106] == "16" and labels[200] == "B1"
+
+    lineups = client.get(f"/api/videos/{video_id}/lineups").json()
+    assert len(lineups) == 1 and lineups[0]["libero"] == 99
+    again = client.post(f"/api/lineups/{lineups[0]['id']}/apply")
+    assert again.status_code == 200
+    bad = client.post(
+        f"/api/videos/{video_id}/lineups", json={"team_id": team_id, "zones": {"1": 5, "2": 5}}
+    )
+    assert bad.status_code == 422
+    assert client.delete(f"/api/lineups/{lineups[0]['id']}").status_code == 204
