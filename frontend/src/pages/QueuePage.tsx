@@ -60,7 +60,8 @@ export default function QueuePage() {
                   {t(`job.kind.${job.kind}`, job.kind)}
                   {job.preset ? ` · ${job.preset}` : ''}
                 </span>
-                <Badge variant={STATUS_VARIANT[job.status] ?? 'muted'}>{job.status}</Badge>
+                <Badge variant={STATUS_VARIANT[job.status] ?? 'muted'}>{t(`job.status.${job.status}`, { defaultValue: job.status })}
+                </Badge>
                 <button
                   type="button"
                   onClick={() => cancel.mutate(job.id)}

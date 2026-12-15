@@ -222,7 +222,8 @@ function VideoTab({ eventId }: { eventId: string }) {
                     {video.duration_s ? ` · ${video.duration_s.toFixed(1)} s` : ''}
                   </div>
                 </div>
-                <Badge variant={STATUS_VARIANT[video.status] ?? 'muted'}>{video.status}</Badge>
+                <Badge variant={STATUS_VARIANT[video.status] ?? 'muted'}>{t(`event.videoStatus.${video.status}`, { defaultValue: video.status })}
+                </Badge>
                 <button
                   type="button"
                   onClick={() => setSelectedVideoId(video.id)}
