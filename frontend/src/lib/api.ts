@@ -223,9 +223,12 @@ export interface CalibrationInput {
   near_side_team_id?: string | null
 }
 
+// [track_id, x1, y1, x2, y2, interpolated (0/1, optional for old servers)]
+export type OverlayBox = [string, number, number, number, number, number?]
+
 export interface OverlayFrame {
   fps: number
-  frames: [number, [string, number, number, number, number][]][]
+  frames: [number, OverlayBox[]][]
   tracks: Record<string, unknown>
 }
 
