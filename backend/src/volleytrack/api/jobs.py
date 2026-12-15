@@ -61,7 +61,16 @@ async def ws_jobs(websocket: WebSocket, user: CurrentUser) -> None:
             try:
                 jobs = jobs_service.list_jobs(session, user)
                 payload = [
-                    {"job_id": j.id, "status": j.status, "progress": j.progress, "stage": j.stage}
+                    {
+                        "id": j.id,
+                        "video_id": j.video_id,
+                        "kind": j.kind,
+                        "preset": j.preset,
+                        "status": j.status,
+                        "progress": j.progress,
+                        "stage": j.stage,
+                        "error": j.error,
+                    }
                     for j in jobs
                 ]
                 await websocket.send_json(payload)

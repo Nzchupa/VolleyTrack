@@ -1,6 +1,6 @@
 import { render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { Providers } from '@/app/providers'
 import QueuePage from './QueuePage'
@@ -16,5 +16,34 @@ describe('QueuePage', () => {
     )
 
     expect(await screen.findByText('Черга порожня')).toBeInTheDocument()
+  })
+
+  it('renders job.kind from a WS-shaped message', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => [
+        {
+          id: 'j1',
+          video_id: 'v1',
+          kind: 'detect',
+          preset: null,
+          status: 'running',
+          progress: 0.5,
+          stage: 'detecting',
+          error: null,
+        },
+      ],
+    } as unknown as Response)
+
+    render(
+      <Providers>
+        <MemoryRouter>
+          <QueuePage />
+        </MemoryRouter>
+      </Providers>,
+    )
+
+    expect(await screen.findByText('Детекція')).toBeInTheDocument()
   })
 })
