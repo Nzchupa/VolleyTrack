@@ -64,3 +64,13 @@ def test_in_play_area_boundaries() -> None:
     assert in_play_area(4.5, 9.0)
     assert not in_play_area(-2.0, 9.0)
     assert not in_play_area(12.0, 9.0)
+
+
+def test_filter_tracks_duration_uses_time_span_with_stride() -> None:
+    # Stride 2: 1.2 s of play = 15 rows at 25 fps. Row count would say 0.6 s.
+    # DE: Stride 2: 1,2 s Spiel = 15 Zeilen; die Zeilenzahl ergäbe 0,6 s.
+    h = np.diag([0.01, 0.01, 1.0])  # 100 px = 1 m, foot points inside the court
+    long_rows = [_row(1, i, 300, 300, 400, 900) for i in range(0, 30, 2)]
+    short_rows = [_row(2, i, 300, 300, 400, 900) for i in range(0, 20, 2)]
+    result = filter_tracks(long_rows + short_rows, homography=h, fps=25.0)
+    assert {row["track_no"] for row in result.kept_rows} == {1}

@@ -18,7 +18,7 @@ from sqlalchemy.orm import sessionmaker
 
 from volleytrack.core.config import Settings
 from volleytrack.core.storage import LocalStorage, get_storage
-from volleytrack.db.models import Base, User, Video
+from volleytrack.db.models import Base, Team, User, Video
 from volleytrack.db.session import get_db
 from volleytrack.main import create_app
 from volleytrack.services import tracks as tracks_service
@@ -212,6 +212,24 @@ def test_assign_track(api, sample_video) -> None:
     assert track["team_id"] == team_id
 
 
+def test_assign_track_rejects_foreign_team(api, sample_video) -> None:
+    client, session = api.client, api.session
+    _, video_id = _seed(api, sample_video)
+    other = User(username="other", role="user")
+    session.add(other)
+    session.flush()
+    foreign = Team(owner_id=other.id, name="B", color_primary="#FFFFFF")
+    session.add(foreign)
+    session.commit()
+
+    response = client.post(
+        f"/api/videos/{video_id}/track-edits",
+        json={"op": "assign", "payload": {"track_no": 1, "team_id": foreign.id, "number": 7}},
+    )
+    assert response.status_code == 404
+    assert client.get(f"/api/videos/{video_id}/tracks").json()[0]["team_id"] is None
+
+
 def test_merge_tracks_validation(api, sample_video) -> None:
     client, session = api.client, api.session
     _, video_id = _seed(api, sample_video)
@@ -381,3 +399,14 @@ def test_populate_tracks_marks_referee_hidden(api, sample_video) -> None:
     tracks_service.populate_tracks(session, video, api.storage, hidden_track_nos={1})
     track = session.scalar(select(Track).where(Track.video_id == video_id, Track.track_no == 1))
     assert track.hidden is True
+
+
+def test_frame_endpoint_returns_jpeg_without_shared_file(api, sample_video) -> None:
+    client, session, storage = api.client, api.session, api.storage
+    _, video_id = _seed(api, sample_video)
+    response = client.get(f"/api/videos/{video_id}/frame", params={"idx": 3})
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "image/jpeg"
+    assert response.content[:2] == b"\xff\xd8"
+    video = session.scalar(select(Video).where(Video.id == video_id))
+    assert not storage.path_for(f"{video.storage_dir}/calib_frame.jpg").exists()

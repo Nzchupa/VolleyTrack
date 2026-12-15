@@ -25,11 +25,22 @@ from volleytrack.cv.postprocess import (
     filter_tracks,
     write_positions,
 )
-from volleytrack.cv.rallies import activity_signal, detect_rallies
+from volleytrack.cv.rallies import activity_signal, base_track_no, detect_rallies, serving_teams
 from volleytrack.cv.stats import compute_stats
 from volleytrack.cv.teams import assign_teams, hex_to_lab, sample_jersey_colors
 from volleytrack.cv.track import track_video
-from volleytrack.db.models import Calibration, CameraMotion, Job, Player, Team, Track, Video, utcnow
+from volleytrack.db.models import (
+    Calibration,
+    CameraMotion,
+    Event,
+    Job,
+    Player,
+    Rally,
+    Team,
+    Track,
+    Video,
+    utcnow,
+)
 from volleytrack.services import jobs as jobs_service
 from volleytrack.services import rallies as rallies_service
 from volleytrack.services import track_edits as track_edits_service
@@ -71,22 +82,35 @@ class LocalGPUProcessor:
         try:
             handler(db, job, video)
             # Re-check so a cancel during the run is not overwritten.
-            db.refresh(job)
-            if job.status == "running":
+            # DE: Erneut prüfen, damit ein Abbruch während des Laufs nicht überschrieben wird.
+            if self._stored_status(db, job) == "running":
                 job.status = "done"
                 job.progress = 1.0
+                job.finished_at = utcnow()
         except Exception as exc:  # noqa: BLE001 - record any failure on the job row
             logger.exception("job %s (%s) failed", job.id, job.kind)
-            db.refresh(job)
-            if job.status == "running":
+            db.rollback()
+            if self._stored_status(db, job) == "running":
                 job.status = "failed"
                 job.error = str(exc)
-                jobs_service.cancel_downstream(db, job)
-        finally:
-            db.refresh(job)
-            if job.status in ("done", "failed"):
                 job.finished_at = utcnow()
+                jobs_service.cancel_downstream(db, job)
+                # Show the failure on the video too, not only in the queue.
+                # DE: Den Fehler auch am Video anzeigen, nicht nur in der Warteschlange.
+                video.status = "failed"
+        finally:
             db.commit()
+
+    @staticmethod
+    def _stored_status(db: Session, job: Job) -> str | None:
+        """Read the committed status without discarding pending changes on ``job``.
+
+        ``db.refresh(job)`` would throw away unflushed changes (stage, status) because
+        the session has autoflush off.
+        DE: Den gespeicherten Status lesen, ohne ausstehende Änderungen an ``job`` zu
+        verwerfen (``refresh`` würde sie bei autoflush=False verwerfen).
+        """
+        return db.scalar(select(Job.status).where(Job.id == job.id))
 
     def _path(self, video: Video, key: str) -> Path:
         return self.storage.path_for(f"{video.storage_dir}/{key}")
@@ -123,7 +147,19 @@ class LocalGPUProcessor:
             model=cfg.model,
             progress_callback=progress,
         )
-        job.stage = f"{summary.frames_processed} frames @ {summary.processing_fps:.1f} fps"
+        # Never report an empty pass as done: tracking would fail on it later.
+        # DE: Einen leeren Lauf nie als fertig melden, sonst scheitert das Tracking.
+        if summary.frames_done == 0:
+            raise ValueError("detection decoded no frames from the proxy video")
+        if summary.detections == 0:
+            raise ValueError(
+                f"no people detected in {summary.frames_done} frames; check the video/preset"
+            )
+        resumed = f", {summary.frames_resumed} resumed" if summary.frames_resumed else ""
+        job.stage = (
+            f"{summary.frames_done} frames{resumed} @ {summary.processing_fps:.1f} fps, "
+            f"{summary.detections} boxes"
+        )
         job.progress = 1.0
         video.status = "processing"
 
@@ -214,14 +250,65 @@ class LocalGPUProcessor:
         positions = pq.read_table(self._path(video, "positions.parquet")).to_pylist()
         fps = video.fps or 25.0
         track_meta = self._track_meta(db, video)
-        rallies = detect_rallies(activity_signal(positions, fps=fps), fps=fps)
         result = compute_stats(positions, fps=fps, track_meta=track_meta)
+
+        # Trainings skip auto rallies (SPEC §5.8); manual rallies are always kept.
+        # DE: Trainings ohne Auto-Ballwechsel (SPEC §5.8); manuelle bleiben immer.
+        event = db.get(Event, video.event_id)
+        is_training = event is not None and event.kind == "training"
+        auto = [] if is_training else detect_rallies(activity_signal(positions, fps=fps), fps=fps)
+        rallies_service.populate_rallies(db, video, auto)
+
+        stored = db.scalars(
+            select(Rally)
+            .where(Rally.video_id == video.id, Rally.deleted.is_(False))
+            .order_by(Rally.frame_start)
+        ).all()
+        teams = serving_teams(
+            [(r.frame_start, r.frame_end) for r in stored],
+            positions,
+            self._track_teams(db, video, positions, track_meta),
+            fps=fps,
+        )
+        for rally, team_id in zip(stored, teams, strict=True):
+            # Keep a serving team the owner set by hand.
+            # DE: Ein von Hand gesetztes Aufschlagteam behalten.
+            if rally.source == "auto" or rally.serving_team_id is None:
+                rally.serving_team_id = team_id
         result["rallies"] = [
-            {"frame_start": r.frame_start, "frame_end": r.frame_end} for r in rallies
+            {
+                "frame_start": r.frame_start,
+                "frame_end": r.frame_end,
+                "source": r.source,
+                "serving_team_id": r.serving_team_id,
+            }
+            for r in stored
         ]
         self._path(video, "stats.json").write_text(json.dumps(result, indent=2))
-        rallies_service.populate_rallies(db, video, rallies)
         video.status = "processed"
+
+    def _track_teams(
+        self, db: Session, video: Video, positions: list[dict], track_meta: dict[str, dict]
+    ) -> dict[str, str]:
+        """Map positions ``track_id`` → team id (assigned player first, then jersey colour).
+
+        DE: ``track_id`` → Team-ID (zuerst zugeordneter Spieler, dann Trikotfarbe).
+        """
+        colour_team = {
+            t.track_no: t.team_id
+            for t in db.scalars(select(Track).where(Track.video_id == video.id))
+            if t.team_id
+        }
+        mapping: dict[str, str] = {}
+        for track_id in {str(p["track_id"]) for p in positions}:
+            no = base_track_no(track_id)
+            if no is None:
+                continue
+            meta = track_meta.get(str(no))
+            team_id = meta["team_id"] if meta else colour_team.get(no)
+            if team_id:
+                mapping[track_id] = team_id
+        return mapping
 
     def _track_meta(self, db: Session, video: Video) -> dict[str, dict]:
         """Map track id → {"team_id", "number"} from the assigned tracks table."""

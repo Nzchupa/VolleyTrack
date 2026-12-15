@@ -5,6 +5,8 @@ DE: Tests für den Worker-Job-Loop (Claim, Stuck-Recovery, Cancel/Retry).
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
@@ -140,4 +142,127 @@ def test_failure_cancels_downstream_and_retry(factory) -> None:
     jobs_service.retry_job(session, user, detect.id)
     session.refresh(track)
     assert track.status == "queued"
+    session.close()
+
+
+@pytest.mark.parametrize(
+    ("frames", "boxes", "status", "text"),
+    [
+        (0, 0, "failed", "no frames"),
+        (120, 0, "failed", "no people"),
+        (120, 900, "done", "120 frames"),
+    ],
+)
+def test_detect_job_status_reflects_result(
+    factory, tmp_path, monkeypatch, frames, boxes, status, text
+) -> None:
+    # Regression: a detect pass that produced nothing showed "done" with
+    # "0 frames @ 0.0 fps" and only the track job failed afterwards.
+    # DE: Regression: ein leerer Erkennungslauf wurde als „done“ angezeigt.
+    from volleytrack.core.storage import LocalStorage
+    from volleytrack.cv.detect import DetectionSummary
+    from volleytrack.worker import processor as processor_module
+
+    monkeypatch.setattr(processor_module, "UltralyticsDetector", lambda **_: object())
+    monkeypatch.setattr(
+        processor_module,
+        "detect_video",
+        lambda *a, **k: DetectionSummary(
+            frames_processed=frames, total_frames=3000, detections=boxes, elapsed_s=1.0
+        ),
+    )
+    session = factory()
+    video = session.scalar(select(Video))
+    user = session.scalar(select(User))
+    jobs_service.enqueue_process(session, user, video.id, "balanced")
+    detect = session.scalar(select(Job).where(Job.kind == "detect"))
+    detect.status = "running"
+    session.commit()
+
+    processor_module.LocalGPUProcessor(LocalStorage(tmp_path / "storage")).process(session, detect)
+
+    session.close()
+
+    # Fresh session: the stored state is what the queue shows.
+    # DE: Neue Session: der gespeicherte Zustand ist das, was die Warteschlange zeigt.
+    session = factory()
+    detect = session.scalar(select(Job).where(Job.kind == "detect"))
+    track = session.scalar(select(Job).where(Job.kind == "track"))
+    video = session.scalar(select(Video))
+    assert detect.status == status
+    assert detect.finished_at is not None
+    if status == "failed":
+        assert text in detect.error
+        assert track.status == "cancelled"
+        assert video.status == "failed"
+    else:
+        assert text in detect.stage
+        assert track.status == "queued"
+    session.close()
+
+
+def _write_positions(path) -> None:
+    """2 s idle, 6 s of play, 3 s idle; track 1 (server) behind the end line at the start."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    from volleytrack.cv.postprocess import POSITIONS_SCHEMA
+
+    rows = []
+    for f in range(11 * 25):
+        active = 50 <= f < 200
+        for track in range(1, 7):
+            server = track == 1 and f < 60
+            rows.append(
+                {
+                    "frame_idx": f,
+                    "t_s": f / 25.0,
+                    "track_id": str(track),
+                    "x_m": float(track),
+                    "y_m": -1.0 if server else 5.0,
+                    "speed_mps": 3.0 if active else 0.0,
+                    "visible": True,
+                    "interpolated": False,
+                }
+            )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pq.write_table(pa.Table.from_pylist(rows, schema=POSITIONS_SCHEMA), path)
+
+
+@pytest.mark.parametrize("kind", ["match", "training"])
+def test_stats_job_rallies_and_serving_team(factory, tmp_path, kind) -> None:
+    from volleytrack.core.storage import LocalStorage
+    from volleytrack.db.models import Rally, Team, Track
+    from volleytrack.worker.processor import LocalGPUProcessor
+
+    storage = LocalStorage(tmp_path / "storage")
+    session = factory()
+    video = session.scalar(select(Video))
+    user = session.scalar(select(User))
+    session.scalar(select(Event)).kind = kind
+    video.fps = 25.0
+    team = Team(owner_id=user.id, name="A", color_primary="#22C55E")
+    session.add(team)
+    session.flush()
+    session.add(Track(video_id=video.id, track_no=1, frame_from=0, frame_to=274, team_id=team.id))
+    session.add(Rally(video_id=video.id, frame_start=230, frame_end=260, source="manual"))
+    job = Job(owner_id=user.id, video_id=video.id, kind="stats", status="running")
+    session.add(job)
+    session.commit()
+    _write_positions(storage.path_for(f"{video.storage_dir}/positions.parquet"))
+
+    LocalGPUProcessor(storage).process(session, job)
+    session.close()
+
+    session = factory()
+    assert session.scalar(select(Job).where(Job.kind == "stats")).status == "done"
+    rallies = session.scalars(select(Rally).order_by(Rally.frame_start)).all()
+    sources = [r.source for r in rallies]
+    if kind == "training":
+        assert sources == ["manual"]
+    else:
+        assert sources == ["auto", "manual"]
+        assert rallies[0].serving_team_id == team.id
+    stats = json.loads(storage.path_for(f"{video.storage_dir}/stats.json").read_text())
+    assert [r["source"] for r in stats["rallies"]] == sources
     session.close()

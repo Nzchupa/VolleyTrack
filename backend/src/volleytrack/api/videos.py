@@ -5,10 +5,12 @@ DE: Video-Endpunkte: Upload, CRUD, Streaming, Frame/Thumb (SPEC §6).
 
 from __future__ import annotations
 
+import tempfile
+from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, status
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -115,9 +117,14 @@ def frame(video_id: str, idx: int, db: Db, user: CurrentUser, storage: StorageDe
     proxy = storage.path_for(videos_service.proxy_key(video))
     if not proxy.exists():
         raise HTTPException(status.HTTP_404_NOT_FOUND, "proxy not ready")
-    out = storage.path_for(f"{video.storage_dir}/calib_frame.jpg")
-    extract_frame(proxy, out, frame_idx=idx, fps=video.fps or 25.0)
-    return FileResponse(out, media_type="image/jpeg")
+    # Per-request temp file: a shared calib_frame.jpg raced when the browser asked for
+    # several frames at once (one response could carry another request's frame).
+    # DE: Temporäre Datei pro Anfrage; eine gemeinsame Datei führte zu Wettläufen.
+    with tempfile.TemporaryDirectory(prefix="vt-frame-") as tmp:
+        out = Path(tmp) / "frame.jpg"
+        extract_frame(proxy, out, frame_idx=idx, fps=video.fps or 25.0)
+        content = out.read_bytes()
+    return Response(content=content, media_type="image/jpeg")
 
 
 @router.post("/videos/{video_id}/process", status_code=status.HTTP_202_ACCEPTED)

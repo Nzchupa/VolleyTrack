@@ -33,3 +33,21 @@ def test_detect_rallies_merges_small_gap() -> None:
     assert len(rallies) == 1
     assert rallies[0].frame_start == 0
     assert rallies[0].frame_end == 71
+
+
+def test_serving_teams_picks_team_behind_end_line() -> None:
+    from volleytrack.cv.rallies import base_track_no, serving_teams
+
+    positions = [
+        # Track 1 (team A) stands behind the end line just before rally 1 starts.
+        # DE: Track 1 (Team A) steht kurz vor Ballwechsel 1 hinter der Grundlinie.
+        {"frame_idx": 98, "track_id": "1", "x_m": 2.0, "y_m": -1.0},
+        {"frame_idx": 100, "track_id": "2", "x_m": 4.0, "y_m": 12.0},
+        # Rally 2: a split track of team B behind the far end line.
+        {"frame_idx": 300, "track_id": "2b", "x_m": 4.0, "y_m": 19.5},
+    ]
+    track_teams = {"1": "A", "2": "B", "2b": "B"}
+    teams = serving_teams([(100, 200), (300, 400), (600, 700)], positions, track_teams, fps=25.0)
+    assert teams == ["A", "B", None]
+    assert base_track_no("12a") == 12
+    assert base_track_no("m3") is None

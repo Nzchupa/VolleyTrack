@@ -81,25 +81,35 @@ def track_video(detections_dir: Path, tracks_path: Path, *, frame_rate: float) -
                     class_id=np.zeros(j - i, dtype=int),
                 )
             )
-            tracker_ids = tracked.tracker_id
-            if tracker_ids is None:
-                tracker_ids = np.full(j - i, -1, dtype=int)
+            # ByteTrack returns only the detections it matched to a track, in its own
+            # order, so read boxes from ``tracked`` — never index the input arrays with
+            # its positions (that was an IndexError when some boxes stayed unmatched).
+            # DE: ByteTrack liefert nur zugeordnete Erkennungen in eigener Reihenfolge,
+            # daher Boxen aus ``tracked`` lesen, nie die Eingabe-Arrays damit indizieren.
             frame_ts = float(t_s[i])
-            for k in range(j - i):
-                track_no = int(tracker_ids[k])
-                track_ids_seen.add(track_no)
-                rows.append(
-                    {
-                        "frame_idx": int(fidx[i]),
-                        "t_s": frame_ts,
-                        "track_no": track_no,
-                        "x1": float(x1[i + k]),
-                        "y1": float(y1[i + k]),
-                        "x2": float(x2[i + k]),
-                        "y2": float(y2[i + k]),
-                        "conf": float(conf[i + k]),
-                    }
+            if tracked.tracker_id is not None and len(tracked) > 0:
+                tracked_conf = (
+                    tracked.confidence
+                    if tracked.confidence is not None
+                    else np.zeros(len(tracked), dtype=np.float32)
                 )
+                for box, box_conf, tracker_id in zip(
+                    tracked.xyxy, tracked_conf, tracked.tracker_id, strict=True
+                ):
+                    track_no = int(tracker_id)
+                    track_ids_seen.add(track_no)
+                    rows.append(
+                        {
+                            "frame_idx": int(fidx[i]),
+                            "t_s": frame_ts,
+                            "track_no": track_no,
+                            "x1": float(box[0]),
+                            "y1": float(box[1]),
+                            "x2": float(box[2]),
+                            "y2": float(box[3]),
+                            "conf": float(box_conf),
+                        }
+                    )
             frames += 1
             i = j
 

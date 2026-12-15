@@ -11,6 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from volleytrack.db.models import Job, Player, Track, TrackEdit, User, Video, utcnow
+from volleytrack.db.repositories import teams as teams_repo
 from volleytrack.db.repositories import videos as videos_repo
 
 
@@ -75,6 +76,10 @@ def assign_track(
     DE: Einen Track einem (Team, Nummer)-Spieler zuordnen.
     """
     if videos_repo.get_video(db, user.id, video_id) is None:
+        return None
+    # The team must belong to the same owner, or a foreign team id could be attached.
+    # DE: Das Team muss demselben Besitzer gehören.
+    if teams_repo.get_team(db, user.id, team_id) is None:
         return None
     track = db.scalar(select(Track).where(Track.video_id == video_id, Track.track_no == track_no))
     if track is None:

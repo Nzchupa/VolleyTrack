@@ -143,10 +143,16 @@ class DetectionSummary:
     DE: Ergebnis eines Erkennungslaufs.
     """
 
-    frames_processed: int
+    frames_processed: int  # frames run through the detector in this call
     total_frames: int
-    detections: int
+    detections: int  # boxes in all parts, resumed ones included
     elapsed_s: float
+    frames_resumed: int = 0  # frames already done by an earlier, interrupted run
+
+    @property
+    def frames_done(self) -> int:
+        """Frames covered by the detection parts in total (resumed + this call)."""
+        return self.frames_resumed + self.frames_processed
 
     @property
     def processing_fps(self) -> float:
@@ -160,8 +166,27 @@ def _read_frames(
     start_frame: int,
     fallback_fps: float,
     stop_event: threading.Event,
+    errors: list[BaseException],
 ) -> None:
-    """Decode frames in presentation order and push (frame_idx, t_s, array) into the queue."""
+    """Decode frames in presentation order and push (frame_idx, t_s, array) into the queue.
+
+    A decode error is stored in ``errors`` for the main thread; the ``None`` sentinel is
+    always sent (unless the consumer stopped), so the consumer never waits forever.
+    DE: Decodierfehler landen in ``errors``; das Sentinel wird immer gesendet, damit der
+    Verbraucher nie ewig wartet.
+    """
+
+    def put(item) -> bool:
+        # Bounded waits so a stopped consumer (e.g. detector crash) cannot block us.
+        # DE: Begrenzte Wartezeit, damit ein gestoppter Verbraucher uns nicht blockiert.
+        while not stop_event.is_set():
+            try:
+                queue.put(item, timeout=0.5)
+                return True
+            except Full:
+                continue
+        return False
+
     try:
         for idx, frame in enumerate(container.decode(video=0)):
             if stop_event.is_set():
@@ -176,15 +201,12 @@ def _read_frames(
             else:
                 t_s = float(idx)
             arr = frame.to_ndarray(format="bgr24")
-            while not stop_event.is_set():
-                try:
-                    queue.put((idx, t_s, arr), timeout=0.5)
-                    break
-                except Full:
-                    continue
+            if not put((idx, t_s, arr)):
+                return
+    except BaseException as exc:  # noqa: BLE001 - re-raised in the main thread
+        errors.append(exc)
     finally:
-        if not stop_event.is_set():
-            queue.put(None)  # sentinel
+        put(None)  # sentinel
 
 
 def _write_part(detections_dir: Path, part_no: int, rows: list[dict]) -> None:
@@ -203,6 +225,8 @@ def _write_checkpoint(
     preset: str | None,
     model: str | None,
     stride: int,
+    frames_done: int,
+    complete: bool,
 ) -> None:
     checkpoint_path.write_text(
         json.dumps(
@@ -212,8 +236,17 @@ def _write_checkpoint(
                 "preset": preset,
                 "model": model,
                 "stride": int(stride),
+                "frames_done": int(frames_done),
+                "complete": bool(complete),
             }
         )
+    )
+
+
+def _count_detections(detections_dir: Path) -> int:
+    return sum(
+        pq.ParquetFile(part).metadata.num_rows
+        for part in sorted(detections_dir.glob("part-*.parquet"))
     )
 
 
@@ -249,46 +282,64 @@ def detect_video(
         )
         total_frames = int(round(duration_s * fallback_fps))
 
+    # Resume only an explicitly incomplete pass with the same config. A finished pass, a
+    # config change or an old checkpoint without the ``complete`` flag starts fresh: the
+    # old heuristic (last frame < container frame count) misfired when the container
+    # over-reported frames, and the "resumed" run then decoded nothing (0 frames).
+    # DE: Nur einen ausdrücklich unvollständigen Lauf mit gleicher Konfiguration fortsetzen;
+    # sonst frisch starten (die alte Heuristik setzte fort und decodierte 0 Frames).
     start_frame = 0
     part_no = 0
-    if resume and checkpoint_path.exists():
-        checkpoint = json.loads(checkpoint_path.read_text())
-        same_config = (
-            checkpoint.get("preset") == preset
-            and checkpoint.get("model") == model
-            and int(checkpoint.get("stride", stride)) == stride
-        )
-        incomplete = int(checkpoint["last_frame_idx"]) < total_frames - 1
-        if same_config and incomplete:
-            start_frame = int(checkpoint["last_frame_idx"]) + 1
-            part_no = int(checkpoint["part_no"]) + 1
-        else:
-            for part in detections_dir.glob("part-*.parquet"):
-                part.unlink()
-            start_frame = 0
-            part_no = 0
+    frames_resumed = 0
+    checkpoint = (
+        json.loads(checkpoint_path.read_text()) if resume and checkpoint_path.exists() else None
+    )
+    if checkpoint is not None and (
+        checkpoint.get("complete") is False
+        and checkpoint.get("preset") == preset
+        and checkpoint.get("model") == model
+        and int(checkpoint.get("stride", stride)) == stride
+    ):
+        start_frame = int(checkpoint["last_frame_idx"]) + 1
+        part_no = int(checkpoint["part_no"]) + 1
+        frames_resumed = int(checkpoint.get("frames_done", 0))
+    else:
+        for part in detections_dir.glob("part-*.parquet"):
+            part.unlink()
+        checkpoint_path.unlink(missing_ok=True)
+
+    # Expected number of frames that go through the detector (stride-aware).
+    # DE: Erwartete Anzahl Frames durch den Detektor (mit Stride).
+    expected_frames = -(-total_frames // stride) if total_frames > 0 else 0
 
     queue: Queue = Queue(maxsize=batch_size * 4)
     stop_event = threading.Event()
+    reader_errors: list[BaseException] = []
     reader = threading.Thread(
         target=_read_frames,
-        args=(container, queue, stride, start_frame, fallback_fps, stop_event),
+        args=(container, queue, stride, start_frame, fallback_fps, stop_event, reader_errors),
         daemon=True,
     )
     reader.start()
 
     frames_processed = 0
-    detections = 0
     last_frame_idx = start_frame - 1
     rows: list[dict] = []
     start = time.perf_counter()
     last_callback = start
 
-    def flush() -> None:
+    def flush(*, complete: bool = False) -> None:
         nonlocal rows, part_no
         _write_part(detections_dir, part_no, rows)
         _write_checkpoint(
-            checkpoint_path, last_frame_idx, part_no, preset=preset, model=model, stride=stride
+            checkpoint_path,
+            last_frame_idx,
+            part_no,
+            preset=preset,
+            model=model,
+            stride=stride,
+            frames_done=frames_resumed + frames_processed,
+            complete=complete,
         )
         rows = []
         part_no += 1
@@ -322,25 +373,31 @@ def detect_video(
                             "conf": float(conf),
                         }
                     )
-                    detections += 1
                 if frames_processed % checkpoint_interval == 0:
                     flush()
                 now = time.perf_counter()
                 if progress_callback is not None and now - last_callback >= 2.0:
-                    progress_callback(frames_processed, total_frames)
+                    progress_callback(frames_resumed + frames_processed, expected_frames)
                     last_callback = now
     finally:
         stop_event.set()
         reader.join()
         container.close()
 
-    if rows:
-        flush()
+    if reader_errors:
+        # Keep the last complete chunk; a retry resumes from the checkpoint.
+        # DE: Letzten vollständigen Chunk behalten; ein Retry setzt am Checkpoint fort.
+        raise RuntimeError(f"video decoding failed: {reader_errors[0]}") from reader_errors[0]
+
+    flush(complete=True)
+    if progress_callback is not None:
+        progress_callback(frames_resumed + frames_processed, expected_frames)
 
     elapsed_s = time.perf_counter() - start
     return DetectionSummary(
         frames_processed=frames_processed,
         total_frames=total_frames,
-        detections=detections,
+        detections=_count_detections(detections_dir),
         elapsed_s=elapsed_s,
+        frames_resumed=frames_resumed,
     )

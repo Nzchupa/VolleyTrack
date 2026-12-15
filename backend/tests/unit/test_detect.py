@@ -6,11 +6,20 @@ DE: Tests für cv/detect.py (FakeDetector — ohne GPU/Netzwerk).
 from __future__ import annotations
 
 import json
+import threading
+from queue import Queue
 
 import numpy as np
 import pyarrow.parquet as pq
+import pytest
 
-from volleytrack.cv.detect import DEFAULT_PRESET, PRESETS, FakeDetector, detect_video
+from volleytrack.cv.detect import (
+    DEFAULT_PRESET,
+    PRESETS,
+    FakeDetector,
+    _read_frames,
+    detect_video,
+)
 
 
 def test_presets_table() -> None:
@@ -58,10 +67,26 @@ def test_detect_video_resumes_from_checkpoint(sample_video, tmp_path) -> None:
     # Simulate a crash after part 0: drop later parts and rewind the checkpoint.
     for part in detections_dir.glob("part-0000[12].parquet"):
         part.unlink()
-    (detections_dir / "checkpoint.json").write_text(json.dumps({"last_frame_idx": 9, "part_no": 0}))
+    (detections_dir / "checkpoint.json").write_text(
+        json.dumps(
+            {
+                "last_frame_idx": 9,
+                "part_no": 0,
+                "preset": None,
+                "model": None,
+                "stride": 1,
+                "frames_done": 10,
+                "complete": False,
+            }
+        )
+    )
 
     summary = detect_video(sample_video, detections_dir, FakeDetector(), checkpoint_interval=10)
     assert summary.frames_processed == 15  # frames 10..24 re-processed
+    assert summary.frames_resumed == 10
+    assert summary.frames_done == 25
+    assert summary.detections == 25
+    assert json.loads((detections_dir / "checkpoint.json").read_text())["complete"] is True
 
     rows = []
     for part in sorted(detections_dir.glob("part-*.parquet")):
@@ -77,10 +102,74 @@ def test_detect_video_starts_fresh_on_model_mismatch(sample_video, tmp_path) -> 
     # Simulate an incomplete checkpoint from a different model.
     (detections_dir / "checkpoint.json").write_text(
         json.dumps(
-            {"last_frame_idx": 9, "part_no": 0, "preset": None, "model": "yolo11s.pt", "stride": 1}
+            {
+                "last_frame_idx": 9,
+                "part_no": 0,
+                "preset": None,
+                "model": "yolo11s.pt",
+                "stride": 1,
+                "complete": False,
+            }
         )
     )
     summary = detect_video(
         sample_video, detections_dir, detector, checkpoint_interval=10, model="yolo11n.pt"
     )
     assert summary.frames_processed == 25  # fresh start, not resumed from frame 10
+
+
+def test_detect_video_rerun_after_complete_pass_starts_fresh(sample_video, tmp_path) -> None:
+    # Regression: a finished pass was "resumed" and decoded 0 frames (job showed
+    # "0 frames @ 0.0 fps"). A complete or legacy checkpoint must start fresh.
+    # DE: Regression: ein fertiger Lauf wurde „fortgesetzt“ und decodierte 0 Frames.
+    detections_dir = tmp_path / "detections"
+    detect_video(sample_video, detections_dir, FakeDetector(), checkpoint_interval=10)
+    summary = detect_video(sample_video, detections_dir, FakeDetector(), checkpoint_interval=10)
+    assert summary.frames_processed == 25
+    assert summary.detections == 25
+
+    # Legacy checkpoint without the ``complete`` flag, claiming a nearly done pass.
+    (detections_dir / "checkpoint.json").write_text(
+        json.dumps({"last_frame_idx": 23, "part_no": 2})
+    )
+    summary = detect_video(sample_video, detections_dir, FakeDetector(), checkpoint_interval=10)
+    assert summary.frames_processed == 25
+    assert summary.frames_resumed == 0
+
+
+def test_detect_video_progress_is_stride_aware(sample_video, tmp_path) -> None:
+    calls: list[tuple[int, int]] = []
+    detect_video(
+        sample_video,
+        tmp_path / "detections",
+        FakeDetector(),
+        stride=2,
+        progress_callback=lambda done, total: calls.append((done, total)),
+    )
+    # 25 frames at stride 2 → frames 0, 2, …, 24 = 13 detector frames; ends at 100 %.
+    assert calls[-1] == (13, 13)
+
+
+class _BrokenDetector:
+    def detect(self, frames):
+        raise RuntimeError("cuda out of memory")
+
+
+def test_detect_video_detector_error_does_not_hang(sample_video, tmp_path) -> None:
+    # The reader thread must not block on a full queue after the consumer died.
+    # DE: Der Leser-Thread darf nach dem Tod des Verbrauchers nicht blockieren.
+    with pytest.raises(RuntimeError, match="out of memory"):
+        detect_video(sample_video, tmp_path / "detections", _BrokenDetector(), batch_size=1)
+
+
+def test_read_frames_reports_decode_error_and_sends_sentinel() -> None:
+    class _Container:
+        def decode(self, video: int):
+            raise ValueError("corrupt HEVC slice")
+            yield  # pragma: no cover - makes this a generator
+
+    queue: Queue = Queue(maxsize=2)
+    errors: list[BaseException] = []
+    _read_frames(_Container(), queue, 1, 0, 25.0, threading.Event(), errors)
+    assert queue.get_nowait() is None
+    assert isinstance(errors[0], ValueError)

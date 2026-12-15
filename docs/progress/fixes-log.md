@@ -1,6 +1,6 @@
 # M0–M8 review fixes — log
 
-Branch: `fix/m0-m8-review` (from `main`). One Conventional Commit per numbered item; checks stay green.
+Branches: `fix/m0-m8-review` (items 1–11), `claude/project-thread-wigure` (items 12–17, A, B). One Conventional Commit per numbered item; checks stay green.
 
 ## Fixed (items 1–11)
 
@@ -27,16 +27,48 @@ Branch: `fix/m0-m8-review` (from `main`). One Conventional Commit per numbered i
     when ultralytics is missing.
 11. **half deprecation** — `UltralyticsDetector` uses `quantize=16` instead of the removed `half=True`.
 
-## Not yet fixed (items 12–17) — next session
+## Fixed (items 12–17 + real-video bugs A/B) — branch `claude/project-thread-wigure`
 
-12. `cv/detect.py` reader thread: `put` with timeout/stop check for the sentinel; propagate decode
-    exceptions to the main thread.
-13. `filter_tracks`: duration from `(last_frame - first_frame) / fps`, not row count (stride-2 bug).
-14. SQLite: WAL + busy_timeout + foreign_keys via a connect event in `db/session.py`.
-15. Skip auto rally detection for `training` events; include manual rallies; fill `serving_team_id`.
-16. Owner scoping: Player lookup in `assign_track` filtered by owner (team ownership already added).
-17. Small: i18n status badges; add scipy to dependencies; `/frame` per-request temp file;
-    `video.status = "failed"` when a chain fails.
+A. **Track job `IndexError: index 19 is out of bounds for axis 0 with size 19`** — supervision's
+   `ByteTrack.update_with_detections` returns only the matched detections, in its own order.
+   `track_video` indexed the input arrays with those positions, which crashed whenever a box
+   stayed unmatched and could also attach the wrong box to an id. Boxes/conf are now read from the
+   tracker output. Regression test: `test_track_video_handles_unmatched_detections`.
+B. **Detect "done" with `0 frames @ 0.0 fps`** — the resume heuristic (`last_frame_idx <
+   container frame count - 1`) resumed passes that had already finished when the container
+   over-reports its frame count, so the "resumed" run decoded nothing. The checkpoint now stores
+   `complete` and `frames_done`; only an explicitly incomplete pass with the same config is
+   resumed (old checkpoints start fresh). The job stage shows total frames (resumed included) and
+   boxes; progress is stride-aware. A detect job with 0 frames or 0 detections now fails instead
+   of being marked done.
+   Also found: `LocalGPUProcessor.process` called `db.refresh(job)` before committing, which
+   (autoflush off) threw away the `done`/`failed` status and the final stage. It now reads the
+   stored status with a query and keeps pending changes. Tests: `test_detect_job_status_reflects_result`.
+12. **Reader thread** — sentinel is sent with bounded waits (no deadlock when the detector raises);
+    decode errors are handed to the main thread and fail the job (last chunk stays resumable).
+13. **filter_tracks duration** — from the `t_s` span + one frame, not the row count.
+14. **SQLite** — `busy_timeout=5000`, `journal_mode=WAL`, `synchronous=NORMAL` per connection.
+    **`foreign_keys` NOT enabled** (see Known issues).
+15. **Rallies** — trainings skip auto detection; manual rallies are kept and appear in stats.json,
+    event stats and Excel; `serving_team_id` = team (assigned player, else jersey colour) of the
+    track behind an end line within ±1 s of the rally start. Excel rally sheet uses the video fps
+    and shows video + serving team.
+16. **Owner scoping** — `assign_track` returns 404 for a team of another owner.
+17. **Small** — job/video status badges translated (`job.status.*`, `event.videoStatus.*`);
+    `scipy` declared directly; `/frame` uses a per-request temp file; `video.status = "failed"`
+    when any job of the chain fails.
+
+## Known issues / not done
+
+- **SQLite `foreign_keys=ON`** is deferred: no FK has `ON DELETE`, and deleting an event/video/team
+  just removes the row today. Turning enforcement on would make those deletes fail (500) until the
+  delete paths cascade (jobs, tracks, track_edits, rallies, calibration, camera_motion, players).
+  That needs a decision on what deleting a team/event should remove (user data) — ask the owner.
+- SPEC §5.8 "rally detection can be enabled manually per video" for trainings needs a new column;
+  not added (schema change). Trainings get manual rallies only.
+- `serving_team_id` is not resolved for merged tracks (`m<N>` ids) — no single raw track behind them.
+- `job.stage` texts ("detecting 120/3000", "N frames @ X fps") are still English from the backend.
+- ByteTrack still is not fed frames that had zero detections (documented limitation in `track.py`).
 
 ## Assumptions
 
@@ -47,6 +79,6 @@ Branch: `fix/m0-m8-review` (from `main`). One Conventional Commit per numbered i
 ## How to verify
 
 ```bash
-cd backend && uv run ruff check . && uv run ruff format --check . && uv run pytest -q   # 75 passed
+cd backend && uv run ruff check . && uv run ruff format --check . && uv run pytest -q   # 90 passed
 cd ../frontend && pnpm lint && pnpm typecheck && pnpm test && pnpm build               # all pass
 ```

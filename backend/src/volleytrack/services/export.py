@@ -86,14 +86,24 @@ def export_event_xlsx(db: Session, user: User, storage: Storage, event_id: str) 
 
     # Sheet 3 — Розіграші
     ws = workbook.create_sheet("Розіграші")
-    ws.append(["№", "start", "end", "duration_s"])
+    ws.append(["№", "відео", "start", "end", "duration_s", "подає"])
     for cell in ws[1]:
         cell.font = bold
     ws.freeze_panes = "A2"
     for i, rally in enumerate(rallies, start=1):
         start = rally["frame_start"]
         end = rally["frame_end"]
-        ws.append([i, _mmss(start), _mmss(end), (end - start) / 25.0])
+        fps = float(rally.get("fps") or 25.0)
+        ws.append(
+            [
+                i,
+                rally.get("video", ""),
+                _mmss(start, fps),
+                _mmss(end, fps),
+                round((end - start) / fps, 2),
+                team_names.get(rally.get("serving_team_id") or "", ""),
+            ]
+        )
 
     # Sheet 4 — Розстановка (empty in v1 until assignment)
     ws = workbook.create_sheet("Розстановка")

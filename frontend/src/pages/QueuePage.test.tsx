@@ -45,5 +45,8 @@ describe('QueuePage', () => {
     )
 
     expect(await screen.findByText('Детекція')).toBeInTheDocument()
+    // Status badge is translated, not the raw API value.
+    expect(screen.getAllByText('Виконується').length).toBeGreaterThan(0)
+    expect(screen.queryByText('running')).not.toBeInTheDocument()
   })
 })
