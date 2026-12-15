@@ -238,6 +238,7 @@ export interface Rally {
   frame_start: number
   frame_end: number
   source: string
+  serving_team_id: string | null
 }
 
 export const overlayApi = {
