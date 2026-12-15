@@ -76,7 +76,28 @@ def overlay(
         "fps": fps,
         "frames": [[frame, frames[frame]] for frame in sorted(frames)],
         "tracks": {str(no): info.get(no, {"label": f"#{no}"}) for no in sorted(seen)},
+        "ball": ball_window(storage, video, from_s=from_s, to_s=to_s),
     }
+
+
+def ball_window(storage: Storage, video: Video, *, from_s: float, to_s: float) -> list[list]:
+    """Ball points ``[frame_idx, x_px, y_px, interpolated]`` for a window ([] if none).
+
+    DE: Ballpunkte für ein Zeitfenster ([] wenn kein Ball-Durchlauf).
+    """
+    path = storage.path_for(f"{video.storage_dir}/ball_track.parquet")
+    if not path.exists():
+        return []
+    table = pq.read_table(path, filters=[("t_s", ">=", from_s), ("t_s", "<=", to_s)])
+    return [
+        [
+            int(r["frame_idx"]),
+            round(float(r["x_px"]), 1),
+            round(float(r["y_px"]), 1),
+            1 if r["interpolated"] else 0,
+        ]
+        for r in table.to_pylist()
+    ]
 
 
 def positions_window(

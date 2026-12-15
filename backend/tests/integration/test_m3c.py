@@ -577,3 +577,51 @@ def test_lineup_numbers_slots_by_zone_at_first_rally(api, sample_video) -> None:
     )
     assert bad.status_code == 422
     assert client.delete(f"/api/lineups/{lineups[0]['id']}").status_code == 204
+
+
+def test_ball_in_overlay_rally_hints_and_ball_endpoint(api, sample_video) -> None:
+    import json
+
+    from volleytrack.cv.ball import write_ball_track
+    from volleytrack.db.models import Video
+
+    _, video_id = _seed(api, sample_video)
+    client, session, storage = api.client, api.session, api.storage
+    video = session.get(Video, video_id)
+
+    overlay = client.get(f"/api/videos/{video_id}/overlay", params={"from_s": 0, "to_s": 1.0})
+    assert overlay.json()["ball"] == []
+
+    ball_rows = [
+        {
+            "frame_idx": f,
+            "t_s": f / 25,
+            "x_px": 10.0 + f,
+            "y_px": 20.0,
+            "conf": 0.5,
+            "interpolated": f == 3,
+        }
+        for f in range(5)
+    ]
+    write_ball_track(ball_rows, storage.path_for(f"{video.storage_dir}/ball_track.parquet"))
+    overlay = client.get(f"/api/videos/{video_id}/overlay", params={"from_s": 0, "to_s": 1.0})
+    assert overlay.json()["ball"][3] == [3, 13.0, 20.0, 1]
+
+    rally_id = client.post(
+        f"/api/videos/{video_id}/rallies", json={"frame_start": 0, "frame_end": 10}
+    ).json()["id"]
+    assert client.get(f"/api/videos/{video_id}/rallies").json()[0]["ball"] is None
+    hint = {"start_frame": 0, "end_frame": 4, "confidence": "low"}
+    storage.path_for(f"{video.storage_dir}/ball_hints.json").write_text(
+        json.dumps({rally_id: hint})
+    )
+    assert client.get(f"/api/videos/{video_id}/rallies").json()[0]["ball"] == hint
+
+    video.status = "proxy_ready"
+    session.commit()
+    assert client.post(f"/api/videos/{video_id}/ball", json={"preset": "fast"}).status_code == 409
+    video.status = "processed"
+    session.commit()
+    assert client.post(f"/api/videos/{video_id}/ball", json={"preset": "fast"}).status_code == 202
+    kinds = [job["kind"] for job in client.get("/api/jobs").json()]
+    assert kinds[-2:] == ["ball", "stats"]

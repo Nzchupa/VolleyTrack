@@ -1,0 +1,611 @@
+"""Ball detection, trajectory building and rally hints (SPEC §5.4b, §5.8).
+
+The ball pass reuses the resumable detection loop of ``detect.py`` with a ball detector
+and keeps up to a few candidates per frame (raw, immutable). ``build_ball_track`` then
+picks one ball per frame: it drops static false positives (lamps, spare balls), links
+candidates into short tracklets with a constant-velocity gate, keeps the best tracklets,
+fills short gaps and smooths the result. All coordinates are proxy pixels: the ball is
+in the air most of the time, so the floor homography is only valid where it lands.
+DE: Ballerkennung, Flugbahn und Hinweise für Ballwechsel. Alle Koordinaten in
+Proxy-Pixeln; die Boden-Homografie gilt nur dort, wo der Ball aufkommt.
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+import pyarrow as pa
+import pyarrow.parquet as pq
+from scipy.optimize import linear_sum_assignment
+from scipy.signal import savgol_filter
+
+from volleytrack.cv.detect import Detections
+from volleytrack.cv.geometry import COURT_LENGTH_M, COURT_WIDTH_M, NET_Y_M, project_points
+
+# COCO class id of "sports ball" in the stock YOLO weights.
+# DE: COCO-Klassen-ID von "sports ball" in den Standard-YOLO-Gewichten.
+COCO_SPORTS_BALL = 32
+
+
+@dataclass(frozen=True)
+class BallPreset:
+    model: str
+    imgsz: int
+
+
+# The ball is a few pixels wide on wide-angle footage, so it needs a larger input size
+# than people; stride is always 1 because the ball moves too fast to skip frames.
+# DE: Der Ball ist auf Weitwinkelaufnahmen nur wenige Pixel groß, daher größere
+# Eingabe als bei Personen; Stride immer 1, weil der Ball zu schnell ist.
+BALL_PRESETS: dict[str, BallPreset] = {
+    "fast": BallPreset(model="yolo11n.pt", imgsz=1280),
+    "balanced": BallPreset(model="yolo11s.pt", imgsz=1920),
+    "accurate": BallPreset(model="yolo11m.pt", imgsz=1920),
+}
+
+BALL_TRACK_SCHEMA = pa.schema(
+    [
+        ("frame_idx", pa.int32()),
+        ("t_s", pa.float64()),
+        ("x_px", pa.float32()),
+        ("y_px", pa.float32()),
+        ("conf", pa.float32()),
+        ("interpolated", pa.bool_()),
+    ]
+)
+
+
+class UltralyticsBallDetector:
+    """YOLO ball detector: stock COCO weights ("sports ball") or own fine-tuned weights.
+
+    Keeps the ``max_candidates`` most confident boxes per frame; choosing the real ball
+    is left to the trajectory step, which sees the motion over time.
+    DE: YOLO-Balldetektor (COCO "sports ball" oder eigene Gewichte). Behält die besten
+    Kandidaten pro Frame; die Auswahl trifft der Flugbahn-Schritt.
+    """
+
+    def __init__(
+        self,
+        model_name: str = "yolo11s.pt",
+        imgsz: int = 1920,
+        class_id: int | None = COCO_SPORTS_BALL,
+        conf: float = 0.05,
+        max_candidates: int = 5,
+        device: str = "cuda:0",
+        half: bool = True,
+    ) -> None:
+        try:
+            from ultralytics import YOLO
+        except ImportError as exc:  # pragma: no cover - needs the gpu extra
+            raise RuntimeError(
+                "ultralytics is required for ball detection; run `uv sync --extra gpu`"
+            ) from exc
+        self._model = YOLO(model_name)
+        self._imgsz = imgsz
+        self._class_id = class_id
+        self._conf = conf
+        self._max_candidates = max_candidates
+        self._device = device
+        self._half = half
+
+    def detect(self, frames: list[np.ndarray]) -> list[Detections]:  # pragma: no cover - GPU
+        results = self._model.predict(
+            frames,
+            imgsz=self._imgsz,
+            conf=self._conf,
+            device=self._device,
+            quantize=16 if self._half else None,
+            classes=None if self._class_id is None else [self._class_id],
+            max_det=self._max_candidates,
+            verbose=False,
+        )
+        out: list[Detections] = []
+        for result in results:
+            boxes = result.boxes
+            if boxes is None or len(boxes) == 0:
+                out.append(Detections(boxes=np.empty((0, 5), dtype=np.float32)))
+                continue
+            xyxy = boxes.xyxy.detach().cpu().numpy().astype(np.float32)
+            confs = boxes.conf.detach().cpu().numpy().astype(np.float32)[:, None]
+            out.append(Detections(boxes=np.concatenate([xyxy, confs], axis=1)))
+        return out
+
+
+class FakeBallDetector:
+    """Test detector: one ball box per frame from a callable ``frame number → (x, y)``.
+
+    DE: Test-Detektor: eine Ballbox pro Frame aus einer Funktion Frame → (x, y).
+    """
+
+    def __init__(self, path, size_px: float = 8.0) -> None:
+        self._path = path
+        self._size = size_px
+        self._frame = 0
+
+    def detect(self, frames: list[np.ndarray]) -> list[Detections]:
+        out = []
+        for _ in frames:
+            point = self._path(self._frame)
+            self._frame += 1
+            if point is None:
+                out.append(Detections(boxes=np.empty((0, 5), dtype=np.float32)))
+                continue
+            x, y = point
+            half = self._size / 2
+            box = np.array([[x - half, y - half, x + half, y + half, 0.8]], dtype=np.float32)
+            out.append(Detections(boxes=box))
+        return out
+
+
+@dataclass(frozen=True)
+class BallTrackParams:
+    """Tuning of ``build_ball_track``; pixel values are fractions of the frame width.
+
+    DE: Parameter von ``build_ball_track``; Pixelwerte als Anteil der Bildbreite.
+    """
+
+    max_size_frac: float = 0.04  # larger boxes are heads, bags, posters
+    max_aspect: float = 2.5  # motion blur stretches the ball, but not more than this
+    static_cell_frac: float = 0.005
+    static_min_s: float = 4.0  # same spot this long in total → not the ball in play
+    gate_new_frac: float = 0.05  # max step per frame without a velocity estimate
+    gate_pred_frac: float = 0.025  # max error against the constant-velocity prediction
+    max_link_gap_s: float = 0.2  # frames a tracklet may miss and still continue
+    min_detections: int = 4  # shorter tracklets are noise
+    min_extent_frac: float = 0.01  # tracklets that do not move are static objects
+    max_interp_s: float = 0.4  # bridge gaps between tracklets up to this long
+    smooth_window: int = 5
+
+
+def read_candidates(detections_dir: Path) -> list[dict]:
+    """All raw ball candidates of a pass (rows of the detection Parquet schema)."""
+    parts = sorted(detections_dir.glob("part-*.parquet"))
+    rows: list[dict] = []
+    for part in parts:
+        rows.extend(pq.read_table(part).to_pylist())
+    return rows
+
+
+def _candidate_arrays(
+    rows: list[dict], width_px: float, params: BallTrackParams
+) -> dict[int, np.ndarray]:
+    """Group candidates by frame as ``[cx, cy, conf]`` after the size/shape filter."""
+    max_size = params.max_size_frac * width_px
+    by_frame: dict[int, list[list[float]]] = defaultdict(list)
+    for row in rows:
+        w = float(row["x2"]) - float(row["x1"])
+        h = float(row["y2"]) - float(row["y1"])
+        if w <= 0 or h <= 0 or max(w, h) > max_size:
+            continue
+        if max(w, h) / min(w, h) > params.max_aspect:
+            continue
+        cx = (float(row["x1"]) + float(row["x2"])) / 2
+        cy = (float(row["y1"]) + float(row["y2"])) / 2
+        by_frame[int(row["frame_idx"])].append([cx, cy, float(row["conf"])])
+    return {frame: np.asarray(cands, dtype=np.float64) for frame, cands in by_frame.items()}
+
+
+def _drop_static(
+    cands: dict[int, np.ndarray], fps: float, width_px: float, params: BallTrackParams
+) -> dict[int, np.ndarray]:
+    """Remove candidates at spots that hold a "ball" for long (lamps, spare balls).
+
+    Counts frames per grid cell (with its 8 neighbours, so a spot on a cell border is not
+    split) inside time bins of ``2 × static_min_s``. Counting over the whole video would
+    also hit spots the real ball passes again and again (serve zone, top of the net).
+    DE: Kandidaten an Stellen entfernen, die lange einen "Ball" zeigen. Gezählt wird pro
+    Zelle in Zeitfenstern, nicht über das ganze Video, sonst träfe es Stellen, die der
+    echte Ball immer wieder passiert.
+    """
+    cell = max(2.0, params.static_cell_frac * width_px)
+    bin_frames = max(1, int(round(2 * params.static_min_s * fps)))
+    counts: dict[tuple[int, int, int], int] = defaultdict(int)
+    for frame, frame_cands in cands.items():
+        time_bin = frame // bin_frames
+        cells = {(int(cx // cell), int(cy // cell)) for cx, cy, _ in frame_cands}
+        for cx, cy in cells:
+            counts[(time_bin, cx, cy)] += 1
+
+    def neighbourhood(key: tuple[int, int, int]) -> int:
+        b, x, y = key
+        return sum(counts.get((b, x + dx, y + dy), 0) for dx in (-1, 0, 1) for dy in (-1, 0, 1))
+
+    limit = params.static_min_s * fps
+    static = {key for key in counts if neighbourhood(key) >= limit}
+    if not static:
+        return cands
+    out: dict[int, np.ndarray] = {}
+    for frame, frame_cands in cands.items():
+        time_bin = frame // bin_frames
+        keep = [
+            (time_bin, int(cx // cell), int(cy // cell)) not in static for cx, cy, _ in frame_cands
+        ]
+        kept = frame_cands[np.asarray(keep, dtype=bool)]
+        if len(kept):
+            out[frame] = kept
+    return out
+
+
+@dataclass
+class _Tracklet:
+    frames: list[int]
+    points: list[tuple[float, float]]
+    confs: list[float]
+    velocity: tuple[float, float] | None = None
+
+    @property
+    def last_frame(self) -> int:
+        return self.frames[-1]
+
+    def predict(self, frame: int) -> tuple[float, float]:
+        x, y = self.points[-1]
+        if self.velocity is None:
+            return x, y
+        dt = frame - self.last_frame
+        return x + self.velocity[0] * dt, y + self.velocity[1] * dt
+
+    def add(self, frame: int, x: float, y: float, conf: float) -> None:
+        px, py = self.points[-1]
+        dt = frame - self.last_frame
+        self.velocity = ((x - px) / dt, (y - py) / dt)
+        self.frames.append(frame)
+        self.points.append((x, y))
+        self.confs.append(conf)
+
+
+def _link(
+    cands: dict[int, np.ndarray], fps: float, width_px: float, params: BallTrackParams
+) -> list[_Tracklet]:
+    """Link candidates frame by frame into tracklets (Hungarian on the predicted position).
+
+    DE: Kandidaten Frame für Frame zu Tracklets verbinden (Ungarische Methode).
+    """
+    max_gap = max(1, int(round(params.max_link_gap_s * fps)))
+    gate_new = params.gate_new_frac * width_px
+    gate_pred = params.gate_pred_frac * width_px
+    finished: list[_Tracklet] = []
+    active: list[_Tracklet] = []
+
+    for frame in sorted(cands):
+        still_active = []
+        for tracklet in active:
+            (still_active if frame - tracklet.last_frame <= max_gap else finished).append(tracklet)
+        active = still_active
+        frame_cands = cands[frame]
+        matched_cands: set[int] = set()
+        if active:
+            cost = np.full((len(active), len(frame_cands)), 1e9)
+            for i, tracklet in enumerate(active):
+                px, py = tracklet.predict(frame)
+                dt = frame - tracklet.last_frame
+                gate = gate_new * dt if tracklet.velocity is None else gate_pred * (1 + dt)
+                dist = np.hypot(frame_cands[:, 0] - px, frame_cands[:, 1] - py)
+                ok = dist <= gate
+                cost[i, ok] = dist[ok]
+            rows, cols = linear_sum_assignment(cost)
+            for i, j in zip(rows, cols, strict=True):
+                if cost[i, j] >= 1e9:
+                    continue
+                cx, cy, conf = frame_cands[j]
+                active[i].add(frame, float(cx), float(cy), float(conf))
+                matched_cands.add(int(j))
+        for j, (cx, cy, conf) in enumerate(frame_cands):
+            if j not in matched_cands:
+                active.append(_Tracklet([frame], [(float(cx), float(cy))], [float(conf)]))
+    finished.extend(active)
+    return finished
+
+
+def _select(
+    tracklets: list[_Tracklet], width_px: float, params: BallTrackParams
+) -> list[_Tracklet]:
+    """Keep moving tracklets, best first, without two balls on the same frame.
+
+    DE: Bewegte Tracklets behalten, die besten zuerst, nie zwei Bälle im selben Frame.
+    """
+    min_extent = params.min_extent_frac * width_px
+    good = []
+    for tracklet in tracklets:
+        if len(tracklet.frames) < params.min_detections:
+            continue
+        points = np.asarray(tracklet.points)
+        extent = float(np.max(points.max(axis=0) - points.min(axis=0)))
+        if extent < min_extent:
+            continue
+        good.append(tracklet)
+    good.sort(key=lambda tr: sum(tr.confs), reverse=True)
+
+    taken: set[int] = set()
+    selected: list[_Tracklet] = []
+    for tracklet in good:
+        span = set(range(tracklet.frames[0], tracklet.frames[-1] + 1))
+        if len(span & taken) > 0.2 * len(span):
+            continue
+        keep = [k for k, frame in enumerate(tracklet.frames) if frame not in taken]
+        if len(keep) < params.min_detections:
+            continue
+        selected.append(
+            _Tracklet(
+                [tracklet.frames[k] for k in keep],
+                [tracklet.points[k] for k in keep],
+                [tracklet.confs[k] for k in keep],
+            )
+        )
+        taken |= span
+    selected.sort(key=lambda tr: tr.frames[0])
+    return selected
+
+
+def build_ball_track(
+    candidates: list[dict],
+    *,
+    fps: float,
+    width_px: float,
+    frame_times: dict[int, float] | None = None,
+    params: BallTrackParams | None = None,
+) -> list[dict]:
+    """One ball position per frame where the ball is known (detected or interpolated).
+
+    ``frame_times`` maps frame → pts seconds (from the candidates when omitted; frames
+    without a candidate get a linear estimate between their neighbours).
+    DE: Eine Ballposition pro Frame, wo der Ball bekannt ist (erkannt oder interpoliert).
+    """
+    params = params or BallTrackParams()
+    times = dict(frame_times or {})
+    for row in candidates:
+        times.setdefault(int(row["frame_idx"]), float(row["t_s"]))
+
+    cands = _candidate_arrays(candidates, width_px, params)
+    cands = _drop_static(cands, fps, width_px, params)
+    tracklets = _select(_link(cands, fps, width_px, params), width_px, params)
+    if not tracklets:
+        return []
+
+    # Dense per-frame series; NaN = no ball. Detected frames keep their confidence.
+    # DE: Dichte Reihe pro Frame; NaN = kein Ball.
+    first = tracklets[0].frames[0]
+    last = max(tr.frames[-1] for tr in tracklets)
+    n = last - first + 1
+    xs = np.full(n, np.nan)
+    ys = np.full(n, np.nan)
+    confs = np.zeros(n)
+    detected = np.zeros(n, dtype=bool)
+    owner = np.full(n, -1)
+    for index, tracklet in enumerate(tracklets):
+        for frame, (x, y), conf in zip(
+            tracklet.frames, tracklet.points, tracklet.confs, strict=True
+        ):
+            k = frame - first
+            xs[k], ys[k], confs[k] = x, y, conf
+            detected[k] = True
+            owner[k] = index
+
+    # Fill gaps: always inside one tracklet, between tracklets only when short and the
+    # jump is physically plausible.
+    # DE: Lücken füllen: innerhalb eines Tracklets immer, zwischen Tracklets nur kurze
+    # und physikalisch plausible.
+    max_interp = max(1, int(round(params.max_interp_s * fps)))
+    gate_new = params.gate_new_frac * width_px
+    known = np.flatnonzero(detected)
+    for a, b in zip(known[:-1], known[1:], strict=True):
+        gap = b - a
+        if gap <= 1:
+            continue
+        same = owner[a] == owner[b]
+        jump = float(np.hypot(xs[b] - xs[a], ys[b] - ys[a]))
+        if not same and (gap - 1 > max_interp or jump > gate_new * gap):
+            continue
+        steps = np.arange(1, gap) / gap
+        xs[a + 1 : b] = xs[a] + (xs[b] - xs[a]) * steps
+        ys[a + 1 : b] = ys[a] + (ys[b] - ys[a]) * steps
+
+    # Smooth each continuous run; short runs stay as they are.
+    # DE: Jeden zusammenhängenden Abschnitt glätten; kurze bleiben unverändert.
+    present = ~np.isnan(xs)
+    window = params.smooth_window if params.smooth_window % 2 == 1 else params.smooth_window + 1
+    for start, end in _runs(present):
+        if end - start >= window:
+            xs[start:end] = savgol_filter(xs[start:end], window, 2)
+            ys[start:end] = savgol_filter(ys[start:end], window, 2)
+
+    known_frames = sorted(times)
+    known_t = [times[f] for f in known_frames]
+    rows = []
+    for k in np.flatnonzero(present):
+        frame = first + int(k)
+        t_s = times.get(frame)
+        if t_s is None:
+            t_s = float(np.interp(frame, known_frames, known_t)) if known_frames else frame / fps
+        rows.append(
+            {
+                "frame_idx": frame,
+                "t_s": float(t_s),
+                "x_px": float(xs[k]),
+                "y_px": float(ys[k]),
+                "conf": float(confs[k]),
+                "interpolated": not bool(detected[k]),
+            }
+        )
+    return rows
+
+
+def _runs(mask: np.ndarray) -> list[tuple[int, int]]:
+    """``[start, end)`` index ranges where ``mask`` is True."""
+    padded = np.concatenate([[False], mask, [False]]).astype(np.int8)
+    edges = np.flatnonzero(np.diff(padded))
+    return [(int(s), int(e)) for s, e in zip(edges[::2], edges[1::2], strict=True)]
+
+
+def write_ball_track(rows: list[dict], path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pq.write_table(pa.Table.from_pylist(rows, schema=BALL_TRACK_SCHEMA), path)
+
+
+def read_ball_track(path: Path) -> list[dict]:
+    return pq.read_table(path).to_pylist() if path.exists() else []
+
+
+# ----------------------------------------------------------------------------------------
+# Rally hints
+# DE: Hinweise für Ballwechsel
+# ----------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class RallyHintParams:
+    lead_s: float = 3.0  # ball seen this long before the rally start counts (serve toss)
+    tail_s: float = 2.0  # and this long after the rally end (landing)
+    # The floor bounce is the first bounce from this long before the rally end on;
+    # later ones are the ball bouncing on after the point.
+    # DE: Der Bodenkontakt ist der erste Aufprall ab so lange vor dem Ende; spätere sind
+    # Nachspringen nach dem Punkt.
+    bounce_before_end_s: float = 1.5
+    min_coverage: float = 0.3  # below this share of frames the ball says nothing
+    in_margin_m: float = 0.2  # landing within this of a line counts as "in"
+    out_margin_m: float = 0.5  # landing beyond this outside counts as "out"
+
+
+def find_bounces(points: list[dict], fps: float) -> list[dict]:
+    """Floor-bounce candidates: the ball moves down in the image, then sharply up.
+
+    Image y grows downwards, so a bounce is a local maximum of ``y_px`` with a clear
+    downward speed before it and an upward speed after it. A dig looks the same in the
+    image; callers decide by timing which candidate is the floor.
+    DE: Aufprall-Kandidaten: lokales Maximum von ``y_px`` (Bild-y wächst nach unten) mit
+    deutlicher Abwärts- davor und Aufwärtsgeschwindigkeit danach. Eine Abwehr sieht im
+    Bild gleich aus; der Aufrufer entscheidet über den Zeitpunkt.
+    """
+    if len(points) < 5:
+        return []
+    ys = np.asarray([p["y_px"] for p in points])
+    frames = np.asarray([p["frame_idx"] for p in points])
+    step = max(1, int(round(0.1 * fps)))
+    found = []
+    for k in range(step, len(points) - step):
+        if ys[k] < ys[k - 1] or ys[k] < ys[k + 1]:
+            continue
+        before = (ys[k] - ys[k - step]) / max(1, frames[k] - frames[k - step])
+        after = (ys[k + step] - ys[k]) / max(1, frames[k + step] - frames[k])
+        if before > 1.0 and after < -0.5:
+            found.append(points[k])
+    return found
+
+
+def _court_status(x_m: float, y_m: float, params: RallyHintParams) -> str | None:
+    """ "in", "out" or ``None`` (too close to a line to say)."""
+    dx = max(-x_m, x_m - COURT_WIDTH_M, 0.0)
+    dy = max(-y_m, y_m - COURT_LENGTH_M, 0.0)
+    outside = max(dx, dy)
+    if outside <= params.in_margin_m:
+        return "in"
+    if outside >= params.out_margin_m:
+        return "out"
+    return None
+
+
+def team_sides(
+    positions: list[dict], track_teams: dict[str, str], frame_start: int, frame_end: int
+) -> dict[str, int]:
+    """Court half of each team in a frame range: 0 = ``y_m < 9``, 1 = beyond the net.
+
+    DE: Spielfeldhälfte jedes Teams im Frame-Bereich: 0 = ``y_m < 9``, 1 = jenseits des Netzes.
+    """
+    ys: dict[str, list[float]] = defaultdict(list)
+    for position in positions:
+        frame = int(position["frame_idx"])
+        if frame < frame_start or frame > frame_end or not position.get("visible", True):
+            continue
+        team = track_teams.get(str(position["track_id"]))
+        if team:
+            ys[team].append(float(position["y_m"]))
+    return {team: int(np.median(values) >= NET_Y_M) for team, values in ys.items() if values}
+
+
+def rally_hint(
+    frame_start: int,
+    frame_end: int,
+    ball: list[dict],
+    *,
+    fps: float,
+    homography: np.ndarray | None,
+    sides: dict[str, int] | None = None,
+    params: RallyHintParams | None = None,
+) -> dict | None:
+    """What the ball says about one rally: start/end frames, landing point, winner.
+
+    The winner is a hint only: ball in on a side → the other side wins; ball out
+    beyond a side → that side wins (the opponent hit it last, block touches aside).
+    ``None`` when the ball is seen in too few frames of the rally.
+    DE: Was der Ball über einen Ballwechsel sagt. Der Sieger ist nur ein Hinweis:
+    Ball im Feld einer Seite → die andere Seite gewinnt; Ball im Aus → diese Seite.
+    """
+    params = params or RallyHintParams()
+    lead = int(round(params.lead_s * fps))
+    tail = int(round(params.tail_s * fps))
+    window = [p for p in ball if frame_start - lead <= int(p["frame_idx"]) <= frame_end + tail]
+    inside = [p for p in window if frame_start <= int(p["frame_idx"]) <= frame_end]
+    length = max(1, frame_end - frame_start + 1)
+    coverage = len(inside) / length
+    if coverage < params.min_coverage or not window:
+        return None
+
+    search_from = frame_end - int(round(params.bounce_before_end_s * fps))
+    bounces = [b for b in find_bounces(window, fps) if int(b["frame_idx"]) >= search_from]
+    bounce = bounces[0] if bounces else None
+    landing = bounce or window[-1]
+    hint: dict = {
+        "start_frame": int(window[0]["frame_idx"]),
+        "end_frame": int(landing["frame_idx"]),
+        "coverage": round(coverage, 3),
+        "confidence": "high" if bounce else "low",
+        "landing_x_m": None,
+        "landing_y_m": None,
+        "landing": None,
+        "landing_side": None,
+        "winner_team_id": None,
+    }
+    if homography is None:
+        return hint
+    x_m, y_m = project_points(homography, [[landing["x_px"], landing["y_px"]]])[0]
+    hint["landing_x_m"] = round(float(x_m), 2)
+    hint["landing_y_m"] = round(float(y_m), 2)
+    if not bounce:
+        # Without a bounce the last point may be in the air: no side, no winner.
+        # DE: Ohne Aufprall kann der letzte Punkt in der Luft sein: keine Seite, kein Sieger.
+        return hint
+    side = int(y_m >= NET_Y_M)
+    status = _court_status(float(x_m), float(y_m), params)
+    hint["landing_side"] = side
+    hint["landing"] = status
+    if sides and status is not None:
+        winning_side = 1 - side if status == "in" else side
+        winners = [team for team, team_side in sides.items() if team_side == winning_side]
+        if len(winners) == 1:
+            hint["winner_team_id"] = winners[0]
+    return hint
+
+
+def refine_rally_bounds(
+    frame_start: int, frame_end: int, hint: dict | None, *, fps: float, max_shift_s: float = 3.0
+) -> tuple[int, int]:
+    """Move auto rally bounds to the first ball sighting and to the landing, if close.
+
+    DE: Grenzen eines Auto-Ballwechsels auf erste Ballsichtung und Aufprall verschieben,
+    wenn diese nahe liegen.
+    """
+    if hint is None:
+        return frame_start, frame_end
+    max_shift = int(round(max_shift_s * fps))
+    start, end = frame_start, frame_end
+    if abs(hint["start_frame"] - frame_start) <= max_shift:
+        start = hint["start_frame"]
+    if hint["confidence"] == "high" and abs(hint["end_frame"] - frame_end) <= max_shift:
+        # Keep half a second after the landing so the replay shows it.
+        # DE: Eine halbe Sekunde nach dem Aufprall behalten, damit man ihn sieht.
+        end = hint["end_frame"] + int(round(0.5 * fps))
+    if end <= start:
+        return frame_start, frame_end
+    return start, end

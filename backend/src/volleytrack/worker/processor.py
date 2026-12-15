@@ -18,7 +18,9 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.exc import StaleDataError
 
+from volleytrack.core.config import get_settings
 from volleytrack.core.storage import Storage
+from volleytrack.cv import ball as ball_cv
 from volleytrack.cv.camera_motion import detect_camera_motion
 from volleytrack.cv.detect import PRESETS, UltralyticsDetector, detect_video
 from volleytrack.cv.export_video import ExportOptions, render_export
@@ -238,6 +240,52 @@ class LocalGPUProcessor:
         job.progress = 1.0
         video.status = "processing"
 
+    def _process_ball(self, db: Session, job: Job, video: Video) -> None:
+        """Ball pass: raw candidates (resumable, immutable) → derived ball_track.parquet.
+
+        A video without any ball found is not an error: stats simply get no ball hints.
+        DE: Ball-Durchlauf: Rohkandidaten (fortsetzbar, unveränderlich) → abgeleitete
+        ball_track.parquet. Kein Ball gefunden ist kein Fehler.
+        """
+        settings = get_settings()
+        if not settings.BALL_ENABLED:
+            job.stage = "skipped (BALL_ENABLED=false)"
+            return
+        preset = job.preset or "balanced"
+        cfg = ball_cv.BALL_PRESETS[preset]
+        own_weights = bool(settings.BALL_MODEL)
+        model = settings.BALL_MODEL if own_weights else cfg.model
+        class_id = settings.BALL_CLASS_ID if own_weights else ball_cv.COCO_SPORTS_BALL
+        imgsz = settings.BALL_IMGSZ or cfg.imgsz
+        detector = ball_cv.UltralyticsBallDetector(model_name=model, imgsz=imgsz, class_id=class_id)
+        candidates_dir = self._path(video, "ball_detections")
+        summary = detect_video(
+            self._path(video, "proxy.mp4"),
+            candidates_dir,
+            detector,
+            stride=1,
+            # Resume only with the same weights, class and size.
+            # DE: Nur mit gleichen Gewichten, Klasse und Größe fortsetzen.
+            preset=f"ball-{preset}-{class_id}-{imgsz}",
+            model=model,
+            progress_callback=self._stage_progress(db, job, "ball", 0.0, 0.95),
+        )
+        if summary.frames_done == 0:
+            raise ValueError("ball pass decoded no frames from the proxy video")
+        self._stage_progress(db, job, "ball trajectory", 0.95, 1.0)
+        track = ball_cv.build_ball_track(
+            ball_cv.read_candidates(candidates_dir),
+            fps=video.fps or 25.0,
+            width_px=float(video.width or 1920),
+        )
+        ball_cv.write_ball_track(track, self._path(video, "ball_track.parquet"))
+        seen = sum(1 for row in track if not row["interpolated"])
+        share = seen / summary.frames_done
+        job.stage = (
+            f"ball in {seen}/{summary.frames_done} frames ({share:.0%}) "
+            f"@ {summary.processing_fps:.1f} fps"
+        )
+
     def _process_track(self, db: Session, job: Job, video: Video) -> None:
         job.stage = "tracking"
         stride = PRESETS[job.preset or "balanced"].stride
@@ -382,6 +430,18 @@ class LocalGPUProcessor:
         event = db.get(Event, video.event_id)
         is_training = event is not None and event.kind == "training"
         auto = [] if is_training else detect_rallies(activity_signal(positions, fps=fps), fps=fps)
+        ball = ball_cv.read_ball_track(self._path(video, "ball_track.parquet"))
+        calibration = db.scalar(select(Calibration).where(Calibration.video_id == video.id))
+        homography = np.array(calibration.homography) if calibration else None
+        # Ball moves auto rally bounds to the serve toss and the landing (SPEC §5.8).
+        # DE: Der Ball verschiebt Auto-Grenzen auf Aufwurf und Aufprall (SPEC §5.8).
+        for rally in auto:
+            hint = ball_cv.rally_hint(
+                rally.frame_start, rally.frame_end, ball, fps=fps, homography=homography
+            )
+            rally.frame_start, rally.frame_end = ball_cv.refine_rally_bounds(
+                rally.frame_start, rally.frame_end, hint, fps=fps
+            )
         rallies_service.populate_rallies(db, video, auto)
 
         stored = db.scalars(
@@ -389,12 +449,27 @@ class LocalGPUProcessor:
             .where(Rally.video_id == video.id, Rally.deleted.is_(False))
             .order_by(Rally.frame_start)
         ).all()
+        track_teams = self._track_teams(db, video, positions, track_meta)
         teams = serving_teams(
             [(r.frame_start, r.frame_end) for r in stored],
             positions,
-            self._track_teams(db, video, positions, track_meta),
+            track_teams,
             fps=fps,
         )
+        # Ball hints for every rally, manual ones too; derived, so a JSON file (no DB).
+        # DE: Ball-Hinweise für jeden Ballwechsel, auch manuelle; abgeleitet → JSON-Datei.
+        hints = {}
+        for rally in stored:
+            sides = ball_cv.team_sides(positions, track_teams, rally.frame_start, rally.frame_end)
+            hints[rally.id] = ball_cv.rally_hint(
+                rally.frame_start,
+                rally.frame_end,
+                ball,
+                fps=fps,
+                homography=homography,
+                sides=sides,
+            )
+        self._path(video, "ball_hints.json").write_text(json.dumps(hints, indent=2))
         for rally, team_id in zip(stored, teams, strict=True):
             # Keep a serving team the owner set by hand.
             # DE: Ein von Hand gesetztes Aufschlagteam behalten.
@@ -406,6 +481,7 @@ class LocalGPUProcessor:
                 "frame_end": r.frame_end,
                 "source": r.source,
                 "serving_team_id": r.serving_team_id,
+                "ball": hints.get(r.id),
             }
             for r in stored
         ]

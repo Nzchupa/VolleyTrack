@@ -14,7 +14,9 @@ from volleytrack.core.storage import Storage
 from volleytrack.db.models import Job, User, utcnow
 from volleytrack.db.repositories import videos as videos_repo
 
-PROCESSING_KINDS = ("detect", "track", "postprocess", "stats")
+# "ball" runs right after "detect" so both GPU passes stay together; "stats" uses it.
+# DE: "ball" läuft direkt nach "detect", damit beide GPU-Läufe zusammenbleiben.
+PROCESSING_KINDS = ("detect", "ball", "track", "postprocess", "stats")
 PREDECESSOR = {
     PROCESSING_KINDS[i]: PROCESSING_KINDS[i - 1] for i in range(1, len(PROCESSING_KINDS))
 }
@@ -211,7 +213,7 @@ def recover_stuck_jobs(db: Session) -> int:
 
 
 def enqueue_process(db: Session, user: User, video_id: str, preset: str) -> None | str:
-    """Enqueue detect → track → postprocess → stats for a video. Returns the video id or None."""
+    """Enqueue detect → ball → track → postprocess → stats. Returns the video id or None."""
     video = videos_repo.get_video(db, user.id, video_id)
     if video is None:
         return None
@@ -222,9 +224,32 @@ def enqueue_process(db: Session, user: User, video_id: str, preset: str) -> None
                 owner_id=user.id,
                 video_id=video_id,
                 kind=kind,
-                preset=preset if kind in ("detect", "track") else None,
+                preset=preset if kind in ("detect", "ball", "track") else None,
                 created_at=base + timedelta(microseconds=index),
             )
         )
+    db.commit()
+    return video_id
+
+
+def enqueue_ball(db: Session, user: User, video_id: str, preset: str) -> None | str:
+    """Enqueue only the ball pass + stats for an already processed video.
+
+    Lets the owner add the ball to old videos without re-detecting players.
+    DE: Nur Ball-Durchlauf + Statistik für ein bereits verarbeitetes Video anlegen.
+    """
+    video = videos_repo.get_video(db, user.id, video_id)
+    if video is None:
+        return None
+    base = utcnow()
+    db.add(Job(owner_id=user.id, video_id=video_id, kind="ball", preset=preset, created_at=base))
+    db.add(
+        Job(
+            owner_id=user.id,
+            video_id=video_id,
+            kind="stats",
+            created_at=base + timedelta(microseconds=1),
+        )
+    )
     db.commit()
     return video_id

@@ -35,6 +35,15 @@ class Settings(BaseSettings):
     PORT: int = 8000
     LOG_LEVEL: str = "INFO"
 
+    # Ball pass (SPEC §5.4b). Empty BALL_MODEL = stock YOLO weights of the preset with the
+    # COCO "sports ball" class; a path = own fine-tuned weights (class BALL_CLASS_ID).
+    # DE: Ball-Durchlauf. Leeres BALL_MODEL = Standard-YOLO mit COCO "sports ball";
+    # ein Pfad = eigene, nachtrainierte Gewichte (Klasse BALL_CLASS_ID).
+    BALL_ENABLED: bool = True
+    BALL_MODEL: str = ""
+    BALL_CLASS_ID: int = 0
+    BALL_IMGSZ: int = 0  # 0 = size of the preset
+
     @property
     def is_local_mode(self) -> bool:
         """True when running as the single-user local app.

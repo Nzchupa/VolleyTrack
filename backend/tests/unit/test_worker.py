@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 
+import numpy as np
 import pytest
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
@@ -98,12 +99,16 @@ def test_chain_ordering(factory) -> None:
     session = factory()
     first = jobs_service.claim_next_job(session)
     assert first.kind == "detect"
-    assert jobs_service.claim_next_job(session) is None  # track not ready until detect done
+    assert jobs_service.claim_next_job(session) is None  # ball not ready until detect done
 
     first.status = "done"
     session.commit()
     second = jobs_service.claim_next_job(session)
-    assert second.kind == "track"
+    assert second.kind == "ball"
+    assert jobs_service.claim_next_job(session) is None  # track waits for ball
+    second.status = "done"
+    session.commit()
+    assert jobs_service.claim_next_job(session).kind == "track"
     session.close()
 
 
@@ -433,4 +438,72 @@ def test_postprocess_reports_stages_and_finishes(factory, tmp_path, sample_video
     identities = json.loads((base / "identities.json").read_text())
     assert identities
     assert all(label[0] in "AB?" and label[1:].isdigit() for label in identities.values())
+    session.close()
+
+
+def test_ball_job_writes_trajectory_and_stats_hints(
+    factory, tmp_path, monkeypatch, long_sample_video
+) -> None:
+    import shutil
+
+    from volleytrack.core.storage import LocalStorage
+    from volleytrack.cv import ball as ball_cv
+    from volleytrack.db.models import Calibration, Rally
+    from volleytrack.worker.processor import LocalGPUProcessor
+
+    # Ball flies across, falls and bounces at frame 40 (synthetic, no GPU).
+    # DE: Ball fliegt, fällt und springt bei Frame 40 auf (synthetisch, ohne GPU).
+    def path(frame: int):
+        f = frame % 80
+        y = (
+            100.0 + 0.3 * (f - 10) ** 2
+            if f <= 40
+            else 370.0 - 18.0 * (f - 40) + 0.3 * (f - 40) ** 2
+        )
+        return (40.0 + 3.0 * f, y)
+
+    monkeypatch.setattr(
+        ball_cv, "UltralyticsBallDetector", lambda **_kwargs: ball_cv.FakeBallDetector(path)
+    )
+    storage = LocalStorage(tmp_path / "storage")
+    session = factory()
+    video = session.scalar(select(Video))
+    user = session.scalar(select(User))
+    video.fps, video.width = 25.0, 640
+    proxy = storage.path_for(f"{video.storage_dir}/proxy.mp4")
+    proxy.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy(long_sample_video, proxy)
+    ball_job = Job(owner_id=user.id, video_id=video.id, kind="ball", status="running")
+    session.add(ball_job)
+    session.commit()
+
+    LocalGPUProcessor(storage).process(session, ball_job)
+    assert ball_job.status == "done", ball_job.error
+    assert ball_job.stage.startswith("ball in ")
+    track = ball_cv.read_ball_track(storage.path_for(f"{video.storage_dir}/ball_track.parquet"))
+    assert len(track) >= 45
+
+    # Stats then store a hint for a manual rally around the bounce.
+    # DE: Die Statistik speichert dann einen Hinweis für einen manuellen Ballwechsel.
+    session.add(
+        Calibration(
+            video_id=video.id,
+            frame_idx=0,
+            points={},
+            homography=np.diag([0.04, 0.04, 1.0]).tolist(),
+            visible_polygon=[[0, 0], [9, 0], [9, 18], [0, 18]],
+            reprojection_error_px=0.0,
+        )
+    )
+    session.add(Rally(video_id=video.id, frame_start=5, frame_end=42, source="manual"))
+    stats_job = Job(owner_id=user.id, video_id=video.id, kind="stats", status="running")
+    session.add(stats_job)
+    session.commit()
+    _write_positions(storage.path_for(f"{video.storage_dir}/positions.parquet"))
+    LocalGPUProcessor(storage).process(session, stats_job)
+    assert stats_job.status == "done", stats_job.error
+    hints = json.loads(storage.path_for(f"{video.storage_dir}/ball_hints.json").read_text())
+    manual = next(h for h in hints.values() if h and h["end_frame"] == 40)
+    assert manual["confidence"] == "high"
+    assert manual["landing"] == "in"
     session.close()

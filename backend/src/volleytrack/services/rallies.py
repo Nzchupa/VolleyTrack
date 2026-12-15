@@ -5,9 +5,12 @@ DE: Rally-CRUD- und Befüllungs-Services.
 
 from __future__ import annotations
 
+import json
+
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
+from volleytrack.core.storage import Storage
 from volleytrack.db.models import Rally, User, Video
 from volleytrack.db.repositories import videos as videos_repo
 
@@ -30,6 +33,21 @@ def list_rallies(db: Session, user: User, video_id: str) -> list[Rally] | None:
             .order_by(Rally.frame_start)
         )
     )
+
+
+def ball_hints(db: Session, user: User, storage: Storage, video_id: str) -> dict[str, dict]:
+    """Ball hints per rally id from the last stats run (empty when there is no ball pass).
+
+    DE: Ball-Hinweise pro Ballwechsel-ID aus dem letzten Statistiklauf.
+    """
+    video = videos_repo.get_video(db, user.id, video_id)
+    if video is None:
+        return {}
+    path = storage.path_for(f"{video.storage_dir}/ball_hints.json")
+    if not path.exists():
+        return {}
+    data = json.loads(path.read_text())
+    return {key: value for key, value in data.items() if value}
 
 
 def create_rally(

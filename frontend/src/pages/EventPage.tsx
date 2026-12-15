@@ -176,6 +176,16 @@ function VideoTab({ eventId }: { eventId: string }) {
     onError: (error) => toast.error(error.message),
   })
 
+  const findBall = useMutation({
+    mutationFn: ({ id, preset: selected }: { id: string; preset: string }) =>
+      videosApi.findBall(id, selected),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['jobs'] })
+      toast.success(t('event.processQueued'))
+    },
+    onError: (error) => toast.error(error.message),
+  })
+
   function move(video: Video, direction: -1 | 1) {
     const list = videos.data ?? []
     const index = list.findIndex((item) => item.id === video.id)
@@ -287,6 +297,16 @@ function VideoTab({ eventId }: { eventId: string }) {
                 >
                   {t('event.process')}
                 </Button>
+                {video.status === 'processed' && !video.media_deleted && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    title={t('event.findBallHint')}
+                    onClick={() => findBall.mutate({ id: video.id, preset })}
+                  >
+                    {t('event.findBall')}
+                  </Button>
+                )}
                 {!video.media_deleted && (
                   <Button
                     size="sm"
