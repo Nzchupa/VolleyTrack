@@ -21,6 +21,7 @@ from sqlalchemy.orm.exc import StaleDataError
 from volleytrack.core.storage import Storage
 from volleytrack.cv.camera_motion import detect_camera_motion
 from volleytrack.cv.detect import PRESETS, UltralyticsDetector, detect_video
+from volleytrack.cv.export_video import ExportOptions, render_export
 from volleytrack.cv.ingest import extract_thumb, ffprobe, transcode_proxy
 from volleytrack.cv.postprocess import (
     apply_edits,
@@ -49,6 +50,7 @@ from volleytrack.services import jobs as jobs_service
 from volleytrack.services import rallies as rallies_service
 from volleytrack.services import track_edits as track_edits_service
 from volleytrack.services import tracks as tracks_service
+from volleytrack.services import video_export as video_export_service
 from volleytrack.services.videos import original_key
 
 logger = logging.getLogger("volleytrack.worker")
@@ -109,10 +111,13 @@ class LocalGPUProcessor:
                 job.status = "failed"
                 job.error = str(exc)
                 job.finished_at = utcnow()
-                jobs_service.cancel_downstream(db, job)
-                # Show the failure on the video too, not only in the queue.
-                # DE: Den Fehler auch am Video anzeigen, nicht nur in der Warteschlange.
-                video.status = "failed"
+                if job_kind != jobs_service.EXPORT_KIND:
+                    jobs_service.cancel_downstream(db, job)
+                    # Show the failure on the video too, not only in the queue. A failed
+                    # export leaves the processed video as it is.
+                    # DE: Den Fehler auch am Video anzeigen; ein gescheiterter Export
+                    # lässt das verarbeitete Video unverändert.
+                    video.status = "failed"
         finally:
             self._commit_unless_deleted(db, job_id)
 
@@ -335,6 +340,35 @@ class LocalGPUProcessor:
             if result:
                 track.team_id = result["team"]
                 track.team_confidence = result["confidence"]
+
+    def _process_export(self, db: Session, job: Job, video: Video) -> None:
+        """Render the video with the overlay into ``exports/{job_id}.mp4`` (SPEC §5.12).
+
+        DE: Das Video mit Overlay nach ``exports/{job_id}.mp4`` rendern.
+        """
+        options = video_export_service.load_options(self.storage, video, job.id)
+        self._stage_progress(db, job, "preparing", 0.0, 0.02)
+        boxes, styles, dots = video_export_service.build_render_inputs(
+            db, self.storage, video, options
+        )
+        result = render_export(
+            self._path(video, "proxy.mp4"),
+            self.storage.path_for(video_export_service.output_key(video, job.id)),
+            boxes_by_frame=boxes,
+            styles=styles,
+            dots_by_frame=dots,
+            options=ExportOptions(
+                overlay=options["overlay"],
+                labels=bool(options["labels"]),
+                minimap=bool(options["minimap"]),
+                resolution=options["resolution"],
+                frame_start=int(options["frame_start"] or 0),
+                frame_end=options["frame_end"],
+            ),
+            audio_src=video_export_service.audio_source(self.storage, video),
+            progress_callback=self._stage_progress(db, job, "rendering", 0.02, 1.0),
+        )
+        job.stage = f"{result.frames} frames, {result.width}×{result.height}, {result.encoder}"
 
     def _process_stats(self, db: Session, job: Job, video: Video) -> None:
         job.stage = "computing stats"

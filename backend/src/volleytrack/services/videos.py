@@ -153,11 +153,15 @@ def delete_media(db: Session, user: User, storage: Storage, video_id: str) -> Vi
         .where(Job.video_id == video.id, Job.status.in_(["queued", "running"]))
         .values(status="cancelled", error="media deleted")
     )
+    # Rendered exports are media too; their job rows would only point at missing files.
+    # DE: Gerenderte Exporte sind auch Medien; ihre Job-Zeilen zeigten sonst ins Leere.
+    db.execute(delete(Job).where(Job.video_id == video.id, Job.kind == "export"))
     for key in (
         original_key(video),
         proxy_key(video),
         thumb_key(video),
         f"{video.storage_dir}/calib_frame.jpg",
+        f"{video.storage_dir}/exports",
     ):
         if storage.exists(key):
             storage.delete_tree(key)

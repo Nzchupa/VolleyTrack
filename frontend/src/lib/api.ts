@@ -192,6 +192,47 @@ export const jobsApi = {
   retry: (id: string) => request<Job>(`/jobs/${id}/retry`, { method: 'POST' }),
 }
 
+export type ExportOverlay = 'boxes' | 'skeletons' | 'both' | 'none'
+export type ExportResolution = 'source' | '720' | '480'
+
+export interface ExportRequest {
+  overlay: ExportOverlay
+  labels: boolean
+  minimap: boolean
+  resolution: ExportResolution
+  rally_id?: string | null
+  from_s?: number | null
+  to_s?: number | null
+}
+
+export interface VideoExport {
+  id: string
+  video_id: string
+  status: string
+  progress: number
+  stage: string | null
+  error: string | null
+  created_at: string
+  overlay: ExportOverlay | null
+  labels: boolean | null
+  minimap: boolean | null
+  resolution: ExportResolution | null
+  rally_id: string | null
+  from_s: number
+  to_s: number | null
+  size_bytes: number | null
+}
+
+export const exportsApi = {
+  list: (videoId: string) => request<VideoExport[]>(`/videos/${videoId}/exports`),
+  create: (videoId: string, body: ExportRequest) =>
+    request<VideoExport>(`/videos/${videoId}/exports`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  downloadUrl: (jobId: string) => `${BASE}/exports/${jobId}/download`,
+}
+
 export const settingsApi = {
   get: () => request<Record<string, unknown>>('/settings'),
   put: (values: Record<string, unknown>) =>
