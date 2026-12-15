@@ -84,3 +84,60 @@ def test_cancel_and_retry_job(factory) -> None:
     )
     assert jobs_service.retry_job(session, session.scalar(select(User)), job_id).status == "queued"
     session.close()
+
+
+def test_chain_ordering(factory) -> None:
+    session = factory()
+    video = session.scalar(select(Video))
+    user = session.scalar(select(User))
+    jobs_service.enqueue_process(session, user, video.id, "balanced")
+    session.close()
+
+    session = factory()
+    first = jobs_service.claim_next_job(session)
+    assert first.kind == "detect"
+    assert jobs_service.claim_next_job(session) is None  # track not ready until detect done
+
+    first.status = "done"
+    session.commit()
+    second = jobs_service.claim_next_job(session)
+    assert second.kind == "track"
+    session.close()
+
+
+def test_proxy_jobs_preferred(factory) -> None:
+    session = factory()
+    video = session.scalar(select(Video))
+    session.add(Job(owner_id=video.owner_id, video_id=video.id, kind="proxy", status="queued"))
+    session.add(Job(owner_id=video.owner_id, video_id=video.id, kind="detect", status="queued"))
+    session.commit()
+    session.close()
+
+    session = factory()
+    job = jobs_service.claim_next_job(session)
+    assert job.kind == "proxy"
+    session.close()
+
+
+def test_failure_cancels_downstream_and_retry(factory) -> None:
+    session = factory()
+    video = session.scalar(select(Video))
+    user = session.scalar(select(User))
+    jobs_service.enqueue_process(session, user, video.id, "balanced")
+    session.close()
+
+    session = factory()
+    user = session.scalar(select(User))
+    detect = session.scalar(select(Job).where(Job.kind == "detect"))
+    detect.status = "failed"
+    jobs_service.cancel_downstream(session, detect)
+    session.commit()
+
+    track = session.scalar(select(Job).where(Job.kind == "track"))
+    assert track.status == "cancelled"
+    assert track.error == "upstream failed"
+
+    jobs_service.retry_job(session, user, detect.id)
+    session.refresh(track)
+    assert track.status == "queued"
+    session.close()

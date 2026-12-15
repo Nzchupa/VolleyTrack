@@ -40,16 +40,16 @@ export default function ComparePage() {
   const lineData = (compare.data?.events ?? []).map((event) => {
     const row: Record<string, string | number> = { name: event.title }
     for (const player of players) {
-      row[player.track_id] = player.per_event[event.id]?.distance_per_min ?? 0
+      row[player.key] = player.per_event[event.id]?.distance_per_min ?? 0
     }
     return row
   })
   const speedData = players.map((player) => ({
-    name: player.track_id,
+    name: player.label,
     speed: Math.round(player.max_speed_mps * 3.6 * 10) / 10,
   }))
   const zoneData = players.map((player) => {
-    const row: Record<string, string | number> = { name: player.track_id }
+    const row: Record<string, string | number> = { name: player.label }
     for (const zone of ZONE_KEYS) {
       row[`z${zone}`] = Math.round((player.zones_pct[zone] ?? 0) * 100)
     }
@@ -94,9 +94,10 @@ export default function ComparePage() {
                 <Legend />
                 {players.map((player, index) => (
                   <Line
-                    key={player.track_id}
+                    key={player.key}
                     type="monotone"
-                    dataKey={player.track_id}
+                    dataKey={player.key}
+                    name={player.label}
                     stroke={PLAYER_COLORS[index % PLAYER_COLORS.length]}
                   />
                 ))}

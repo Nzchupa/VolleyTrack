@@ -5,20 +5,45 @@ DE: Track-Edit-Log-Services (append-only, Undo).
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from volleytrack.db.models import Job, Player, Track, TrackEdit, User, Video
+from volleytrack.db.models import Job, Player, Track, TrackEdit, User, Video, utcnow
 from volleytrack.db.repositories import videos as videos_repo
+
+
+def _enqueue_refresh(db: Session, user: User, *, video_id: str) -> None:
+    """Enqueue postprocess → stats so edits are reflected in the derived stats."""
+    base = utcnow()
+    db.add(
+        Job(
+            owner_id=user.id,
+            video_id=video_id,
+            kind="postprocess",
+            status="queued",
+            created_at=base,
+        )
+    )
+    db.add(
+        Job(
+            owner_id=user.id,
+            video_id=video_id,
+            kind="stats",
+            status="queued",
+            created_at=base + timedelta(microseconds=1),
+        )
+    )
 
 
 def _append_and_refresh(
     db: Session, user: User, *, video_id: str, op: str, payload: dict
 ) -> TrackEdit:
-    """Append an edit to the log and enqueue a stats refresh job."""
+    """Append an edit to the log and enqueue a postprocess + stats refresh."""
     edit = TrackEdit(video_id=video_id, op=op, payload=payload)
     db.add(edit)
-    db.add(Job(owner_id=user.id, video_id=video_id, kind="stats", status="queued"))
+    _enqueue_refresh(db, user, video_id=video_id)
     db.commit()
     db.refresh(edit)
     return edit
@@ -55,7 +80,11 @@ def assign_track(
     if track is None:
         return None
 
-    player = db.scalar(select(Player).where(Player.team_id == team_id, Player.number == number))
+    player = db.scalar(
+        select(Player).where(
+            Player.team_id == team_id, Player.number == number, Player.owner_id == user.id
+        )
+    )
     if player is None:
         player = Player(owner_id=user.id, team_id=team_id, number=number)
         db.add(player)
@@ -71,20 +100,39 @@ def assign_track(
             payload={"track_no": track_no, "team_id": team_id, "number": number},
         )
     )
+    _enqueue_refresh(db, user, video_id=video_id)
     db.commit()
     db.refresh(track)
     return track
 
 
-def undo_edit(db: Session, user: User, edit_id: str) -> TrackEdit | None:
-    edit = db.scalar(
+def _get_edit(db: Session, user: User, edit_id: str) -> TrackEdit | None:
+    return db.scalar(
         select(TrackEdit)
         .join(Video, TrackEdit.video_id == Video.id)
         .where(TrackEdit.id == edit_id, Video.owner_id == user.id)
     )
+
+
+def undo_edit(db: Session, user: User, edit_id: str) -> TrackEdit | None:
+    edit = _get_edit(db, user, edit_id)
     if edit is None:
         return None
     edit.undone = True
+
+    # Revert the Track.hidden side-effect so the undo is visible immediately.
+    op = edit.op
+    if op in ("delete", "restore"):
+        track = _get_track(db, edit.video_id, int(edit.payload["track_no"]))
+        if track is not None:
+            track.hidden = op == "restore"  # undo restore → hide again, undo delete → unhide
+    elif op == "merge":
+        for track_no in edit.payload.get("track_nos", [])[1:]:
+            track = _get_track(db, edit.video_id, int(track_no))
+            if track is not None:
+                track.hidden = False
+
+    _enqueue_refresh(db, user, video_id=edit.video_id)
     db.commit()
     db.refresh(edit)
     return edit
@@ -159,3 +207,13 @@ def split_track(
         op="split",
         payload={"track_no": track_no, "frame_idx": frame_idx},
     )
+
+
+def non_undone_edits(db: Session, video_id: str) -> list[dict]:
+    """Return non-undone edits in apply_edits format: ``{"op", **payload}``."""
+    edits = db.scalars(
+        select(TrackEdit)
+        .where(TrackEdit.video_id == video_id, TrackEdit.undone.is_(False))
+        .order_by(TrackEdit.created_at)
+    ).all()
+    return [{"op": edit.op, **edit.payload} for edit in edits]

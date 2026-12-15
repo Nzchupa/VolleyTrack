@@ -1,5 +1,7 @@
 """Event/player/comparison statistics read from the derived stats.json.
 
+Stats are keyed by player (team + jersey number) where a track is assigned and by
+per-video track otherwise; unassigned tracks are never summed across videos.
 DE: Event-/Spieler-/Vergleichs-Statistiken aus dem abgeleiteten stats.json.
 """
 
@@ -10,13 +12,20 @@ import json
 from sqlalchemy.orm import Session
 
 from volleytrack.core.storage import Storage
-from volleytrack.db.models import User
+from volleytrack.db.models import Player, User
 from volleytrack.db.repositories import events as events_repo
 from volleytrack.db.repositories import videos as videos_repo
 
 
+def _load_players(storage: Storage, video) -> dict[str, dict]:
+    stats_path = storage.path_for(f"{video.storage_dir}/stats.json")
+    if not stats_path.exists():
+        return {}
+    return json.loads(stats_path.read_text()).get("players", {})
+
+
 def event_stats(db: Session, user: User, storage: Storage, event_id: str) -> dict | None:
-    """Aggregate per-player stats over the event's videos (time-weighted is simplified)."""
+    """Aggregate stats over the event's videos; assigned players are summed."""
     event = events_repo.get_event(db, user.id, event_id)
     if event is None:
         return None
@@ -29,14 +38,18 @@ def event_stats(db: Session, user: User, storage: Storage, event_id: str) -> dic
         if not stats_path.exists():
             continue
         data = json.loads(stats_path.read_text())
-        for track_id, player_stats in data.get("players", {}).items():
-            if track_id not in players:
-                players[track_id] = dict(player_stats)
-                players[track_id]["videos"] = 1
+        for key, player_stats in data.get("players", {}).items():
+            if player_stats.get("number") is not None:
+                if key not in players:
+                    players[key] = dict(player_stats)
+                    players[key]["videos"] = 1
+                else:
+                    players[key]["distance_m"] += player_stats.get("distance_m", 0.0)
+                    players[key]["sprints"] += player_stats.get("sprints", 0)
+                    players[key]["videos"] += 1
             else:
-                players[track_id]["distance_m"] += player_stats.get("distance_m", 0.0)
-                players[track_id]["sprints"] += player_stats.get("sprints", 0)
-                players[track_id]["videos"] += 1
+                # Unassigned tracks stay per-video and are not summed.
+                players[f"{video.id}:{key}"] = dict(player_stats)
         rallies.extend(data.get("rallies", []))
 
     return {
@@ -50,17 +63,31 @@ def event_stats(db: Session, user: User, storage: Storage, event_id: str) -> dic
 def player_stats(
     db: Session, user: User, storage: Storage, player_id: str, event_ids: list[str] | None
 ) -> dict:
-    """Per-player stats across events. Player→track assignment is wired in M7."""
-    return {"player_id": player_id, "event_ids": event_ids or [], "events": []}
+    """Per-player stats across events, keyed by the player's (team, number)."""
+    player = db.get(Player, player_id)
+    if player is None or player.owner_id != user.id:
+        return {"player_id": player_id, "number": None, "events": []}
+
+    key = f"player:{player.team_id}:{player.number}"
+    events: list[dict] = []
+    for event_id in event_ids or []:
+        event = events_repo.get_event(db, user.id, event_id)
+        if event is None:
+            continue
+        for video in videos_repo.list_videos(db, user.id, event_id):
+            entry = _load_players(storage, video).get(key)
+            if entry:
+                events.append({"event_id": event_id, "stats": entry})
+    return {"player_id": player_id, "number": player.number, "events": events}
 
 
 def compare(
     db: Session, user: User, storage: Storage, team_id: str | None, event_ids: list[str] | None
 ) -> dict:
-    """Cross-event comparison (SPEC §5.10): per-track stats across the selected events."""
+    """Cross-event comparison of assigned players only (SPEC §5.10)."""
     selected = event_ids or []
     events: list[dict] = []
-    per_track: dict[str, dict[str, dict]] = {}
+    per_player: dict[str, dict[str, dict]] = {}
 
     for event_id in selected:
         event = events_repo.get_event(db, user.id, event_id)
@@ -68,15 +95,13 @@ def compare(
             continue
         events.append({"id": event.id, "title": event.title})
         for video in videos_repo.list_videos(db, user.id, event_id):
-            stats_path = storage.path_for(f"{video.storage_dir}/stats.json")
-            if not stats_path.exists():
-                continue
-            data = json.loads(stats_path.read_text())
-            for track_id, stats in data.get("players", {}).items():
-                per_track.setdefault(track_id, {})[event_id] = stats
+            for key, stats in _load_players(storage, video).items():
+                if stats.get("number") is None:
+                    continue  # unassigned tracks are not compared across videos
+                per_player.setdefault(key, {})[event_id] = stats
 
     players: list[dict] = []
-    for track_id, by_event in per_track.items():
+    for key, by_event in per_player.items():
         distances = [s.get("distance_per_min", 0.0) for s in by_event.values()]
         speeds = [s.get("max_speed_mps", 0.0) for s in by_event.values()]
         zones: dict[str, list[float]] = {}
@@ -84,9 +109,12 @@ def compare(
             for zone, value in stats.get("zones_pct", {}).items():
                 zones.setdefault(str(zone), []).append(value)
 
+        first = next(iter(by_event.values()))
         players.append(
             {
-                "track_id": track_id,
+                "key": key,
+                "label": first.get("label", key),
+                "number": first.get("number"),
                 "avg_distance_per_min": sum(distances) / len(distances) if distances else 0.0,
                 "max_speed_mps": max(speeds) if speeds else 0.0,
                 "sprints": sum(s.get("sprints", 0) for s in by_event.values()),
