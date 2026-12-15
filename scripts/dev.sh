@@ -25,7 +25,8 @@ cleanup() {
 trap cleanup INT TERM EXIT
 
 # `exec` replaces the subshell so $! is the real server process (clean Ctrl+C).
-(cd backend && exec ./.venv/bin/uvicorn volleytrack.main:app --reload --host 127.0.0.1 --port 8000) &
+# Watch only src/: watching backend/ includes .venv (torch, ultralytics) and burns CPU.
+(cd backend && exec ./.venv/bin/uvicorn volleytrack.main:app --reload --reload-dir src --host 127.0.0.1 --port 8000) &
 API_PID=$!
 
 (cd backend && exec ./.venv/bin/python -m volleytrack.worker) &

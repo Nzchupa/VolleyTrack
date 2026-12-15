@@ -149,8 +149,10 @@ cmd_stop() {
 case "${1:-}" in
   setup) cmd_setup ;;
   api)
+    # No --reload here: this launcher is for using the app. The reload watcher
+    # watches backend/ incl. .venv (torch, ultralytics); seen at ~67 % CPU while idle on WSL.
     run_service api backend \
-      .venv/bin/uvicorn volleytrack.main:app --reload --host 127.0.0.1 --port 8000 ;;
+      .venv/bin/uvicorn volleytrack.main:app --host 127.0.0.1 --port 8000 ;;
   worker) run_service worker backend .venv/bin/python -m volleytrack.worker ;;
   frontend) need node "section 2, nvm"; run_service frontend frontend node_modules/.bin/vite ;;
   wait) cmd_wait ;;

@@ -9,6 +9,7 @@ DE: Kamerabewegungs-Prüfung (SPEC §5.3).
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -92,50 +93,64 @@ def detect_camera_motion(
     sample_interval_s: float = 2.0,
     threshold_px: float = 6.0,
     min_consecutive: int = 2,
+    progress_callback: Callable[[int, int], None] | None = None,
 ) -> list[CameraMotionSegment]:
-    """Detect camera-motion segments by matching samples to the calibration frame."""
+    """Detect camera-motion segments by matching samples to the calibration frame.
+
+    Reads the video once, front to back (``grab`` skips decoding to an image); seeking
+    per sample is ~100× slower on long-GOP H.264. ``progress_callback(frame_idx, total)``
+    is called per sample and may raise to stop early.
+    DE: Kamerabewegung durch Abgleich mit dem Kalibrier-Frame; Video wird einmal
+    sequenziell gelesen (Suchen ist bei H.264 ~100× langsamer).
+    """
     cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
         raise ValueError(f"could not open video {video_path}")
 
-    def grab(frame_idx: int) -> np.ndarray | None:
-        cap.set(cv2.CAP_PROP_POS_FRAMES, frame_idx)
-        ok, frame = cap.read()
-        if not ok:
-            return None
-        return cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-
     try:
-        reference = grab(calibration_frame_idx)
-        if reference is None:
-            return []
         total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-        mask = _court_interior_mask(homography, reference.shape)
-        ref_keypoints, ref_descriptors = _orb_features(reference, mask)
-
         sample_stride = max(1, round(fps * sample_interval_s))
+        sample_set = set(range(calibration_frame_idx + sample_stride, total_frames, sample_stride))
+
+        reference = None
+        ref_keypoints = ref_descriptors = None
         segments: list[CameraMotionSegment] = []
         run_start = None
         run_count = 0
         run_peak = 0.0
 
-        for frame_idx in range(calibration_frame_idx + sample_stride, total_frames, sample_stride):
-            sample = grab(frame_idx)
-            if sample is None:
-                break
-            shift = _shift_px_from_ref(ref_keypoints, ref_descriptors, sample)
-            if shift > threshold_px:
-                if run_count == 0:
-                    run_start = frame_idx
-                run_count += 1
-                run_peak = max(run_peak, shift)
-            else:
-                if run_start is not None and run_count >= min_consecutive:
-                    segments.append(CameraMotionSegment(run_start, frame_idx, run_peak))
-                run_start = None
-                run_count = 0
-                run_peak = 0.0
+        frame_idx = 0
+        while cap.grab():
+            if frame_idx == calibration_frame_idx:
+                ok, frame = cap.retrieve()
+                if not ok:
+                    return []
+                reference = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+                mask = _court_interior_mask(homography, reference.shape)
+                ref_keypoints, ref_descriptors = _orb_features(reference, mask)
+            elif frame_idx in sample_set and reference is not None:
+                ok, frame = cap.retrieve()
+                if not ok:
+                    break
+                sample = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+                shift = _shift_px_from_ref(ref_keypoints, ref_descriptors, sample)
+                if shift > threshold_px:
+                    if run_count == 0:
+                        run_start = frame_idx
+                    run_count += 1
+                    run_peak = max(run_peak, shift)
+                else:
+                    if run_start is not None and run_count >= min_consecutive:
+                        segments.append(CameraMotionSegment(run_start, frame_idx, run_peak))
+                    run_start = None
+                    run_count = 0
+                    run_peak = 0.0
+                if progress_callback is not None:
+                    progress_callback(frame_idx, total_frames)
+            frame_idx += 1
 
+        if reference is None:
+            return []
         if run_start is not None and run_count >= min_consecutive:
             segments.append(CameraMotionSegment(run_start, total_frames, run_peak))
 

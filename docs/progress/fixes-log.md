@@ -102,6 +102,24 @@ To enable FKs: add `PRAGMA foreign_keys=ON` in `configure_sqlite`, and (optional
 migration that adds the same rules as `ON DELETE CASCADE / SET NULL` plus a one-off cleanup of
 orphans that older versions left behind — the cleanup deletes rows, so it needs the owner's OK.
 
+## Postprocess "hangs" (owner's 124 s GoPro clip, 74k boxes)
+
+Not a hang: the worker used ~10 cores for 15+ minutes. Team colour sampling read up to 30 frames
+per raw track with a seek each (`cap.set(POS_FRAMES)` + `read`). On a 1080p H.264 proxy a seek
+decodes from the previous keyframe: measured ~0.29 s per seek vs ~0.002 s per frame read in order.
+With hundreds of raw tracks that is thousands of seeks (hours). Benchmark on a 20 s 1080p clip,
+200 tracks: old 7.6 s per track (≈25 min), new 2.2 s for all 200.
+
+- `sample_jersey_colors` and `detect_camera_motion` now plan the frames they need and read the
+  video once, front to back (`grab`, decode to an image only for planned frames).
+- Postprocess reports stages with progress: camera motion (0–40 %), filtering, positions,
+  team colours (55–100 %); cancel works during the video passes.
+- Worker crash from the log (`PendingRollbackError` after a deleted job row): the job id is read
+  once up front and the session is rolled back before logging.
+- Idle CPU of the `uvicorn` reloader (~67 % on WSL): the Windows launcher no longer uses
+  `--reload`; `dev.sh` watches only `src/`. Not reproduced here (cloud Linux shows ~1 %), so this
+  is the likely cause, not a proven one.
+
 ## Assumptions
 
 - Item 5 keys players by `player:<team_id>:<number>` internally; the frontend renders the `label`
@@ -111,6 +129,6 @@ orphans that older versions left behind — the cleanup deletes rows, so it need
 ## How to verify
 
 ```bash
-cd backend && uv run ruff check . && uv run ruff format --check . && uv run pytest -q   # 105 passed
+cd backend && uv run ruff check . && uv run ruff format --check . && uv run pytest -q   # 108 passed
 cd ../frontend && pnpm lint && pnpm typecheck && pnpm test && pnpm build               # all pass
 ```

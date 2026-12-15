@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import json
 import logging
+import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Protocol
 
@@ -84,6 +86,10 @@ class LocalGPUProcessor:
                 job.finished_at = utcnow()
             db.commit()
             return
+        # Read the id once: after a rollback the instance is expired, and if its row was
+        # deleted any attribute access raises.
+        # DE: ID einmal lesen: nach einem Rollback ist die Instanz abgelaufen.
+        job_id, job_kind = job.id, job.kind
         try:
             handler(db, job, video)
             # Re-check so a cancel during the run is not overwritten.
@@ -93,12 +99,12 @@ class LocalGPUProcessor:
                 job.progress = 1.0
                 job.finished_at = utcnow()
         except JobCancelled:
-            logger.info("job %s (%s) stopped: cancelled or deleted", job.id, job.kind)
+            logger.info("job %s stopped: cancelled or deleted", job_id)
             db.rollback()
         except Exception as exc:  # noqa: BLE001 - record any failure on the job row
-            logger.exception("job %s (%s) failed", job.id, job.kind)
+            logger.exception("job %s (%s) failed", job_id, job_kind)
             db.rollback()
-            if self._stored_status(db, job) == "running":
+            if self._stored_status(db, job_id) == "running":
                 job.status = "failed"
                 job.error = str(exc)
                 job.finished_at = utcnow()
@@ -107,7 +113,7 @@ class LocalGPUProcessor:
                 # DE: Den Fehler auch am Video anzeigen, nicht nur in der Warteschlange.
                 video.status = "failed"
         finally:
-            self._commit_unless_deleted(db, job)
+            self._commit_unless_deleted(db, job_id)
 
     def _check_cancelled(self, db: Session, job: Job) -> None:
         """Stop a long handler early once the job was cancelled or its video deleted.
@@ -118,19 +124,50 @@ class LocalGPUProcessor:
             raise JobCancelled(job.id)
 
     @staticmethod
-    def _commit_unless_deleted(db: Session, job: Job) -> None:
+    def _commit_unless_deleted(db: Session, job_id: str) -> None:
         """Commit, unless the job/video rows were deleted meanwhile (then drop changes).
 
-        DE: Committen, außer die Job-/Video-Zeilen wurden inzwischen gelöscht.
+        Takes the id, not the instance: after a failed flush any attribute access raises
+        PendingRollbackError (the crash in the worker log).
+        DE: Committen, außer die Zeilen wurden gelöscht. Nimmt die ID, nicht die Instanz,
+        denn nach einem fehlgeschlagenen Flush löst jeder Attributzugriff einen Fehler aus.
         """
         try:
             db.commit()
         except StaleDataError:
-            logger.info("job %s: rows deleted during processing; changes dropped", job.id)
             db.rollback()
+            logger.info("job %s: rows deleted during processing; changes dropped", job_id)
+
+    def _stage_progress(
+        self, db: Session, job: Job, stage: str, start: float, end: float
+    ) -> Callable[[int, int], None]:
+        """Progress callback for one stage: maps ``done/total`` into ``[start, end]``.
+
+        Commits at most about once per second and stops the job when it was cancelled.
+        DE: Fortschritts-Callback für eine Phase; committet höchstens ~1×/s und stoppt
+        den Job, wenn er abgebrochen wurde.
+        """
+        last = 0.0
+
+        def report(done: int, total: int) -> None:
+            nonlocal last
+            now = time.monotonic()
+            if now - last < 1.0 and done < total:
+                return
+            last = now
+            self._check_cancelled(db, job)
+            fraction = min(1.0, done / total) if total else 0.0
+            job.progress = start + (end - start) * fraction
+            job.stage = f"{stage} {int(fraction * 100)}%"
+            db.commit()
+
+        job.progress = start
+        job.stage = stage
+        db.commit()
+        return report
 
     @staticmethod
-    def _stored_status(db: Session, job: Job) -> str | None:
+    def _stored_status(db: Session, job: Job | str) -> str | None:
         """Read the committed status without discarding pending changes on ``job``.
 
         ``db.refresh(job)`` would throw away unflushed changes (stage, status) because
@@ -138,7 +175,8 @@ class LocalGPUProcessor:
         DE: Den gespeicherten Status lesen, ohne ausstehende Änderungen an ``job`` zu
         verwerfen (``refresh`` würde sie bei autoflush=False verwerfen).
         """
-        return db.scalar(select(Job.status).where(Job.id == job.id))
+        job_id = job if isinstance(job, str) else job.id
+        return db.scalar(select(Job.status).where(Job.id == job_id))
 
     def _path(self, video: Video, key: str) -> Path:
         return self.storage.path_for(f"{video.storage_dir}/{key}")
@@ -205,7 +243,6 @@ class LocalGPUProcessor:
         )
 
     def _process_postprocess(self, db: Session, job: Job, video: Video) -> None:
-        job.stage = "post-processing"
         calibration = db.scalar(select(Calibration).where(Calibration.video_id == video.id))
         if calibration is None:
             raise ValueError("video is not calibrated")
@@ -214,11 +251,16 @@ class LocalGPUProcessor:
         fps = video.fps or 25.0
         rows = pq.read_table(self._path(video, "tracks_raw.parquet")).to_pylist()
 
-        segments = self._detect_camera_motion(db, video, calibration, fps)
-        self._check_cancelled(db, job)
+        # Stages and their share of the progress bar (the two video passes dominate).
+        # DE: Phasen und ihr Anteil am Fortschrittsbalken (die Videodurchläufe dominieren).
+        segments = self._detect_camera_motion(
+            db, video, calibration, fps, self._stage_progress(db, job, "camera motion", 0.0, 0.4)
+        )
+        self._stage_progress(db, job, "filtering tracks", 0.4, 0.45)
         filtered = filter_tracks(rows, homography=homography, fps=fps)
         edits = track_edits_service.non_undone_edits(db, video.id)
         edited = apply_edits(filtered.kept_rows, edits)
+        self._stage_progress(db, job, "positions", 0.45, 0.55)
         positions = compute_positions(
             edited,
             homography=homography,
@@ -230,16 +272,22 @@ class LocalGPUProcessor:
         tracks_service.populate_tracks(
             db, video, self.storage, hidden_track_nos=set(filtered.hidden_track_nos)
         )
-        self._assign_teams(db, video)
+        self._assign_teams(db, video, self._stage_progress(db, job, "team colours", 0.55, 1.0))
 
     def _detect_camera_motion(
-        self, db: Session, video: Video, calibration: Calibration, fps: float
+        self,
+        db: Session,
+        video: Video,
+        calibration: Calibration,
+        fps: float,
+        progress: Callable[[int, int], None] | None = None,
     ):
         segments = detect_camera_motion(
             self._path(video, "proxy.mp4"),
             fps=fps,
             calibration_frame_idx=calibration.frame_idx,
             homography=np.array(calibration.homography),
+            progress_callback=progress,
         )
         db.execute(delete(CameraMotion).where(CameraMotion.video_id == video.id))
         for segment in segments:
@@ -253,14 +301,16 @@ class LocalGPUProcessor:
             )
         return segments
 
-    def _assign_teams(self, db: Session, video: Video) -> None:
+    def _assign_teams(
+        self, db: Session, video: Video, progress: Callable[[int, int], None] | None = None
+    ) -> None:
         teams = db.scalars(select(Team).where(Team.owner_id == video.owner_id)).all()
         if len(teams) < 2:
             return
         track_rows = pq.read_table(self._path(video, "tracks_raw.parquet")).to_pylist()
         rows = [{**row, "track_id": str(row["track_no"])} for row in track_rows]
         track_colors = sample_jersey_colors(
-            self._path(video, "proxy.mp4"), rows, fps=video.fps or 25.0
+            self._path(video, "proxy.mp4"), rows, fps=video.fps or 25.0, progress_callback=progress
         )
         team_colors = [
             {
