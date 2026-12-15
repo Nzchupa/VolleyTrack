@@ -6,8 +6,9 @@ DE: Tests für cv/postprocess.py (Filterung + Edits).
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
-from volleytrack.cv.postprocess import apply_edits, filter_tracks, in_play_area
+from volleytrack.cv.postprocess import apply_edits, fill_box_gaps, filter_tracks, in_play_area
 
 
 def _row(track_no: int, frame_idx: int, x1: float, y1: float, x2: float, y2: float) -> dict:
@@ -74,3 +75,30 @@ def test_filter_tracks_duration_uses_time_span_with_stride() -> None:
     short_rows = [_row(2, i, 300, 300, 400, 900) for i in range(0, 20, 2)]
     result = filter_tracks(long_rows + short_rows, homography=h, fps=25.0)
     assert {row["track_no"] for row in result.kept_rows} == {1}
+
+
+def test_fill_box_gaps_interpolates_short_gaps_only() -> None:
+    def row(f: int, x: float, track_no: int = 1) -> dict:
+        return {
+            "frame_idx": f,
+            "t_s": f / 30.0,
+            "track_no": track_no,
+            "x1": x,
+            "y1": 0.0,
+            "x2": x + 10.0,
+            "y2": 20.0,
+            "conf": 0.9,
+        }
+
+    raw = [row(0, 0.0), row(4, 40.0), row(100, 50.0), row(0, 500.0, track_no=2)]
+    snapshot = [dict(r) for r in raw]
+
+    out = fill_box_gaps(raw, max_gap_frames=5)
+
+    assert raw == snapshot  # raw rows untouched
+    track1 = sorted((r for r in out if r["track_no"] == 1), key=lambda r: r["frame_idx"])
+    assert [r["frame_idx"] for r in track1] == [0, 1, 2, 3, 4, 100]  # 95-frame gap stays
+    assert [r["interpolated"] for r in track1] == [False, True, True, True, False, False]
+    assert track1[2]["x1"] == pytest.approx(20.0)
+    assert track1[2]["t_s"] == pytest.approx(2 / 30.0)
+    assert [r["frame_idx"] for r in out if r["track_no"] == 2] == [0]

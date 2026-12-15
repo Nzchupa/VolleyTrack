@@ -96,7 +96,11 @@ class UltralyticsDetector:
         self,
         model_name: str = "yolo11s.pt",
         imgsz: int = 1280,
-        conf: float = 0.25,
+        # Low on purpose: ByteTrack uses boxes between 0.1 and its activation threshold
+        # to keep tracks alive; at 0.25 that second stage never got any boxes.
+        # DE: Absichtlich niedrig: ByteTrack nutzt Boxen zwischen 0.1 und seiner
+        # Aktivierungsschwelle, um Tracks zu halten; bei 0.25 bekam diese Stufe nichts.
+        conf: float = 0.1,
         device: str = "cuda:0",
         half: bool = True,
     ) -> None:

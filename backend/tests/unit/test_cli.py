@@ -50,10 +50,12 @@ def test_vt_track(sample_video, tmp_path) -> None:
     assert tracks_path.exists()
 
 
-def test_full_chain_produces_stats(sample_video, tmp_path) -> None:
-    # FakeDetector → ByteTrack → tracks_raw.
+def test_full_chain_produces_stats(long_sample_video, tmp_path) -> None:
+    # FakeDetector → ByteTrack → tracks_raw. 2 s, because a track's first frames only
+    # confirm it and a 1 s clip would fall under the 1 s minimum track duration.
+    # DE: 2 s, weil die ersten Frames den Track nur bestätigen.
     detections_dir = tmp_path / "detections"
-    detect_video(sample_video, detections_dir, FakeDetector())
+    detect_video(long_sample_video, detections_dir, FakeDetector())
     tracks_path = tmp_path / "tracks_raw.parquet"
     track_video(detections_dir, tracks_path, frame_rate=25.0)
 

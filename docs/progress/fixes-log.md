@@ -135,6 +135,32 @@ With hundreds of raw tracks that is thousands of seeks (hours). Benchmark on a 2
 - Processing ring (`features/jobs/ProcessingRing.tsx`) on each video row: five segments
   proxy → detect → track → postprocess → stats, current stage + percent; jobs poll every 2 s while
   something runs. Video row now wraps on narrow screens.
+## Boxes lose players and flicker (owner's screen recording, 15.12)
+
+Seen on stills from the recording only. Causes found and fixed:
+
+- **Draw rate (main visible cause).** The player redrew boxes only on `timeupdate`, which fires
+  ~4× per second, so boxes jumped and trailed the players. Now drawn on every presented frame
+  (`requestVideoFrameCallback`, fallback `requestAnimationFrame`); frame = `floor(t·fps)`, not
+  `round`; a missing frame holds the previous boxes for ≤ 2 frames; the next 20 s window is
+  prefetched 5 s before the edge (boxes vanished while it loaded); boxes are mapped into the
+  letterboxed picture (non-16:9 videos were shifted).
+- **Detector conf 0.25 = ByteTrack threshold.** ByteTrack keeps tracks alive with boxes between
+  0.1 and its activation threshold, but the detector dropped them all. Detector conf is now 0.1;
+  new tracks still need conf ≥ 0.35.
+- **ByteTrack settings in seconds:** lost-track buffer 2 s (was 1 s), a track is confirmed after
+  0.1 s (no one-frame ghost boxes), frames with no boxes are fed as empty frames (lost tracks did
+  not age, Kalman skipped time).
+- **Overlay fills gaps on read:** per track, gaps ≤ 1 s are linearly interpolated and drawn dashed
+  (`[track_id, x1, y1, x2, y2, interpolated]`). `tracks_raw.parquet` is not changed.
+
+Needs **re-processing** ("Обробити") for the detector/tracker changes; the frontend and the gap
+filling work on already processed videos.
+
+Inherent / not fixed here: far-court players are small after the wide GoPro lens (ultralytics
+misses some of them at imgsz 1280; `accurate` preset helps), players fully hidden behind others at
+the net for > 2 s get a new id (merge in the track editor), the overlay shows raw ids and ignores
+track edits (SPEC applies edits on read — follow-up), spectators beside the court get boxes too.
 
 ## Assumptions
 
