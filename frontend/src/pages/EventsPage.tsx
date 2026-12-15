@@ -72,6 +72,7 @@ export default function EventsPage() {
     mutationFn: (id: string) => eventsApi.remove(id),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['events'] })
+      queryClient.invalidateQueries({ queryKey: ['jobs'] })
       toast.success(t('common.deleted'))
     },
     onError: (error) => toast.error(error.message),
@@ -156,7 +157,7 @@ export default function EventsPage() {
               <button type="button" onClick={() => openEdit(event)} className="rounded-md p-1 hover:bg-accent" aria-label={t('common.edit')}>
                 <Pencil size={16} />
               </button>
-              <button type="button" onClick={() => remove.mutate(event.id)} className="rounded-md p-1 hover:bg-accent" aria-label={t('common.delete')}>
+              <button type="button" onClick={() => window.confirm(t('confirm.deleteEvent')) && remove.mutate(event.id)} className="rounded-md p-1 hover:bg-accent" aria-label={t('common.delete')}>
                 <Trash2 size={16} />
               </button>
             </Card>

@@ -5,9 +5,10 @@ DE: Team- und Spieler-Services (dünne Orchestrierung über Repositories).
 
 from __future__ import annotations
 
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from volleytrack.db.models import Player, Team, User
+from volleytrack.db.models import Event, Player, Rally, Team, Track, User
 from volleytrack.db.repositories import players as players_repo
 from volleytrack.db.repositories import teams as teams_repo
 
@@ -29,7 +30,36 @@ def update_team(db: Session, user: User, team_id: str, **fields) -> Team | None:
 
 
 def delete_team(db: Session, user: User, team_id: str) -> bool:
-    return teams_repo.delete_team(db, user.id, team_id)
+    """Delete a team and its players; references to them are cleared, not deleted.
+
+    Events, tracks and rallies stay; they just lose the team/player link (stats keep
+    their numbers until the stats job runs again).
+    DE: Team und seine Spieler löschen; Verweise darauf werden geleert, nicht gelöscht.
+    """
+    team = teams_repo.get_team(db, user.id, team_id)
+    if team is None:
+        return False
+    player_ids = list(
+        db.scalars(select(Player.id).where(Player.team_id == team.id, Player.owner_id == user.id))
+    )
+    if player_ids:
+        db.execute(update(Track).where(Track.player_id.in_(player_ids)).values(player_id=None))
+    db.execute(
+        update(Track).where(Track.team_id == team.id).values(team_id=None, team_confidence=None)
+    )
+    db.execute(update(Rally).where(Rally.serving_team_id == team.id).values(serving_team_id=None))
+    for column in (Event.team_a_id, Event.team_b_id):
+        db.execute(
+            update(Event)
+            .where(Event.owner_id == user.id, column == team.id)
+            .values({column.key: None})
+        )
+    db.execute(
+        Player.__table__.delete().where(Player.team_id == team.id, Player.owner_id == user.id)
+    )
+    db.delete(team)
+    db.commit()
+    return True
 
 
 def list_players(db: Session, user: User, team_id: str) -> list[Player] | None:
@@ -45,4 +75,14 @@ def create_player(db: Session, user: User, team_id: str, number: int) -> Player 
 
 
 def delete_player(db: Session, user: User, player_id: str) -> bool:
-    return players_repo.delete_player(db, user.id, player_id)
+    """Delete a player; their tracks become unassigned (team colour stays).
+
+    DE: Spieler löschen; seine Tracks werden wieder „nicht zugeordnet“.
+    """
+    player = players_repo.get_player(db, user.id, player_id)
+    if player is None:
+        return False
+    db.execute(update(Track).where(Track.player_id == player.id).values(player_id=None))
+    db.delete(player)
+    db.commit()
+    return True

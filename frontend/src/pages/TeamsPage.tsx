@@ -50,6 +50,9 @@ export default function TeamsPage() {
     mutationFn: (id: string) => teamsApi.remove(id),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['teams'] })
+      // Events and tracks lose their link to the team.
+      queryClient.invalidateQueries({ queryKey: ['events'] })
+      queryClient.invalidateQueries({ queryKey: ['tracks'] })
       toast.success(t('common.deleted'))
     },
     onError: (error) => toast.error(error.message),
@@ -97,7 +100,7 @@ export default function TeamsPage() {
               key={team.id}
               team={team}
               onEdit={() => openEdit(team)}
-              onDelete={() => remove.mutate(team.id)}
+              onDelete={() => window.confirm(t('confirm.deleteTeam')) && remove.mutate(team.id)}
             />
           ))}
         </div>
@@ -190,7 +193,11 @@ function TeamCard({ team, onEdit, onDelete }: { team: Team; onEdit: () => void; 
 
   const removePlayer = useMutation({
     mutationFn: (id: string) => playersApi.remove(id),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['players', team.id] }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['players', team.id] })
+      queryClient.invalidateQueries({ queryKey: ['tracks'] })
+    },
+    onError: (error) => toast.error(error.message),
   })
 
   return (
@@ -217,7 +224,7 @@ function TeamCard({ team, onEdit, onDelete }: { team: Team; onEdit: () => void; 
             className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-xs"
           >
             {player.number}
-            <button type="button" onClick={() => removePlayer.mutate(player.id)} aria-label={t('common.delete')}>
+            <button type="button" onClick={() => window.confirm(t('confirm.deletePlayer')) && removePlayer.mutate(player.id)} aria-label={t('common.delete')}>
               <X size={12} />
             </button>
           </span>

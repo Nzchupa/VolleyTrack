@@ -57,6 +57,35 @@ def cancel_job(db: Session, user: User, job_id: str) -> Job | None:
     return job
 
 
+FINISHED_STATUSES = ("done", "failed", "cancelled")
+
+
+def delete_job(db: Session, user: User, job_id: str) -> bool | None:
+    """Remove a finished job from the queue. ``None``: not found; ``False``: still active.
+
+    DE: Einen beendeten Job aus der Warteschlange entfernen.
+    """
+    job = get_job(db, user, job_id)
+    if job is None:
+        return None
+    if job.status not in FINISHED_STATUSES:
+        return False
+    db.delete(job)
+    db.commit()
+    return True
+
+
+def clear_finished_jobs(db: Session, user: User) -> int:
+    """Remove all finished jobs of the user from the queue."""
+    jobs = db.scalars(
+        select(Job).where(Job.owner_id == user.id, Job.status.in_(FINISHED_STATUSES))
+    ).all()
+    for job in jobs:
+        db.delete(job)
+    db.commit()
+    return len(jobs)
+
+
 def retry_job(db: Session, user: User, job_id: str) -> Job | None:
     job = get_job(db, user, job_id)
     if job is None:
@@ -98,7 +127,10 @@ def _is_ready(db: Session, job: Job) -> bool:
         .order_by(Job.created_at.desc())
         .limit(1)
     )
-    return predecessor is not None and predecessor.status == "done"
+    # No predecessor row (e.g. finished jobs were cleared from the queue, then an edit
+    # queued postprocess + stats): nothing to wait for. Missing inputs fail the job.
+    # DE: Kein Vorgänger (z. B. beendete Jobs entfernt): nichts abzuwarten.
+    return predecessor is None or predecessor.status == "done"
 
 
 def claim_next_job(db: Session) -> Job | None:

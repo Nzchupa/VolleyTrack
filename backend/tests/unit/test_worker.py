@@ -266,3 +266,65 @@ def test_stats_job_rallies_and_serving_team(factory, tmp_path, kind) -> None:
     stats = json.loads(storage.path_for(f"{video.storage_dir}/stats.json").read_text())
     assert [r["source"] for r in stats["rallies"]] == sources
     session.close()
+
+
+@pytest.mark.parametrize("action", ["cancel", "delete"])
+def test_detect_stops_when_job_cancelled_or_video_deleted(
+    factory, tmp_path, monkeypatch, action
+) -> None:
+    # Regression: cancelling a running job only changed the row; detection kept the
+    # GPU busy until the end. Deleting the video crashed the worker on commit.
+    # DE: Regression: Abbruch stoppte die Erkennung nicht; Löschen ließ den Worker abstürzen.
+    from volleytrack.core.storage import LocalStorage
+    from volleytrack.cv.detect import DetectionSummary
+    from volleytrack.services import videos as videos_service
+    from volleytrack.worker import processor as processor_module
+
+    storage = LocalStorage(tmp_path / "storage")
+    calls: list[int] = []
+
+    def fake_detect(*_args, progress_callback, **_kwargs):
+        other = factory()  # the API acts in its own session
+        if action == "cancel":
+            job_row = other.scalar(select(Job).where(Job.kind == "detect"))
+            jobs_service.cancel_job(other, other.scalar(select(User)), job_row.id)
+        else:
+            videos_service.remove_video(other, storage, other.scalar(select(Video)))
+            other.commit()
+        other.close()
+        for frame in range(1, 4):
+            calls.append(frame)
+            progress_callback(frame, 3)
+        return DetectionSummary(frames_processed=3, total_frames=3, detections=3, elapsed_s=1.0)
+
+    monkeypatch.setattr(processor_module, "UltralyticsDetector", lambda **_: object())
+    monkeypatch.setattr(processor_module, "detect_video", fake_detect)
+    session = factory()
+    video = session.scalar(select(Video))
+    user = session.scalar(select(User))
+    jobs_service.enqueue_process(session, user, video.id, "balanced")
+    detect = session.scalar(select(Job).where(Job.kind == "detect"))
+    detect.status = "running"
+    session.commit()
+
+    processor_module.LocalGPUProcessor(storage).process(session, detect)  # must not raise
+    session.close()
+
+    assert calls == [1]  # stopped at the first progress check
+    session = factory()
+    if action == "cancel":
+        statuses = {j.kind: j.status for j in session.scalars(select(Job))}
+        assert statuses["detect"] == "cancelled"
+        assert statuses["track"] == "cancelled"
+    else:
+        assert session.scalars(select(Job)).all() == []
+    session.close()
+
+
+def test_run_worker_survives_a_crashing_processor(factory) -> None:
+    class Boom:
+        def process(self, db, job) -> None:
+            raise RuntimeError("boom")
+
+    _add_job(factory, "detect")
+    run_worker(Boom(), once=True, session_factory=factory)  # must not raise

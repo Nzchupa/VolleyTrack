@@ -39,6 +39,7 @@ def _out(rally) -> dict:
         "frame_start": rally.frame_start,
         "frame_end": rally.frame_end,
         "source": rally.source,
+        "serving_team_id": rally.serving_team_id,
     }
 
 

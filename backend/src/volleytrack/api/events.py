@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from volleytrack.api import schemas
 from volleytrack.core.auth import get_current_user
+from volleytrack.core.storage import Storage, get_storage
 from volleytrack.db.models import User
 from volleytrack.db.session import get_db
 from volleytrack.services import events as events_service
@@ -21,6 +22,7 @@ router = APIRouter(tags=["events"])
 
 Db = Annotated[Session, Depends(get_db)]
 CurrentUser = Annotated[User, Depends(get_current_user)]
+StorageDep = Annotated[Storage, Depends(get_storage)]
 
 
 @router.get("/events", response_model=list[schemas.EventOut])
@@ -61,6 +63,6 @@ def update_event(event_id: str, payload: schemas.EventUpdate, db: Db, user: Curr
 
 
 @router.delete("/events/{event_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_event(event_id: str, db: Db, user: CurrentUser) -> None:
-    if not events_service.delete_event(db, user, event_id):
+def delete_event(event_id: str, db: Db, user: CurrentUser, storage: StorageDep) -> None:
+    if not events_service.delete_event(db, user, storage, event_id):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "event not found")

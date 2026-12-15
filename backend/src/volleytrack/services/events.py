@@ -9,8 +9,11 @@ from datetime import date
 
 from sqlalchemy.orm import Session
 
+from volleytrack.core.storage import Storage
 from volleytrack.db.models import Event, User
 from volleytrack.db.repositories import events as events_repo
+from volleytrack.db.repositories import videos as videos_repo
+from volleytrack.services import videos as videos_service
 
 
 def list_events(
@@ -39,5 +42,16 @@ def update_event(db: Session, user: User, event_id: str, **fields) -> Event | No
     return events_repo.update_event(db, user.id, event_id, **fields)
 
 
-def delete_event(db: Session, user: User, event_id: str) -> bool:
-    return events_repo.delete_event(db, user.id, event_id)
+def delete_event(db: Session, user: User, storage: Storage, event_id: str) -> bool:
+    """Delete an event with all its videos (files, jobs, tracks, rallies …).
+
+    DE: Ereignis mit allen Videos (Dateien, Jobs, Tracks, Ballwechsel …) löschen.
+    """
+    event = events_repo.get_event(db, user.id, event_id)
+    if event is None:
+        return False
+    for video in videos_repo.list_videos(db, user.id, event_id):
+        videos_service.remove_video(db, storage, video)
+    db.delete(event)
+    db.commit()
+    return True

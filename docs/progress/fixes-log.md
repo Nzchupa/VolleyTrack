@@ -60,15 +60,47 @@ B. **Detect "done" with `0 frames @ 0.0 fps`** — the resume heuristic (`last_f
 
 ## Known issues / not done
 
-- **SQLite `foreign_keys=ON`** is deferred: no FK has `ON DELETE`, and deleting an event/video/team
-  just removes the row today. Turning enforcement on would make those deletes fail (500) until the
-  delete paths cascade (jobs, tracks, track_edits, rallies, calibration, camera_motion, players).
-  That needs a decision on what deleting a team/event should remove (user data) — ask the owner.
+- **SQLite `foreign_keys=ON`** is still off, but the delete paths no longer leave dangling rows
+  (see "Delete paths" below; tests pass with enforcement on). Switching it on is the next step.
 - SPEC §5.8 "rally detection can be enabled manually per video" for trainings needs a new column;
   not added (schema change). Trainings get manual rallies only.
 - `serving_team_id` is not resolved for merged tracks (`m<N>` ids) — no single raw track behind them.
 - `job.stage` texts ("detecting 120/3000", "N frames @ X fps") are still English from the backend.
 - ByteTrack still is not fed frames that had zero detections (documented limitation in `track.py`).
+
+## Delete paths (owner report: "deleting does not work")
+
+Checked end to end (button → API → DB → files). What was wrong:
+
+- **Queue**: no way to remove a job at all; cancelling a *running* job only changed the row while
+  detection kept the GPU busy to the end; deleting a video while its job ran crashed the worker.
+- **Event delete**: removed only the event row. Videos, jobs, tracks, rallies and all files stayed;
+  the jobs kept showing (and running) in the queue. On the event page the deleted event also stayed
+  in the events list until reload (query not invalidated).
+- **Video delete**: removed files, but jobs/tracks/edits/rallies/calibration/camera-motion rows stayed.
+- **Team / player delete**: left `events.team_a/b_id`, `tracks.team_id/player_id`,
+  `rallies.serving_team_id` pointing at nothing; team players stayed.
+- **Track editor delete**: worked in the DB (track hidden), but the list showed the track unchanged.
+- **Delete media**: left queued jobs that then failed without the proxy.
+- No confirmation before deleting events, videos, teams, players.
+
+### Cascade rules (implemented in services; proposed for `ON DELETE` when FKs are enabled)
+
+| Deleted | Removed with it | Cleared (set NULL) |
+|---|---|---|
+| Event | its videos (and everything a video removes), files | — |
+| Video | jobs, tracks, track_edits, rallies, calibration, camera_motion, files | — |
+| Team | its players | events.team_a_id/team_b_id, tracks.team_id (+confidence), tracks.player_id of its players, rallies.serving_team_id |
+| Player | — | tracks.player_id |
+| Job (finished only) | — | — |
+| Media only | original, proxy, thumb, calib frame; open jobs cancelled | — |
+
+Teams/players are a library and survive event deletion. Stats JSON written before a team/player
+delete keeps the old keys until the stats job runs again.
+
+To enable FKs: add `PRAGMA foreign_keys=ON` in `configure_sqlite`, and (optionally) an Alembic
+migration that adds the same rules as `ON DELETE CASCADE / SET NULL` plus a one-off cleanup of
+orphans that older versions left behind — the cleanup deletes rows, so it needs the owner's OK.
 
 ## Assumptions
 
@@ -79,6 +111,6 @@ B. **Detect "done" with `0 frames @ 0.0 fps`** — the resume heuristic (`last_f
 ## How to verify
 
 ```bash
-cd backend && uv run ruff check . && uv run ruff format --check . && uv run pytest -q   # 90 passed
+cd backend && uv run ruff check . && uv run ruff format --check . && uv run pytest -q   # 105 passed
 cd ../frontend && pnpm lint && pnpm typecheck && pnpm test && pnpm build               # all pass
 ```

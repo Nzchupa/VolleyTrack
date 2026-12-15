@@ -8,11 +8,22 @@ from __future__ import annotations
 from pathlib import Path
 from typing import BinaryIO
 
+from sqlalchemy import delete, update
 from sqlalchemy.orm import Session
 
 from volleytrack.core.storage import Storage
 from volleytrack.cv.ingest import ffprobe
-from volleytrack.db.models import Job, User, Video, new_uuid
+from volleytrack.db.models import (
+    Calibration,
+    CameraMotion,
+    Job,
+    Rally,
+    Track,
+    TrackEdit,
+    User,
+    Video,
+    new_uuid,
+)
 from volleytrack.db.repositories import events as events_repo
 from volleytrack.db.repositories import videos as videos_repo
 
@@ -96,19 +107,51 @@ def update_video(db: Session, user: User, video_id: str, **fields) -> Video | No
     return videos_repo.update_video(db, user.id, video_id, **fields)
 
 
+# Rows that belong to exactly one video and go with it (SPEC §4.2: deleting a video
+# removes its media, derived data and history).
+# DE: Zeilen, die genau einem Video gehören und mit ihm gelöscht werden.
+VIDEO_CHILD_MODELS = (Job, Track, TrackEdit, Rally, Calibration, CameraMotion)
+
+
+def remove_video(db: Session, storage: Storage, video: Video) -> None:
+    """Delete a video with its files and child rows. The caller commits.
+
+    Child rows are removed explicitly because the schema has no ON DELETE rules; a job
+    the worker is running notices the missing row and stops (see worker/processor.py).
+    DE: Video samt Dateien und Kindzeilen löschen; der Aufrufer committet.
+    """
+    storage.delete_tree(video.storage_dir)
+    for model in VIDEO_CHILD_MODELS:
+        db.execute(delete(model).where(model.video_id == video.id))
+    db.delete(video)
+    # Flush now so the video row is gone before a parent (event) row is deleted.
+    # DE: Jetzt flushen, damit das Video vor dem Eltern-Ereignis gelöscht ist.
+    db.flush()
+
+
 def delete_video(db: Session, user: User, storage: Storage, video_id: str) -> bool:
     video = videos_repo.get_video(db, user.id, video_id)
     if video is None:
         return False
-    storage.delete_tree(video.storage_dir)
-    return videos_repo.delete_video(db, user.id, video_id)
+    remove_video(db, storage, video)
+    db.commit()
+    return True
 
 
 def delete_media(db: Session, user: User, storage: Storage, video_id: str) -> Video | None:
-    """Remove the media files but keep statistics (SPEC §4.2)."""
+    """Remove the media files but keep statistics (SPEC §4.2).
+
+    Queued/running jobs of the video are cancelled: without the proxy they would fail.
+    DE: Mediendateien löschen, Statistik behalten; offene Jobs des Videos abbrechen.
+    """
     video = videos_repo.get_video(db, user.id, video_id)
     if video is None:
         return None
+    db.execute(
+        update(Job)
+        .where(Job.video_id == video.id, Job.status.in_(["queued", "running"]))
+        .values(status="cancelled", error="media deleted")
+    )
     for key in (
         original_key(video),
         proxy_key(video),

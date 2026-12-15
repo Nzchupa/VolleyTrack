@@ -44,6 +44,20 @@ def cancel_job(job_id: str, db: Db, user: CurrentUser):
     return job
 
 
+@router.delete("/jobs/{job_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_job(job_id: str, db: Db, user: CurrentUser) -> None:
+    result = jobs_service.delete_job(db, user, job_id)
+    if result is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "job not found")
+    if result is False:
+        raise HTTPException(status.HTTP_409_CONFLICT, "cancel the job before removing it")
+
+
+@router.post("/jobs/clear-finished")
+def clear_finished_jobs(db: Db, user: CurrentUser) -> dict:
+    return {"removed": jobs_service.clear_finished_jobs(db, user)}
+
+
 @router.post("/jobs/{job_id}/retry", response_model=schemas.JobOut)
 def retry_job(job_id: str, db: Db, user: CurrentUser):
     job = jobs_service.retry_job(db, user, job_id)
