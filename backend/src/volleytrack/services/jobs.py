@@ -5,6 +5,8 @@ DE: Job-Services: Abfrage, Claim, Abbruch, Retry und das Anlegen der Verarbeitun
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
@@ -12,6 +14,10 @@ from volleytrack.db.models import Job, User, utcnow
 from volleytrack.db.repositories import videos as videos_repo
 
 PROCESSING_KINDS = ("detect", "track", "postprocess", "stats")
+PREDECESSOR = {
+    PROCESSING_KINDS[i]: PROCESSING_KINDS[i - 1] for i in range(1, len(PROCESSING_KINDS))
+}
+UPSTREAM_FAILED = "upstream failed"
 
 
 def list_jobs(db: Session, user: User, *, status: str | None = None) -> list[Job]:
@@ -25,12 +31,28 @@ def get_job(db: Session, user: User, job_id: str) -> Job | None:
     return db.scalar(select(Job).where(Job.id == job_id, Job.owner_id == user.id))
 
 
+def cancel_downstream(db: Session, job: Job, *, error: str = UPSTREAM_FAILED) -> int:
+    """Cancel the later jobs of the same chain (same video, created after ``job``)."""
+    later = db.scalars(
+        select(Job).where(
+            Job.video_id == job.video_id,
+            Job.created_at > job.created_at,
+            Job.status.in_(["queued", "running"]),
+        )
+    ).all()
+    for downstream in later:
+        downstream.status = "cancelled"
+        downstream.error = error
+    return len(later)
+
+
 def cancel_job(db: Session, user: User, job_id: str) -> Job | None:
     job = get_job(db, user, job_id)
     if job is None:
         return None
     if job.status in ("queued", "running"):
         job.status = "cancelled"
+        cancel_downstream(db, job)
         db.commit()
     return job
 
@@ -43,13 +65,57 @@ def retry_job(db: Session, user: User, job_id: str) -> Job | None:
         job.status = "queued"
         job.error = None
         job.progress = 0.0
+        downstream = db.scalars(
+            select(Job).where(
+                Job.video_id == job.video_id,
+                Job.created_at > job.created_at,
+                Job.status == "cancelled",
+                Job.error == UPSTREAM_FAILED,
+            )
+        ).all()
+        for item in downstream:
+            item.status = "queued"
+            item.error = None
+            item.progress = 0.0
         db.commit()
     return job
 
 
+def _is_ready(db: Session, job: Job) -> bool:
+    """A chain job is ready only when its predecessor of the same video is done."""
+    if job.kind == "proxy":
+        return True
+    predecessor_kind = PREDECESSOR.get(job.kind)
+    if predecessor_kind is None:
+        return True  # detect has no predecessor in the chain
+    predecessor = db.scalar(
+        select(Job)
+        .where(
+            Job.video_id == job.video_id,
+            Job.kind == predecessor_kind,
+            Job.created_at < job.created_at,
+        )
+        .order_by(Job.created_at.desc())
+        .limit(1)
+    )
+    return predecessor is not None and predecessor.status == "done"
+
+
 def claim_next_job(db: Session) -> Job | None:
-    """Atomically claim the oldest queued job."""
-    job = db.scalar(select(Job).where(Job.status == "queued").order_by(Job.created_at).limit(1))
+    """Atomically claim the next runnable job, preferring proxy jobs over GPU jobs."""
+    job = db.scalar(
+        select(Job)
+        .where(Job.status == "queued", Job.kind == "proxy")
+        .order_by(Job.created_at)
+        .limit(1)
+    )
+    if job is None:
+        for candidate in db.scalars(
+            select(Job).where(Job.status == "queued", Job.kind != "proxy").order_by(Job.created_at)
+        ):
+            if _is_ready(db, candidate):
+                job = candidate
+                break
     if job is None:
         return None
     result = db.execute(
@@ -78,13 +144,15 @@ def enqueue_process(db: Session, user: User, video_id: str, preset: str) -> None
     video = videos_repo.get_video(db, user.id, video_id)
     if video is None:
         return None
-    for kind in PROCESSING_KINDS:
+    base = utcnow()
+    for index, kind in enumerate(PROCESSING_KINDS):
         db.add(
             Job(
                 owner_id=user.id,
                 video_id=video_id,
                 kind=kind,
                 preset=preset if kind in ("detect", "track") else None,
+                created_at=base + timedelta(microseconds=index),
             )
         )
     db.commit()

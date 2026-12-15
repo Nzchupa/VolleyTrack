@@ -27,6 +27,7 @@ from volleytrack.cv.rallies import activity_signal, detect_rallies
 from volleytrack.cv.stats import compute_stats
 from volleytrack.cv.track import track_video
 from volleytrack.db.models import Calibration, Job, Video, utcnow
+from volleytrack.services import jobs as jobs_service
 from volleytrack.services import rallies as rallies_service
 from volleytrack.services import tracks as tracks_service
 from volleytrack.services.videos import original_key
@@ -45,27 +46,39 @@ class LocalGPUProcessor:
     def process(self, db: Session, job: Job) -> None:
         video = db.get(Video, job.video_id)
         if video is None:
-            job.status = "failed"
-            job.error = "video not found"
-            job.finished_at = utcnow()
+            db.refresh(job)
+            if job.status == "running":
+                job.status = "failed"
+                job.error = "video not found"
+                job.finished_at = utcnow()
             db.commit()
             return
         handler = getattr(self, f"_process_{job.kind}", None)
         if handler is None:
-            job.status = "failed"
-            job.error = f"unknown job kind: {job.kind}"
-            job.finished_at = utcnow()
+            db.refresh(job)
+            if job.status == "running":
+                job.status = "failed"
+                job.error = f"unknown job kind: {job.kind}"
+                job.finished_at = utcnow()
             db.commit()
             return
         try:
             handler(db, job, video)
-            job.status = "done"
-            job.progress = 1.0
+            # Re-check so a cancel during the run is not overwritten.
+            db.refresh(job)
+            if job.status == "running":
+                job.status = "done"
+                job.progress = 1.0
         except Exception as exc:  # noqa: BLE001 - record any failure on the job row
-            job.status = "failed"
-            job.error = str(exc)
+            db.refresh(job)
+            if job.status == "running":
+                job.status = "failed"
+                job.error = str(exc)
+                jobs_service.cancel_downstream(db, job)
         finally:
-            job.finished_at = utcnow()
+            db.refresh(job)
+            if job.status in ("done", "failed"):
+                job.finished_at = utcnow()
             db.commit()
 
     def _path(self, video: Video, key: str) -> Path:
