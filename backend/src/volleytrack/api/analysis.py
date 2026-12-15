@@ -18,6 +18,8 @@ from volleytrack.cv.stats import heatmap as compute_heatmap
 from volleytrack.db.models import Track, User, Video
 from volleytrack.db.session import get_db
 from volleytrack.services import analysis as analysis_service
+from volleytrack.services import identities as identities_service
+from volleytrack.services import track_edits as track_edits_service
 from volleytrack.services import tracks as tracks_service
 from volleytrack.services import videos as videos_service
 
@@ -37,10 +39,23 @@ def _video_or_404(db: Session, user: User, video_id: str) -> Video:
 
 @router.get("/videos/{video_id}/overlay")
 def overlay(
-    video_id: str, from_s: float, to_s: float, db: Db, user: CurrentUser, storage: StorageDep
+    video_id: str,
+    from_s: float,
+    to_s: float,
+    db: Db,
+    user: CurrentUser,
+    storage: StorageDep,
+    kp: bool = False,
 ):
     video = _video_or_404(db, user, video_id)
-    data = analysis_service.overlay(storage, video, from_s=from_s, to_s=to_s)
+    data = analysis_service.overlay(
+        storage,
+        video,
+        from_s=from_s,
+        to_s=to_s,
+        keypoints=kp,
+        track_info=identities_service.track_info(db, storage, video),
+    )
     if data is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "tracks not ready")
     return data
@@ -51,17 +66,26 @@ def positions(
     video_id: str, from_s: float, to_s: float, db: Db, user: CurrentUser, storage: StorageDep
 ):
     video = _video_or_404(db, user, video_id)
-    data = analysis_service.positions_window(storage, video, from_s=from_s, to_s=to_s)
+    data = analysis_service.positions_window(
+        storage,
+        video,
+        from_s=from_s,
+        to_s=to_s,
+        track_info=identities_service.track_info(db, storage, video),
+        edits=track_edits_service.non_undone_edits(db, video.id),
+    )
     if data is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "positions not ready")
     return data
 
 
 @router.get("/videos/{video_id}/tracks")
-def list_tracks(video_id: str, db: Db, user: CurrentUser):
+def list_tracks(video_id: str, db: Db, user: CurrentUser, storage: StorageDep):
     tracks = tracks_service.list_tracks(db, user, video_id)
     if tracks is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "video not found")
+    video = _video_or_404(db, user, video_id)
+    info = identities_service.track_info(db, storage, video)
     from volleytrack.db.models import Player
 
     player_ids = {t.player_id for t in tracks if t.player_id}
@@ -81,6 +105,8 @@ def list_tracks(video_id: str, db: Db, user: CurrentUser):
             "team_confidence": t.team_confidence,
             "player_id": t.player_id,
             "number": numbers.get(t.player_id),
+            "identity": info.get(t.track_no, {}).get("identity"),
+            "label": info.get(t.track_no, {}).get("label", f"#{t.track_no}"),
         }
         for t in tracks
     ]

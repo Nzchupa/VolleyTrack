@@ -177,7 +177,8 @@ def serve_formation(positions: list[dict], rallies: list, *, fps: float) -> list
 def compute_stats(positions: list[dict], *, fps: float, track_meta: dict | None = None) -> dict:
     """Aggregate stats, keyed by player (team + number) where assigned, else by track.
 
-    ``track_meta`` maps a track id to ``{"team_id", "number"}``. Assigned tracks use a
+    ``track_meta`` maps a track id to ``{"team_id", "number"}`` or, for tracks only
+    stitched into a slot, ``{"team_id", "identity"}``. Assigned tracks use a
     stable player key so the same player can be summed across videos; unassigned tracks
     keep a per-video track key.
     DE: Statistiken nach Spieler (Team + Nummer) gruppiert, sonst nach Track.
@@ -194,9 +195,17 @@ def compute_stats(positions: list[dict], *, fps: float, track_meta: dict | None 
         assignment = meta.get(track_id) or {}
         team_id = assignment.get("team_id")
         number = assignment.get("number")
+        identity = assignment.get("identity")
         if team_id is not None and number is not None:
             key = f"player:{team_id}:{number}"
             info.setdefault(key, {"team_id": team_id, "number": number, "label": f"№{number}"})
+        elif identity:
+            # A stitched slot (e.g. "A3") without a number yet: one player per video.
+            # DE: Ein verbundener Slot (z. B. "A3") ohne Nummer: ein Spieler pro Video.
+            key = f"slot:{identity}"
+            info.setdefault(
+                key, {"team_id": team_id, "number": None, "label": identity, "identity": identity}
+            )
         else:
             key = f"track:{track_id}"
             info.setdefault(key, {"team_id": None, "number": None, "label": f"#{track_id}"})

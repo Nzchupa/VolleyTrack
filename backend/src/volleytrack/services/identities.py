@@ -1,0 +1,193 @@
+"""Player identities ("slots" such as A3) and display labels for tracks (SPEC §5.6a).
+
+The automatic stitching result is a derived file (``identities.json``, rewritten by each
+postprocess run); manual ``identity`` edits from the track edit log are applied on read.
+Labels shown in the UI: jersey number if assigned, else the slot, else the raw track number.
+DE: Spieler-Identitäten („Slots“ wie A3) und Anzeige-Labels für Tracks. Die automatische
+Zuordnung ist eine abgeleitete Datei; manuelle ``identity``-Edits werden beim Lesen
+angewendet. Label: Rückennummer, sonst Slot, sonst Roh-Tracknummer.
+"""
+
+from __future__ import annotations
+
+import json
+from collections import defaultdict
+
+import numpy as np
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from volleytrack.core.storage import Storage
+from volleytrack.cv.identity import (
+    TEAM_CAPACITY,
+    apply_identity_edits,
+    make_tracklets,
+    stitch_identities,
+)
+from volleytrack.cv.postprocess import foot_points
+from volleytrack.cv.rallies import base_track_no
+from volleytrack.db.models import Player, Team, Track, Video
+from volleytrack.services import track_edits as track_edits_service
+
+IDENTITIES_FILE = "identities.json"
+
+
+def _path(storage: Storage, video: Video):
+    return storage.path_for(f"{video.storage_dir}/{IDENTITIES_FILE}")
+
+
+def team_prefixes(db: Session, team_ids: set[str]) -> dict[str, str]:
+    """Letters per team: "my team" first, then by name (A, B, C, …).
+
+    DE: Buchstaben je Team: „meine Mannschaft“ zuerst, dann nach Name.
+    """
+    teams = db.scalars(select(Team).where(Team.id.in_(team_ids))).all() if team_ids else []
+    ordered = sorted(teams, key=lambda team: (not team.is_mine, team.name.lower(), team.id))
+    return {team.id: chr(ord("A") + i) for i, team in enumerate(ordered)}
+
+
+def compute_identities(
+    db: Session, video: Video, storage: Storage, rows: list[dict], homography: np.ndarray
+) -> dict[int, str]:
+    """Stitch the kept, visible tracks of ``video`` into slots and write ``identities.json``.
+
+    ``rows`` are raw track rows after filtering (play area, min duration). Hidden tracks
+    (referees, deleted, merged away) are left out.
+    DE: Gefilterte, sichtbare Tracks zu Slots verbinden und ``identities.json`` schreiben.
+    """
+    tracks = {t.track_no: t for t in db.scalars(select(Track).where(Track.video_id == video.id))}
+    by_track: dict[int, list[dict]] = defaultdict(list)
+    for row in rows:
+        track = tracks.get(int(row["track_no"]))
+        if track is not None and not track.hidden:
+            by_track[int(row["track_no"])].append(row)
+    for track_rows in by_track.values():
+        track_rows.sort(key=lambda r: int(r["frame_idx"]))
+
+    xy = {no: foot_points(track_rows, homography) for no, track_rows in by_track.items()}
+    groups = {no: tracks[no].team_id for no in by_track}
+    tracklets = make_tracklets(by_track, xy, groups)
+
+    team_ids = {g for g in groups.values() if g}
+    teams = {t.id: t for t in db.scalars(select(Team).where(Team.id.in_(team_ids)))}
+    # 6 on court, +1 when the team has a separate libero colour.
+    # DE: 6 auf dem Feld, +1 wenn das Team eine eigene Libero-Farbe hat.
+    capacity = {
+        team_id: (TEAM_CAPACITY if team.color_libero else TEAM_CAPACITY - 1)
+        for team_id, team in teams.items()
+    }
+    identities = stitch_identities(
+        tracklets, group_labels=team_prefixes(db, team_ids), capacity=capacity
+    )
+    _path(storage, video).write_text(
+        json.dumps({str(no): label for no, label in sorted(identities.items())}, indent=1)
+    )
+    return identities
+
+
+def load_identities(db: Session, storage: Storage, video: Video) -> dict[int, str]:
+    """Automatic slots with manual ``identity`` edits applied (empty if not computed yet)."""
+    path = _path(storage, video)
+    auto = (
+        {int(no): label for no, label in json.loads(path.read_text()).items()}
+        if path.exists()
+        else {}
+    )
+    return apply_identity_edits(auto, track_edits_service.non_undone_edits(db, video.id))
+
+
+def track_info(db: Session, storage: Storage, video: Video) -> dict[int, dict]:
+    """Raw track number → ``{label, identity, number, team_id}`` for the UI.
+
+    ``label`` is the jersey number if assigned, else the slot (e.g. "A3"), else "#<no>".
+    DE: Roh-Tracknummer → Anzeige-Infos; Label = Nummer, sonst Slot, sonst "#<Nr>".
+    """
+    identities = load_identities(db, storage, video)
+    tracks = db.scalars(select(Track).where(Track.video_id == video.id)).all()
+    player_ids = {t.player_id for t in tracks if t.player_id}
+    players = (
+        {p.id: p for p in db.scalars(select(Player).where(Player.id.in_(player_ids)))}
+        if player_ids
+        else {}
+    )
+    info: dict[int, dict] = {}
+    for track in tracks:
+        player = players.get(track.player_id) if track.player_id else None
+        identity = identities.get(track.track_no)
+        number = player.number if player else None
+        info[track.track_no] = {
+            "label": str(number) if number is not None else identity or f"#{track.track_no}",
+            "identity": identity,
+            "number": number,
+            "team_id": player.team_id if player else track.team_id,
+        }
+    return info
+
+
+def resolve_track_no(track_id: str, edits: list[dict]) -> int | None:
+    """Raw track number behind a positions ``track_id`` ("12", "12a", or "m3" from a merge).
+
+    ``apply_edits`` numbers merge and split results with one shared counter, so "m3" is
+    the third merge/split edit; its first track stands for the merged track.
+    DE: Roh-Tracknummer hinter einer ``track_id`` ("12", "12a" oder "m3" aus einem Merge).
+    """
+    no = base_track_no(track_id)
+    if no is not None:
+        return no
+    counter = 0
+    for edit in edits:
+        if edit.get("op") in ("merge", "split"):
+            counter += 1
+            if edit["op"] == "merge" and f"m{counter}" == track_id and edit.get("track_nos"):
+                return int(edit["track_nos"][0])
+    return None
+
+
+def assign_slot(
+    db: Session,
+    user,
+    *,
+    video_id: str,
+    identity: str,
+    team_id: str,
+    number: int,
+    from_frame: int | None = None,
+    storage: Storage,
+) -> list[int] | None:
+    """Assign (team, number) to every track of a slot, optionally from ``from_frame`` on.
+
+    ``from_frame`` models a substitution: tracks of the slot that start at or after it get
+    the new number, earlier ones keep theirs. Returns the assigned track numbers.
+    DE: (Team, Nummer) allen Tracks eines Slots zuordnen, optional ab ``from_frame``
+    (Auswechslung). Liefert die zugeordneten Tracknummern.
+    """
+    from volleytrack.db.repositories import videos as videos_repo
+
+    video = videos_repo.get_video(db, user.id, video_id)
+    if video is None:
+        return None
+    identities = load_identities(db, storage, video)
+    track_nos = sorted(no for no, label in identities.items() if label == identity)
+    if from_frame is not None:
+        starts = {
+            t.track_no: t.frame_from
+            for t in db.scalars(select(Track).where(Track.video_id == video_id))
+        }
+        track_nos = [no for no in track_nos if starts.get(no, -1) >= from_frame]
+    assigned: list[int] = []
+    for no in track_nos:
+        track = track_edits_service.assign_track(
+            db,
+            user,
+            video_id=video_id,
+            track_no=no,
+            team_id=team_id,
+            number=number,
+            refresh=False,
+        )
+        if track is None:
+            return None
+        assigned.append(no)
+    if assigned:
+        track_edits_service.enqueue_refresh(db, user, video_id=video_id)
+    return assigned

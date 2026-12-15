@@ -82,3 +82,26 @@ def test_compute_stats_merges_tracks_of_one_player() -> None:
     assert player["track_ids"] == ["4", "9"]
     assert player["track_id"] == "4"
     assert result["players"]["track:5"]["track_id"] == "5"
+
+
+def test_compute_stats_groups_unassigned_tracks_by_slot() -> None:
+    from volleytrack.cv.stats import compute_stats
+
+    def pos(track_id: str, f: int) -> dict:
+        return {
+            "frame_idx": f,
+            "t_s": f / 10.0,
+            "track_id": track_id,
+            "x_m": 1.0 + 0.1 * f,
+            "y_m": 1.0,
+            "speed_mps": 1.0,
+            "visible": True,
+            "interpolated": False,
+        }
+
+    positions = [pos("1", f) for f in range(10)] + [pos("2", f) for f in range(20, 30)]
+    meta = {"1": {"team_id": "t", "identity": "A3"}, "2": {"team_id": "t", "identity": "A3"}}
+    result = compute_stats(positions, fps=10.0, track_meta=meta)
+    assert list(result["players"]) == ["slot:A3"]
+    player = result["players"]["slot:A3"]
+    assert player["label"] == "A3" and player["track_ids"] == ["1", "2"]

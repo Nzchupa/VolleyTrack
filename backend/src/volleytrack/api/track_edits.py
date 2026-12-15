@@ -12,14 +12,17 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from volleytrack.core.auth import get_current_user
+from volleytrack.core.storage import Storage, get_storage
 from volleytrack.db.models import User
 from volleytrack.db.session import get_db
+from volleytrack.services import identities as identities_service
 from volleytrack.services import track_edits as edits_service
 
 router = APIRouter(tags=["track-edits"])
 
 Db = Annotated[Session, Depends(get_db)]
 CurrentUser = Annotated[User, Depends(get_current_user)]
+StorageDep = Annotated[Storage, Depends(get_storage)]
 
 
 class TrackEditCreate(BaseModel):
@@ -28,8 +31,40 @@ class TrackEditCreate(BaseModel):
 
 
 @router.post("/videos/{video_id}/track-edits", status_code=status.HTTP_201_CREATED)
-def add_edit(video_id: str, payload: TrackEditCreate, db: Db, user: CurrentUser):
+def add_edit(
+    video_id: str, payload: TrackEditCreate, db: Db, user: CurrentUser, storage: StorageDep
+):
     try:
+        if payload.op == "assign_slot":
+            # Number for a whole stitched slot (e.g. "A3"); ``from_frame`` = substitution.
+            # DE: Nummer für einen ganzen Slot; ``from_frame`` = Auswechslung.
+            from_frame = payload.payload.get("from_frame")
+            assigned = identities_service.assign_slot(
+                db,
+                user,
+                video_id=video_id,
+                identity=str(payload.payload["identity"]),
+                team_id=payload.payload["team_id"],
+                number=int(payload.payload["number"]),
+                from_frame=int(from_frame) if from_frame is not None else None,
+                storage=storage,
+            )
+            if assigned is None:
+                raise HTTPException(status.HTTP_404_NOT_FOUND, "video, team or track not found")
+            return {"op": "assign_slot", "track_nos": assigned}
+
+        if payload.op == "identity":
+            edit = edits_service.set_identity(
+                db,
+                user,
+                video_id=video_id,
+                track_no=int(payload.payload["track_no"]),
+                identity=str(payload.payload["identity"]),
+            )
+            if edit is None:
+                raise HTTPException(status.HTTP_404_NOT_FOUND, "video or track not found")
+            return {"id": edit.id, "op": "identity"}
+
         if payload.op == "assign":
             track = edits_service.assign_track(
                 db,

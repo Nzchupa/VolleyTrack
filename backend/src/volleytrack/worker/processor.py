@@ -44,6 +44,7 @@ from volleytrack.db.models import (
     Video,
     utcnow,
 )
+from volleytrack.services import identities as identities_service
 from volleytrack.services import jobs as jobs_service
 from volleytrack.services import rallies as rallies_service
 from volleytrack.services import track_edits as track_edits_service
@@ -273,7 +274,14 @@ class LocalGPUProcessor:
         tracks_service.populate_tracks(
             db, video, self.storage, hidden_track_nos=set(filtered.hidden_track_nos)
         )
-        self._assign_teams(db, video, self._stage_progress(db, job, "team colours", 0.55, 1.0))
+        self._assign_teams(db, video, self._stage_progress(db, job, "team colours", 0.55, 0.98))
+        # Stitch tracklets into stable player slots (needs the team of each track).
+        # DE: Tracklets zu stabilen Spieler-Slots verbinden (braucht das Team je Track).
+        self._stage_progress(db, job, "player identities", 0.98, 1.0)
+        db.flush()
+        identities_service.compute_identities(
+            db, video, self.storage, filtered.kept_rows, homography
+        )
 
     def _detect_camera_motion(
         self,
@@ -388,7 +396,7 @@ class LocalGPUProcessor:
             if no is None:
                 continue
             meta = track_meta.get(str(no))
-            team_id = meta["team_id"] if meta else colour_team.get(no)
+            team_id = (meta or {}).get("team_id") or colour_team.get(no)
             if team_id:
                 mapping[track_id] = team_id
         return mapping
@@ -405,9 +413,17 @@ class LocalGPUProcessor:
             if player_ids
             else {}
         )
+        identities = identities_service.load_identities(db, self.storage, video)
         meta: dict[str, dict] = {}
         for track in tracks:
             if track.player_id and track.player_id in players:
                 team_id, number = players[track.player_id]
                 meta[str(track.track_no)] = {"team_id": team_id, "number": number}
+            elif track.track_no in identities:
+                # Unassigned tracks of one slot are one (still unnamed) player.
+                # DE: Nicht zugeordnete Tracks eines Slots sind ein (noch namenloser) Spieler.
+                meta[str(track.track_no)] = {
+                    "team_id": track.team_id,
+                    "identity": identities[track.track_no],
+                }
         return meta
