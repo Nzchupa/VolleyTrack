@@ -63,11 +63,13 @@ jobs           id, owner_id, video_id, kind ('proxy'|'detect'|'track'|'postproce
 tracks         id, video_id, track_no INT, frame_from INT, frame_to INT,
                team_id NULL, team_confidence REAL NULL, player_id NULL,
                origin ('raw'|'split'|'merged'), hidden BOOL
-track_edits    id, video_id, op ('assign'|'merge'|'split'|'delete'|'restore'),
+track_edits    id, video_id, op ('assign'|'merge'|'split'|'delete'|'restore'|'identity'),
                payload JSON, undone BOOL default false, created_at
 rallies        id, video_id, frame_start INT, frame_end INT, source ('auto'|'manual'),
                serving_team_id NULL, deleted BOOL
 camera_motion  id, video_id, frame_start INT, frame_end INT, shift_px REAL
+lineups        id, owner_id, video_id, team_id, from_frame INT (set start, 0 = video start),
+               zones JSON {"1".."6": number}, libero INT NULL   (D32, §5.6b)
 settings       owner_id, key, value JSON, PK(owner_id, key)
 ```
 
@@ -203,6 +205,19 @@ new number from a frame on (`assign_slot` with `from_frame`).
 Display label everywhere (overlay, minimap, editor): jersey number if assigned, else the slot,
 else `#<track_no>`. Stats group unassigned tracks of one slot into one per-video player `slot:A3`.
 
+### 5.6b Starting lineup → slot numbers
+The owner enters a lineup per team (and per set: `from_frame` = set start): jersey number for zones
+1–6 and the libero. On save (and on "Застосувати" after re-processing):
+1. Lineup frame = first non-deleted rally starting at/after `from_frame`, else `from_frame` + 1 s.
+2. Slot position = median court position of its tracks within ±0.5 s; a slot belongs to the team
+   most of its tracks got by jersey colour.
+3. The team's half = median y of its slots (net y = 9). Zone centres: front row 2-3-4 at 1.5 m
+   from the net, back row 1-6-5 at 6 m; right = +x on the near half, mirrored on the far half.
+   Slots ↔ zones by minimum total distance (Hungarian); more than six slots → the six closest win.
+4. Each matched slot gets its zone's number via `assign_slot`, limited to tracks starting in
+   `[from_frame, next lineup's from_frame)`. Zones with no slot are reported back.
+The libero number is stored; the libero slot is not detected automatically (assign it on the map).
+
 ### 5.7 Post-processing (positions in metres)
 Applied on read of raw tracks + `track_edits`:
 1. Apply edits (assign/merge/split/delete) to get final tracks.
@@ -314,6 +329,8 @@ Overlay response format (`?kp=true` adds keypoints as a 7th element: 34 ints `[x
 (`interpolated` = 1 for boxes filled on read inside track gaps ≤ 1 s, drawn dashed) with
 track metadata sent once per response: `tracks: {track_id: {label, identity, number, team_id}}`.
 `/positions` returns the same `tracks` map keyed by its track ids (plus `track_no`).
+Lineups: `GET/POST /videos/{id}/lineups` (POST saves + applies, returns `applied: {frame, slots,
+missing_zones}`), `POST /lineups/{id}/apply`, `DELETE /lineups/{id}`.
 Track edits also accept `assign_slot {identity, team_id, number, from_frame?}` and
 `identity {track_no, identity}`.
 

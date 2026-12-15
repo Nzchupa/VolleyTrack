@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 
 import { videosApi } from '@/lib/api'
+import { LineupPanel } from './LineupPanel'
 import { Minimap } from './Minimap'
 import { Timeline } from './Timeline'
 import { VideoPlayer } from './VideoPlayer'
@@ -27,7 +28,10 @@ export function PlayerView({ videoId }: { videoId: string }) {
           onSeek={(time) => setSeekTo((prev) => ({ t: time, n: (prev?.n ?? 0) + 1 }))}
         />
       </div>
-      <Minimap videoId={videoId} fps={fps} currentTime={currentTime} />
+      <div className="space-y-3">
+        <Minimap videoId={videoId} fps={fps} currentTime={currentTime} />
+        <LineupPanel videoId={videoId} fps={fps} currentTime={currentTime} />
+      </div>
     </div>
   )
 }

@@ -185,6 +185,14 @@ Needs **re-processing** (new model is downloaded on first run, ~20 MB for `s`).
 Known issues: long absences (timeouts, players leaving the frame) can land in a wrong slot — fix
 with "Перенести в слот" in the editor; substitutions are not detected automatically.
 
+## Starting lineup (owner's request, 15.12)
+
+- New `lineups` table + migration `b7c1d2e3f4a5` (D32, SPEC §5.6b). Panel "Стартова розстановка"
+  under the court map: team, numbers in a 4-3-2 / 5-6-1 grid, libero, "Новий сет з поточного
+  моменту". Saving assigns numbers to the slots standing in those zones at the first rally.
+- Limits: the libero slot is not found automatically; a slot whose track starts before a set
+  start keeps the earlier set's number for that track; after re-processing press "Застосувати".
+
 ## Assumptions
 
 - Item 5 keys players by `player:<team_id>:<number>` internally; the frontend renders the `label`

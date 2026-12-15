@@ -408,3 +408,37 @@ export const calibrationApi = {
       method: 'POST',
     }),
 }
+
+export interface Lineup {
+  id: string
+  video_id: string
+  team_id: string
+  from_frame: number
+  zones: Record<string, number>
+  libero: number | null
+}
+
+export interface LineupApplied {
+  frame: number
+  slots: Record<string, { zone: number; number: number }>
+  missing_zones: string[]
+}
+
+export interface LineupInput {
+  team_id: string
+  from_frame: number
+  zones: Record<string, number | null>
+  libero: number | null
+}
+
+export const lineupsApi = {
+  list: (videoId: string) => request<Lineup[]>(`/videos/${videoId}/lineups`),
+  save: (videoId: string, data: LineupInput) =>
+    request<Lineup & { applied: LineupApplied }>(`/videos/${videoId}/lineups`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  apply: (id: string) =>
+    request<Lineup & { applied: LineupApplied }>(`/lineups/${id}/apply`, { method: 'POST' }),
+  remove: (id: string) => request<void>(`/lineups/${id}`, { method: 'DELETE' }),
+}
