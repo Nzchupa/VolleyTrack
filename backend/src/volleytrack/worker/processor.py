@@ -6,6 +6,7 @@ DE: Processor-Schnittstelle und der lokale GPU-Prozessor.
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 from typing import Protocol
 
@@ -34,6 +35,8 @@ from volleytrack.services import rallies as rallies_service
 from volleytrack.services import track_edits as track_edits_service
 from volleytrack.services import tracks as tracks_service
 from volleytrack.services.videos import original_key
+
+logger = logging.getLogger("volleytrack.worker")
 
 
 class Processor(Protocol):
@@ -73,6 +76,7 @@ class LocalGPUProcessor:
                 job.status = "done"
                 job.progress = 1.0
         except Exception as exc:  # noqa: BLE001 - record any failure on the job row
+            logger.exception("job %s (%s) failed", job.id, job.kind)
             db.refresh(job)
             if job.status == "running":
                 job.status = "failed"
