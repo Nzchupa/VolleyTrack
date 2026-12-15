@@ -90,6 +90,7 @@ data/
    ├─ detections/checkpoint.json
    ├─ tracks_raw.parquet                      tracker output, immutable
    ├─ team_colors.parquet                     per-track colour samples
+   ├─ identities.json                         derived: raw track_no → player slot (e.g. "A3")
    ├─ positions.parquet                       derived: metres, smoothed (recomputable)
    └─ stats.json                              derived cache (recomputable)
 ```
@@ -103,9 +104,10 @@ statistics remain.
 
 ### 4.3 Parquet schemas
 
-- `detections/part-*.parquet`: `frame_idx i32, t_s f64, x1 f32, y1 f32, x2 f32, y2 f32, conf f32`
-  (pixel coords of the proxy, class = person only).
-- `tracks_raw.parquet`: `frame_idx i32, t_s f64, track_no i32, x1, y1, x2, y2 f32, conf f32`.
+- `detections/part-*.parquet`: `frame_idx i32, t_s f64, x1 f32, y1 f32, x2 f32, y2 f32, conf f32,
+  kp fixed_list<f32, 51>?` (pixel coords of the proxy, class = person only; `kp` = 17 COCO body
+  keypoints `[x, y, conf] × 17` from the pose model, null for box-only detectors/old videos).
+- `tracks_raw.parquet`: `frame_idx i32, t_s f64, track_no i32, x1, y1, x2, y2 f32, conf f32, kp`.
 - `positions.parquet`: `frame_idx i32, t_s f64, track_id str, x_m f32, y_m f32, speed_mps f32,
   visible bool, interpolated bool` — after edits applied, filtering, interpolation, smoothing.
 
@@ -145,15 +147,17 @@ A video goes through jobs in order: `proxy → (user calibrates) → detect → 
 
 ### 5.4 Detection (GPU, resumable)
 - `Detector` protocol: `detect(frames: list[np.ndarray]) -> list[Detections]`, person class only.
-- `UltralyticsDetector(model_name, imgsz, conf=0.25, device='cuda:0', half=True)`.
+- `UltralyticsDetector(model_name, imgsz, conf=0.1, device='cuda:0', half=True)`. Pose models
+  (D30): one pass returns the person box and 17 keypoints. conf 0.1 feeds ByteTrack's low-score
+  association (new tracks still need ≥ 0.35).
 - Presets (model names must be verified against the installed ultralytics version; use the newest
   stable detection family available, e.g. YOLO11 or YOLO26):
 
 | Preset | Model | imgsz | Frame stride | Use |
 |---|---|---|---|---|
-| `fast` | nano | 960 | every 2nd frame | quick look |
-| `balanced` (default) | small | 1280 | every frame | normal use |
-| `accurate` | medium | 1280 | every frame | important matches |
+| `fast` | nano pose (`yolo11n-pose`) | 960 | every 2nd frame | quick look |
+| `balanced` (default) | small pose (`yolo11s-pose`) | 1280 | every frame | normal use |
+| `accurate` | medium pose (`yolo11m-pose`) | 1280 | every frame | important matches |
 
 - Batch frames (batch size 8, adjustable to VRAM 6 GB). Read frames with PyAV in a background thread.
 - Write a Parquet part every 1000 processed frames + `checkpoint.json {last_frame_idx, part_no}`.
@@ -166,18 +170,38 @@ A video goes through jobs in order: `proxy → (user calibrates) → detect → 
 - For stride > 1, positions between processed frames are interpolated later (§5.7).
 
 ### 5.6 Track filtering and team assignment
-- Foot point = bottom-centre of box → court metres via H.
+- Foot point = middle of the visible ankles (keypoint conf ≥ 0.3), else bottom-centre of the box
+  → court metres via H.
 - Keep a track if ≥ 70 % of its foot points lie inside the "play area": court extended by 1.5 m at
   the sides and 6 m behind each end line (servers). Drop tracks shorter than 1.0 s.
 - Tracks whose median position is outside the sidelines within ±2 m of the net line are marked
   `hidden` (likely referees) — the user can restore them.
-- Jersey colour: for up to 30 sampled frames per track, crop the torso (box height 20–50 %, width
+- Jersey colour: for up to 30 sampled frames per track, crop the torso (shoulder–hip rectangle
+  from keypoints, shrunk 20 % / 15 %; fallback: box height 20–50 %, width
   25–75 %), take the median colour in CIELAB, store samples. Track colour = median of samples.
 - Assignment: compare to `color_primary` / `color_libero` of team A and B (ΔE2000). Nearest wins;
   `team_confidence = 1 − d_best / d_second`. If team colours are missing, k-means (k=2) on track colours,
   libero = outlier closest to a cluster with side consistency.
 - Side consistency: during each rally all players of one team are on one side. Use it to fix
   low-confidence assignments (< 0.3). Teams switch sides between sets — never assign by side alone.
+
+### 5.6a Player slots (stable identities)
+ByteTrack starts a new `track_no` after every loss longer than its buffer, so one player becomes
+many tracklets. After team assignment, postprocess stitches the kept, non-hidden tracklets of
+each team into **slots** labelled `<team letter><n>` (A = "my team", then by name; `?` = team
+unknown), numbered by first appearance:
+1. Min-cost matching (Hungarian) of tracklet ends to starts of the same team: allowed when the
+   gap ≤ 8 s, overlap ≤ 0.2 s and the court distance ≤ 6 m/s × gap + 1.5 m; cost = distance
+   between the ends extrapolated by their velocity to the middle of the gap + 0.5 × gap (s);
+   starting a new slot costs 6.
+2. While a team has more slots than its capacity (6, or 7 with a libero colour), merge the two
+   slots with the smallest mean jump at their junctions that never overlap in time.
+Result: `identities.json` (derived, rewritten every postprocess). Manual `identity` edits
+(`{track_no, identity}`) move a track to another or a new slot and are applied on read.
+No appearance re-ID in v1. Substitutions are not detected automatically: the owner gives a slot a
+new number from a frame on (`assign_slot` with `from_frame`).
+Display label everywhere (overlay, minimap, editor): jersey number if assigned, else the slot,
+else `#<track_no>`. Stats group unassigned tracks of one slot into one per-video player `slot:A3`.
 
 ### 5.7 Post-processing (positions in metres)
 Applied on read of raw tracks + `track_edits`:
@@ -285,9 +309,13 @@ GET    /compare                              ?team_id=&event_ids=
 GET/PUT /settings
 ```
 
-Overlay response format: `{fps, frames: [[frame_idx, [[track_id, x1, y1, x2, y2, interpolated], …]], …]}`
+Overlay response format (`?kp=true` adds keypoints as a 7th element: 34 ints `[x0, y0, …]`,
+-1 = not visible): `{fps, frames: [[frame_idx, [[track_id, x1, y1, x2, y2, interpolated], …]], …]}`
 (`interpolated` = 1 for boxes filled on read inside track gaps ≤ 1 s, drawn dashed) with
-track metadata (`team`, `number`, `color`) sent once per response.
+track metadata sent once per response: `tracks: {track_id: {label, identity, number, team_id}}`.
+`/positions` returns the same `tracks` map keyed by its track ids (plus `track_no`).
+Track edits also accept `assign_slot {identity, team_id, number, from_frame?}` and
+`identity {track_no, identity}`.
 
 Errors: RFC 7807-style `{type, title, detail}`; 404 also for objects of other owners.
 

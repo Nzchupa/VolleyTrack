@@ -223,18 +223,28 @@ export interface CalibrationInput {
   near_side_team_id?: string | null
 }
 
-// [track_id, x1, y1, x2, y2, interpolated (0/1, optional for old servers)]
-export type OverlayBox = [string, number, number, number, number, number?]
+// [track_id, x1, y1, x2, y2, interpolated (0/1), keypoints (34 ints, -1 = hidden; only with kp)]
+export type OverlayBox = [string, number, number, number, number, number?, (number[] | null)?]
+
+// Display info per track: label = jersey number, else slot (e.g. "A3"), else "#<raw no>".
+export interface TrackDisplay {
+  label: string
+  identity?: string | null
+  number?: number | null
+  team_id?: string | null
+  track_no?: number | null
+}
 
 export interface OverlayFrame {
   fps: number
   frames: [number, OverlayBox[]][]
-  tracks: Record<string, unknown>
+  tracks: Record<string, TrackDisplay>
 }
 
 export interface PositionsFrame {
   fps: number
   frames: [number, [string, number, number][]][]
+  tracks?: Record<string, TrackDisplay>
 }
 
 export interface Rally {
@@ -247,8 +257,10 @@ export interface Rally {
 }
 
 export const overlayApi = {
-  get: (videoId: string, from_s: number, to_s: number) =>
-    request<OverlayFrame>(`/videos/${videoId}/overlay?from_s=${from_s}&to_s=${to_s}`),
+  get: (videoId: string, from_s: number, to_s: number, keypoints = false) =>
+    request<OverlayFrame>(
+      `/videos/${videoId}/overlay?from_s=${from_s}&to_s=${to_s}${keypoints ? '&kp=true' : ''}`,
+    ),
 }
 
 export const positionsApi = {
@@ -291,6 +303,8 @@ export interface TrackInfo {
   team_confidence: number | null
   player_id: string | null
   number: number | null
+  identity?: string | null
+  label?: string
 }
 
 export const tracksApi = {
@@ -323,6 +337,20 @@ export const tracksApi = {
   undo: (editId: string) =>
     request<{ id: string; op: string; undone: boolean }>(`/track-edits/${editId}/undo`, {
       method: 'POST',
+    }),
+  // Number for every track of a slot; fromFrame = substitution from that frame on.
+  assignSlot: (videoId: string, identity: string, teamId: string, number: number, fromFrame?: number) =>
+    request<{ op: string; track_nos: number[] }>(`/videos/${videoId}/track-edits`, {
+      method: 'POST',
+      body: JSON.stringify({
+        op: 'assign_slot',
+        payload: { identity, team_id: teamId, number, ...(fromFrame != null ? { from_frame: fromFrame } : {}) },
+      }),
+    }),
+  setIdentity: (videoId: string, trackNo: number, identity: string) =>
+    request<{ id: string; op: string }>(`/videos/${videoId}/track-edits`, {
+      method: 'POST',
+      body: JSON.stringify({ op: 'identity', payload: { track_no: trackNo, identity } }),
     }),
 }
 

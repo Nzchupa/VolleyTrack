@@ -162,6 +162,29 @@ misses some of them at imgsz 1280; `accurate` preset helps), players fully hidde
 the net for > 2 s get a new id (merge in the track editor), the overlay shows raw ids and ignores
 track edits (SPEC applies edits on read — follow-up), spectators beside the court get boxes too.
 
+## Skeletons, stable player slots, numbers on the map (owner's requests, 15.12)
+
+- **Pose detection (D30):** presets use `yolo11{n,s,m}-pose.pt`; keypoints are stored in the
+  detection and track Parquet (`kp`, nullable, so old videos still load). Court position uses the
+  ankles, jersey colour the shoulder–hip rectangle; both fall back to the box. Player toggle
+  "Скелети"; keypoints are fetched only when it is on.
+- **Slots (D31, SPEC §5.6a):** `cv/identity.py` stitches tracklets per team into ≤ 6 (+ libero)
+  slots; `identities.json` is derived each postprocess; manual `identity` edits are applied on
+  read. Measured on synthetic 60 s scenes (12 players, 5 random losses of 0.3–3 s each):
+  12 slots, 95–100 % of tracklets in the right slot.
+- **Labels:** overlay, minimap and track editor show the jersey number, else the slot (A3),
+  never the raw tracker number. Click a circle on the minimap → team + number for the whole slot,
+  "Заміна з цього моменту" = the new number only from the current frame on.
+
+Assumptions: team letters A/B follow "my team" first, then name. The pose model's box quality for
+far players is close to the plain detector but not identical (not measured on GPU here). The
+anchor point the owner asked about ("точка на корпусі") is the torso centre
+(`keypoints.torso_center`); ByteTrack still associates by box IoU, its own design.
+
+Needs **re-processing** (new model is downloaded on first run, ~20 MB for `s`).
+Known issues: long absences (timeouts, players leaving the frame) can land in a wrong slot — fix
+with "Перенести в слот" in the editor; substitutions are not detected automatically.
+
 ## Assumptions
 
 - Item 5 keys players by `player:<team_id>:<number>` internally; the frontend renders the `label`
