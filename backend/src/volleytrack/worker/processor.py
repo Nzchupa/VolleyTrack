@@ -71,22 +71,35 @@ class LocalGPUProcessor:
         try:
             handler(db, job, video)
             # Re-check so a cancel during the run is not overwritten.
-            db.refresh(job)
-            if job.status == "running":
+            # DE: Erneut prüfen, damit ein Abbruch während des Laufs nicht überschrieben wird.
+            if self._stored_status(db, job) == "running":
                 job.status = "done"
                 job.progress = 1.0
+                job.finished_at = utcnow()
         except Exception as exc:  # noqa: BLE001 - record any failure on the job row
             logger.exception("job %s (%s) failed", job.id, job.kind)
-            db.refresh(job)
-            if job.status == "running":
+            db.rollback()
+            if self._stored_status(db, job) == "running":
                 job.status = "failed"
                 job.error = str(exc)
-                jobs_service.cancel_downstream(db, job)
-        finally:
-            db.refresh(job)
-            if job.status in ("done", "failed"):
                 job.finished_at = utcnow()
+                jobs_service.cancel_downstream(db, job)
+                # Show the failure on the video too, not only in the queue.
+                # DE: Den Fehler auch am Video anzeigen, nicht nur in der Warteschlange.
+                video.status = "failed"
+        finally:
             db.commit()
+
+    @staticmethod
+    def _stored_status(db: Session, job: Job) -> str | None:
+        """Read the committed status without discarding pending changes on ``job``.
+
+        ``db.refresh(job)`` would throw away unflushed changes (stage, status) because
+        the session has autoflush off.
+        DE: Den gespeicherten Status lesen, ohne ausstehende Änderungen an ``job`` zu
+        verwerfen (``refresh`` würde sie bei autoflush=False verwerfen).
+        """
+        return db.scalar(select(Job.status).where(Job.id == job.id))
 
     def _path(self, video: Video, key: str) -> Path:
         return self.storage.path_for(f"{video.storage_dir}/{key}")
@@ -123,7 +136,19 @@ class LocalGPUProcessor:
             model=cfg.model,
             progress_callback=progress,
         )
-        job.stage = f"{summary.frames_processed} frames @ {summary.processing_fps:.1f} fps"
+        # Never report an empty pass as done: tracking would fail on it later.
+        # DE: Einen leeren Lauf nie als fertig melden, sonst scheitert das Tracking.
+        if summary.frames_done == 0:
+            raise ValueError("detection decoded no frames from the proxy video")
+        if summary.detections == 0:
+            raise ValueError(
+                f"no people detected in {summary.frames_done} frames; check the video/preset"
+            )
+        resumed = f", {summary.frames_resumed} resumed" if summary.frames_resumed else ""
+        job.stage = (
+            f"{summary.frames_done} frames{resumed} @ {summary.processing_fps:.1f} fps, "
+            f"{summary.detections} boxes"
+        )
         job.progress = 1.0
         video.status = "processing"
 

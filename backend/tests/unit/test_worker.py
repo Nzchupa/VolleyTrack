@@ -141,3 +141,59 @@ def test_failure_cancels_downstream_and_retry(factory) -> None:
     session.refresh(track)
     assert track.status == "queued"
     session.close()
+
+
+@pytest.mark.parametrize(
+    ("frames", "boxes", "status", "text"),
+    [
+        (0, 0, "failed", "no frames"),
+        (120, 0, "failed", "no people"),
+        (120, 900, "done", "120 frames"),
+    ],
+)
+def test_detect_job_status_reflects_result(
+    factory, tmp_path, monkeypatch, frames, boxes, status, text
+) -> None:
+    # Regression: a detect pass that produced nothing showed "done" with
+    # "0 frames @ 0.0 fps" and only the track job failed afterwards.
+    # DE: Regression: ein leerer Erkennungslauf wurde als „done“ angezeigt.
+    from volleytrack.core.storage import LocalStorage
+    from volleytrack.cv.detect import DetectionSummary
+    from volleytrack.worker import processor as processor_module
+
+    monkeypatch.setattr(processor_module, "UltralyticsDetector", lambda **_: object())
+    monkeypatch.setattr(
+        processor_module,
+        "detect_video",
+        lambda *a, **k: DetectionSummary(
+            frames_processed=frames, total_frames=3000, detections=boxes, elapsed_s=1.0
+        ),
+    )
+    session = factory()
+    video = session.scalar(select(Video))
+    user = session.scalar(select(User))
+    jobs_service.enqueue_process(session, user, video.id, "balanced")
+    detect = session.scalar(select(Job).where(Job.kind == "detect"))
+    detect.status = "running"
+    session.commit()
+
+    processor_module.LocalGPUProcessor(LocalStorage(tmp_path / "storage")).process(session, detect)
+
+    session.close()
+
+    # Fresh session: the stored state is what the queue shows.
+    # DE: Neue Session: der gespeicherte Zustand ist das, was die Warteschlange zeigt.
+    session = factory()
+    detect = session.scalar(select(Job).where(Job.kind == "detect"))
+    track = session.scalar(select(Job).where(Job.kind == "track"))
+    video = session.scalar(select(Video))
+    assert detect.status == status
+    assert detect.finished_at is not None
+    if status == "failed":
+        assert text in detect.error
+        assert track.status == "cancelled"
+        assert video.status == "failed"
+    else:
+        assert text in detect.stage
+        assert track.status == "queued"
+    session.close()
