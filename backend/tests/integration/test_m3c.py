@@ -277,3 +277,54 @@ def test_process_requires_proxy_and_calibration(api, sample_video) -> None:
         client.post(f"/api/videos/{video_id}/process", json={"preset": "balanced"}).status_code
         == 202
     )
+
+
+def test_undo_reverts_hidden(api, sample_video) -> None:
+    client, session = api.client, api.session
+    _, video_id = _seed(api, sample_video)
+
+    from volleytrack.db.models import Track
+
+    response = client.post(
+        f"/api/videos/{video_id}/track-edits",
+        json={"op": "delete", "payload": {"track_no": 1}},
+    )
+    edit_id = response.json()["id"]
+
+    track = session.scalar(select(Track).where(Track.video_id == video_id, Track.track_no == 1))
+    assert track.hidden is True
+
+    client.post(f"/api/track-edits/{edit_id}/undo")
+    session.refresh(track)
+    assert track.hidden is False
+
+
+def test_populate_tracks_preserves_assignment(api, sample_video) -> None:
+    client, session = api.client, api.session
+    _, video_id = _seed(api, sample_video)
+    team_id = client.post("/api/teams", json={"name": "A"}).json()["id"]
+    client.post(
+        f"/api/videos/{video_id}/track-edits",
+        json={"op": "assign", "payload": {"track_no": 1, "team_id": team_id, "number": 7}},
+    )
+
+    from volleytrack.db.models import Track, Video
+
+    tracks_service.populate_tracks(session, session.get(Video, video_id), api.storage)
+    track = session.scalar(select(Track).where(Track.video_id == video_id, Track.track_no == 1))
+    assert track.team_id == team_id
+    assert track.player_id is not None
+
+
+def test_non_undone_edits_format(api, sample_video) -> None:
+    client, session = api.client, api.session
+    _, video_id = _seed(api, sample_video)
+
+    from volleytrack.services import track_edits as edits_service
+
+    client.post(
+        f"/api/videos/{video_id}/track-edits",
+        json={"op": "delete", "payload": {"track_no": 1}},
+    )
+    edits = edits_service.non_undone_edits(session, video_id)
+    assert any(e["op"] == "delete" and e["track_no"] == 1 for e in edits)

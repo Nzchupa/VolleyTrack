@@ -17,19 +17,22 @@ from volleytrack.db.repositories import videos as videos_repo
 
 
 def populate_tracks(db: Session, video: Video, storage: Storage) -> int:
-    """Recreate the track rows for a video from its tracks_raw.parquet."""
+    """Recreate the track rows for a video, preserving assignments and hidden flags."""
     path = storage.path_for(f"{video.storage_dir}/tracks_raw.parquet")
     if not path.exists():
         return 0
     rows = pq.read_table(path).to_pylist()
 
+    existing = {t.track_no: t for t in db.scalars(select(Track).where(Track.video_id == video.id))}
     db.execute(delete(Track).where(Track.video_id == video.id))
+
     by_track: dict[int, list[dict]] = defaultdict(list)
     for row in rows:
         by_track[int(row["track_no"])].append(row)
 
     for track_no, track_rows in by_track.items():
         frames = [int(r["frame_idx"]) for r in track_rows]
+        old = existing.get(track_no)
         db.add(
             Track(
                 video_id=video.id,
@@ -37,6 +40,10 @@ def populate_tracks(db: Session, video: Video, storage: Storage) -> int:
                 frame_from=min(frames),
                 frame_to=max(frames),
                 origin="raw",
+                player_id=old.player_id if old else None,
+                team_id=old.team_id if old else None,
+                team_confidence=old.team_confidence if old else None,
+                hidden=old.hidden if old else False,
             )
         )
     db.commit()

@@ -29,6 +29,7 @@ from volleytrack.cv.track import track_video
 from volleytrack.db.models import Calibration, Job, Video, utcnow
 from volleytrack.services import jobs as jobs_service
 from volleytrack.services import rallies as rallies_service
+from volleytrack.services import track_edits as track_edits_service
 from volleytrack.services import tracks as tracks_service
 from volleytrack.services.videos import original_key
 
@@ -130,7 +131,8 @@ class LocalGPUProcessor:
         fps = video.fps or 25.0
         rows = pq.read_table(self._path(video, "tracks_raw.parquet")).to_pylist()
         filtered = filter_tracks(rows, homography=homography, fps=fps)
-        edited = apply_edits(filtered.kept_rows, [])
+        edits = track_edits_service.non_undone_edits(db, video.id)
+        edited = apply_edits(filtered.kept_rows, edits)
         positions = compute_positions(
             edited, homography=homography, visible_polygon=polygon, fps=fps
         )
