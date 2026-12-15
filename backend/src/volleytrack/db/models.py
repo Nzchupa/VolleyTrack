@@ -241,3 +241,27 @@ class Setting(Base):
     owner_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id"), primary_key=True)
     key: Mapped[str] = mapped_column(String(255), primary_key=True)
     value: Mapped[dict] = mapped_column(JSON, nullable=False)
+
+
+class Lineup(Base, TimestampMixin):
+    """Starting lineup of one team in one video from a frame on (a set start).
+
+    ``zones`` maps court zone "1"–"6" to a jersey number. Used to give the stitched player
+    slots their numbers automatically (SPEC §5.6b).
+    DE: Startaufstellung eines Teams in einem Video ab einem Frame (Satzbeginn); ``zones``
+    ordnet Zone "1"–"6" eine Rückennummer zu.
+    """
+
+    __tablename__ = "lineups"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    owner_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id"), nullable=False, index=True
+    )
+    video_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("videos.id"), nullable=False, index=True
+    )
+    team_id: Mapped[str] = mapped_column(String(36), ForeignKey("teams.id"), nullable=False)
+    from_frame: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    zones: Mapped[dict] = mapped_column(JSON, nullable=False)
+    libero: Mapped[int | None] = mapped_column(Integer, nullable=True)

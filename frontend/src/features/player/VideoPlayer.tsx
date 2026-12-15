@@ -5,9 +5,15 @@ import { Pause, Play, StepBack, StepForward } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
-import { overlayApi } from '@/lib/api'
+import { overlayApi, type TrackDisplay } from '@/lib/api'
 
-import { boxesAt, frameAt, indexOverlay, type OverlayIndex } from './overlayFrames'
+import {
+  boxesAt,
+  frameAt,
+  indexOverlay,
+  skeletonSegments,
+  type OverlayIndex,
+} from './overlayFrames'
 
 const WINDOW_S = 20
 // Start loading the next window this long before playback reaches it.
@@ -40,25 +46,31 @@ export function VideoPlayer({ videoId, fps, onTimeChange, seekTo }: VideoPlayerP
   const [speed, setSpeed] = useState(1)
   const [showBoxes, setShowBoxes] = useState(true)
   const [showIds, setShowIds] = useState(true)
+  const [showSkeletons, setShowSkeletons] = useState(false)
   const [currentTime, setCurrentTime] = useState(0)
 
   const queryClient = useQueryClient()
   const windowStart = Math.floor(currentTime / WINDOW_S) * WINDOW_S
+  // Keypoints make the response several times larger, so they are only fetched when
+  // skeletons are switched on.
+  // DE: Punkte vergrößern die Antwort stark, daher nur bei eingeschalteten Skeletten laden.
   const overlayQuery = (start: number) => ({
-    queryKey: ['overlay', videoId, start],
-    queryFn: () => overlayApi.get(videoId, start, start + WINDOW_S),
+    queryKey: ['overlay', videoId, start, showSkeletons],
+    queryFn: () => overlayApi.get(videoId, start, start + WINDOW_S, showSkeletons),
   })
   const overlay = useQuery(overlayQuery(windowStart))
 
   // The draw loop runs outside React renders, so it reads the latest state from a ref.
   // DE: Die Zeichenschleife läuft außerhalb von React-Renders und liest den Zustand aus einem Ref.
   const indexRef = useRef<OverlayIndex>(new Map())
-  const optionsRef = useRef({ showBoxes, showIds, fps })
+  const tracksRef = useRef<Record<string, TrackDisplay>>({})
+  const optionsRef = useRef({ showBoxes, showIds, showSkeletons, fps })
   useEffect(() => {
     indexRef.current = indexOverlay(overlay.data)
-    optionsRef.current = { showBoxes, showIds, fps }
+    tracksRef.current = overlay.data?.tracks ?? {}
+    optionsRef.current = { showBoxes, showIds, showSkeletons, fps }
     drawOverlay(videoRef.current?.currentTime ?? 0)
-  }, [overlay.data, fps, showBoxes, showIds])
+  }, [overlay.data, fps, showBoxes, showIds, showSkeletons])
 
   // Prefetch the next window so boxes do not vanish while it loads at the boundary.
   // DE: Nächstes Fenster vorladen, damit Boxen an der Grenze nicht verschwinden.
@@ -135,7 +147,7 @@ export function VideoPlayer({ videoId, fps, onTimeChange, seekTo }: VideoPlayerP
     if (!canvas || !video) {
       return
     }
-    const { showBoxes, showIds, fps } = optionsRef.current
+    const { showBoxes, showIds, showSkeletons, fps } = optionsRef.current
     const ctx = canvas.getContext('2d')
     if (!ctx) {
       return
@@ -149,7 +161,7 @@ export function VideoPlayer({ videoId, fps, onTimeChange, seekTo }: VideoPlayerP
     }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
     ctx.clearRect(0, 0, width, height)
-    if (!showBoxes) {
+    if (!showBoxes && !showSkeletons) {
       return
     }
 
@@ -167,18 +179,31 @@ export function VideoPlayer({ videoId, fps, onTimeChange, seekTo }: VideoPlayerP
     const oy = (height - vh * scale) / 2
     const accent = cssVar('--accent')
 
-    for (const [trackId, x1, y1, x2, y2, interpolated] of boxes) {
+    for (const [trackId, x1, y1, x2, y2, interpolated, keypoints] of boxes) {
       ctx.strokeStyle = accent
       ctx.lineWidth = 2
       // Dashed = filled in between detections, not seen by the detector on this frame.
       // DE: Gestrichelt = zwischen Erkennungen ergänzt, in diesem Frame nicht erkannt.
       ctx.setLineDash(interpolated ? [6, 4] : [])
-      ctx.strokeRect(ox + x1 * scale, oy + y1 * scale, (x2 - x1) * scale, (y2 - y1) * scale)
+      if (showBoxes) {
+        ctx.strokeRect(ox + x1 * scale, oy + y1 * scale, (x2 - x1) * scale, (y2 - y1) * scale)
+      }
+      if (showSkeletons) {
+        ctx.beginPath()
+        for (const [ax, ay, bx, by] of skeletonSegments(keypoints)) {
+          ctx.moveTo(ox + ax * scale, oy + ay * scale)
+          ctx.lineTo(ox + bx * scale, oy + by * scale)
+        }
+        ctx.stroke()
+      }
       if (showIds) {
+        // Jersey number if assigned, else the stable slot (A3), never the raw tracker id.
+        // DE: Rückennummer, sonst der stabile Slot (A3), nie die rohe Tracker-ID.
+        const label = tracksRef.current[trackId]?.label ?? `#${trackId}`
         ctx.fillStyle = accent
-        ctx.font = '12px system-ui, sans-serif'
+        ctx.font = 'bold 13px system-ui, sans-serif'
         ctx.setLineDash([])
-        ctx.fillText(trackId, ox + x1 * scale, oy + y1 * scale - 4)
+        ctx.fillText(label, ox + x1 * scale, oy + y1 * scale - 4)
       }
     }
   }
@@ -250,6 +275,14 @@ export function VideoPlayer({ videoId, fps, onTimeChange, seekTo }: VideoPlayerP
         <label className="flex items-center gap-1 text-sm">
           <input type="checkbox" checked={showBoxes} onChange={(event) => setShowBoxes(event.target.checked)} />
           {t('player.boxes')}
+        </label>
+        <label className="flex items-center gap-1 text-sm">
+          <input
+            type="checkbox"
+            checked={showSkeletons}
+            onChange={(event) => setShowSkeletons(event.target.checked)}
+          />
+          {t('player.skeletons')}
         </label>
         <label className="flex items-center gap-1 text-sm">
           <input type="checkbox" checked={showIds} onChange={(event) => setShowIds(event.target.checked)} />

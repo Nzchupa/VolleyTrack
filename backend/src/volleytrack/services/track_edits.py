@@ -68,11 +68,13 @@ def assign_track(
     track_no: int,
     team_id: str,
     number: int,
+    refresh: bool = True,
 ) -> Track | None:
     """Assign a track to a (team, number) player.
 
     Creates the player if missing, updates the track row for display, and appends the
-    assign edit to the log.
+    assign edit to the log. ``refresh=False`` skips enqueueing postprocess + stats, for
+    callers that assign many tracks and enqueue once.
     DE: Einen Track einem (Team, Nummer)-Spieler zuordnen.
     """
     if videos_repo.get_video(db, user.id, video_id) is None:
@@ -105,10 +107,40 @@ def assign_track(
             payload={"track_no": track_no, "team_id": team_id, "number": number},
         )
     )
-    _enqueue_refresh(db, user, video_id=video_id)
+    if refresh:
+        _enqueue_refresh(db, user, video_id=video_id)
     db.commit()
     db.refresh(track)
     return track
+
+
+def enqueue_refresh(db: Session, user: User, *, video_id: str) -> None:
+    """Enqueue one postprocess + stats refresh and commit."""
+    _enqueue_refresh(db, user, video_id=video_id)
+    db.commit()
+
+
+def set_identity(
+    db: Session, user: User, *, video_id: str, track_no: int, identity: str
+) -> TrackEdit | None:
+    """Move a track to another slot (e.g. "B4"), or a new one; logged and undoable.
+
+    DE: Einen Track in einen anderen (oder neuen) Slot verschieben; geloggt, rückgängig machbar.
+    """
+    if videos_repo.get_video(db, user.id, video_id) is None:
+        return None
+    if _get_track(db, video_id, track_no) is None:
+        return None
+    identity = identity.strip()
+    if not identity or len(identity) > 8:
+        raise ValueError("identity must be 1-8 characters")
+    return _append_and_refresh(
+        db,
+        user,
+        video_id=video_id,
+        op="identity",
+        payload={"track_no": track_no, "identity": identity},
+    )
 
 
 def _get_edit(db: Session, user: User, edit_id: str) -> TrackEdit | None:

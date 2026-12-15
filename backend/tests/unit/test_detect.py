@@ -25,7 +25,7 @@ from volleytrack.cv.detect import (
 def test_presets_table() -> None:
     assert set(PRESETS) == {"fast", "balanced", "accurate"}
     assert DEFAULT_PRESET == "balanced"
-    assert PRESETS["balanced"].model == "yolo11s.pt"
+    assert PRESETS["balanced"].model == "yolo11s-pose.pt"
     assert PRESETS["fast"].stride == 2
     assert PRESETS["accurate"].imgsz == 1280
 
@@ -57,7 +57,16 @@ def test_detect_video_writes_parts_and_checkpoint(sample_video, tmp_path) -> Non
     assert checkpoint["part_no"] == 2
 
     table = pq.read_table(parts[0])
-    assert table.column_names == ["frame_idx", "t_s", "x1", "y1", "x2", "y2", "conf"]
+    assert table.column_names == ["frame_idx", "t_s", "x1", "y1", "x2", "y2", "conf", "kp"]
+    kp = table.column("kp").to_pylist()[0]
+    assert len(kp) == 51  # 17 keypoints × (x, y, conf)
+
+
+def test_detect_video_box_only_detector_writes_null_keypoints(sample_video, tmp_path) -> None:
+    detections_dir = tmp_path / "detections"
+    detect_video(sample_video, detections_dir, FakeDetector(pose=False))
+    table = pq.read_table(sorted(detections_dir.glob("part-*.parquet"))[0])
+    assert set(table.column("kp").to_pylist()) == {None}
 
 
 def test_detect_video_resumes_from_checkpoint(sample_video, tmp_path) -> None:

@@ -420,6 +420,17 @@ def test_postprocess_reports_stages_and_finishes(factory, tmp_path, sample_video
     session = factory()
     stored = session.scalar(select(Job).where(Job.kind == "postprocess"))
     assert stored.status == "done", stored.error
-    assert stages == ["camera motion", "filtering tracks", "positions", "team colours"]
+    assert stages == [
+        "camera motion",
+        "filtering tracks",
+        "positions",
+        "team colours",
+        "player identities",
+    ]
     assert (base / "positions.parquet").exists()
+    # Kept tracks get a slot label: team letter (or "?") + slot number.
+    # DE: Behaltene Tracks bekommen ein Slot-Label: Teambuchstabe (oder "?") + Nummer.
+    identities = json.loads((base / "identities.json").read_text())
+    assert identities
+    assert all(label[0] in "AB?" and label[1:].isdigit() for label in identities.values())
     session.close()
