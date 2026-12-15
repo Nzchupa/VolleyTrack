@@ -14,6 +14,7 @@ import numpy as np
 import pyarrow.parquet as pq
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.exc import StaleDataError
 
 from volleytrack.core.storage import Storage
 from volleytrack.cv.camera_motion import detect_camera_motion
@@ -48,6 +49,10 @@ from volleytrack.services import tracks as tracks_service
 from volleytrack.services.videos import original_key
 
 logger = logging.getLogger("volleytrack.worker")
+
+
+class JobCancelled(Exception):
+    """Raised inside a handler when the job was cancelled or deleted meanwhile."""
 
 
 class Processor(Protocol):
@@ -87,6 +92,9 @@ class LocalGPUProcessor:
                 job.status = "done"
                 job.progress = 1.0
                 job.finished_at = utcnow()
+        except JobCancelled:
+            logger.info("job %s (%s) stopped: cancelled or deleted", job.id, job.kind)
+            db.rollback()
         except Exception as exc:  # noqa: BLE001 - record any failure on the job row
             logger.exception("job %s (%s) failed", job.id, job.kind)
             db.rollback()
@@ -99,7 +107,27 @@ class LocalGPUProcessor:
                 # DE: Den Fehler auch am Video anzeigen, nicht nur in der Warteschlange.
                 video.status = "failed"
         finally:
+            self._commit_unless_deleted(db, job)
+
+    def _check_cancelled(self, db: Session, job: Job) -> None:
+        """Stop a long handler early once the job was cancelled or its video deleted.
+
+        DE: Einen langen Handler früh beenden, wenn der Job abgebrochen/gelöscht wurde.
+        """
+        if self._stored_status(db, job) != "running":
+            raise JobCancelled(job.id)
+
+    @staticmethod
+    def _commit_unless_deleted(db: Session, job: Job) -> None:
+        """Commit, unless the job/video rows were deleted meanwhile (then drop changes).
+
+        DE: Committen, außer die Job-/Video-Zeilen wurden inzwischen gelöscht.
+        """
+        try:
             db.commit()
+        except StaleDataError:
+            logger.info("job %s: rows deleted during processing; changes dropped", job.id)
+            db.rollback()
 
     @staticmethod
     def _stored_status(db: Session, job: Job) -> str | None:
@@ -133,6 +161,9 @@ class LocalGPUProcessor:
         job.stage = "detecting"
 
         def progress(frames_done: int, total: int) -> None:
+            # Cancel/delete from the queue stops detection here, not only at the end.
+            # DE: Abbrechen/Löschen stoppt die Erkennung hier, nicht erst am Ende.
+            self._check_cancelled(db, job)
             job.progress = frames_done / total if total else 0.0
             job.stage = f"detecting {frames_done}/{total}"
             db.commit()
@@ -184,6 +215,7 @@ class LocalGPUProcessor:
         rows = pq.read_table(self._path(video, "tracks_raw.parquet")).to_pylist()
 
         segments = self._detect_camera_motion(db, video, calibration, fps)
+        self._check_cancelled(db, job)
         filtered = filter_tracks(rows, homography=homography, fps=fps)
         edits = track_edits_service.non_undone_edits(db, video.id)
         edited = apply_edits(filtered.kept_rows, edits)

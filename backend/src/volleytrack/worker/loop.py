@@ -48,6 +48,9 @@ def run_worker(
                 continue
             logger.info("processing job %s (%s)", job.id, job.kind)
             processor.process(session, job)
+        except Exception:  # noqa: BLE001 - one broken job must not stop the worker
+            logger.exception("worker loop error")
+            session.rollback()
         finally:
             session.close()
         if once:
