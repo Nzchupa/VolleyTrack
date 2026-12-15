@@ -507,3 +507,54 @@ def test_ball_job_writes_trajectory_and_stats_hints(
     assert manual["confidence"] == "high"
     assert manual["landing"] == "in"
     session.close()
+
+
+def test_stats_fills_point_winner_from_sure_ball_hint(factory, tmp_path, monkeypatch) -> None:
+    from volleytrack.core.storage import LocalStorage
+    from volleytrack.cv import ball as ball_cv
+    from volleytrack.db.models import Rally, Team
+    from volleytrack.worker.processor import LocalGPUProcessor
+
+    storage = LocalStorage(tmp_path / "storage")
+    session = factory()
+    video = session.scalar(select(Video))
+    user = session.scalar(select(User))
+    session.scalar(select(Event)).kind = "training"  # only the manual rallies below
+    video.fps = 25.0
+    team_a = Team(owner_id=user.id, name="A", color_primary="#22C55E")
+    team_b = Team(owner_id=user.id, name="B", color_primary="#3B82F6")
+    session.add_all([team_a, team_b])
+    session.flush()
+    session.add_all(
+        [
+            Rally(video_id=video.id, frame_start=10, frame_end=40, source="manual"),
+            Rally(
+                video_id=video.id,
+                frame_start=60,
+                frame_end=90,
+                source="manual",
+                point_team_id=team_b.id,
+                point_source="manual",
+            ),
+            Rally(video_id=video.id, frame_start=120, frame_end=150, source="manual"),
+        ]
+    )
+    job = Job(owner_id=user.id, video_id=video.id, kind="stats", status="running")
+    session.add(job)
+    session.commit()
+    _write_positions(storage.path_for(f"{video.storage_dir}/positions.parquet"))
+
+    # Sure hint (bounce seen) for the first two rallies, an unsure one for the third.
+    # DE: Sicherer Hinweis für die ersten zwei Ballwechsel, unsicherer für den dritten.
+    def fake_hint(frame_start, *_args, **_kwargs):
+        sure = frame_start < 100
+        return {"confidence": "high" if sure else "low", "winner_team_id": team_a.id}
+
+    monkeypatch.setattr(ball_cv, "rally_hint", fake_hint)
+    LocalGPUProcessor(storage).process(session, job)
+    assert job.status == "done", job.error
+    rallies = session.scalars(select(Rally).order_by(Rally.frame_start)).all()
+    assert (rallies[0].point_team_id, rallies[0].point_source) == (team_a.id, "auto")
+    assert (rallies[1].point_team_id, rallies[1].point_source) == (team_b.id, "manual")
+    assert (rallies[2].point_team_id, rallies[2].point_source) == (None, None)
+    session.close()

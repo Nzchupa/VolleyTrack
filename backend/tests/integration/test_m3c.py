@@ -579,13 +579,136 @@ def test_lineup_numbers_slots_by_zone_at_first_rally(api, sample_video) -> None:
     assert client.delete(f"/api/lineups/{lineups[0]['id']}").status_code == 204
 
 
+def _score_event(api, sample_video) -> tuple[str, str, str, str]:
+    """Event with team A/B and one video; returns (event, video, team A, team B)."""
+    client = api.client
+    event_id, video_id = _seed(api, sample_video)
+    team_a = client.post("/api/teams", json={"name": "Ми"}).json()["id"]
+    team_b = client.post("/api/teams", json={"name": "Вони"}).json()["id"]
+    client.patch(f"/api/events/{event_id}", json={"team_a_id": team_a, "team_b_id": team_b})
+    return event_id, video_id, team_a, team_b
+
+
+def test_score_from_point_winners(api, sample_video) -> None:
+    from openpyxl import load_workbook
+
+    client = api.client
+    event_id, video_id, team_a, team_b = _score_event(api, sample_video)
+    ids = [
+        client.post(
+            f"/api/videos/{video_id}/rallies", json={"frame_start": f, "frame_end": f + 50}
+        ).json()["id"]
+        for f in (100, 200, 300)
+    ]
+    patched = client.patch(f"/api/rallies/{ids[0]}", json={"point_team_id": team_a})
+    assert patched.status_code == 200
+    assert patched.json()["point_source"] == "manual"
+    client.patch(f"/api/rallies/{ids[1]}", json={"point_team_id": team_b})
+    client.patch(f"/api/rallies/{ids[2]}", json={"serving_team_id": team_a})
+
+    score = client.get(f"/api/events/{event_id}/score").json()
+    assert score["team_a_id"] == team_a
+    rallies = score["rallies"]
+    assert [r["points_after"] for r in rallies] == [[1, 0], [1, 1], [1, 1]]
+    assert rallies[1]["serving_team_id"] == team_a
+    assert rallies[1]["serving_source"] == "previous_point"
+    assert rallies[2]["serving_source"] == "manual"
+    assert score["sets"][0]["points"] == [1, 1]
+
+    # Clearing the winner with an explicit null.
+    cleared = client.patch(f"/api/rallies/{ids[1]}", json={"point_team_id": None}).json()
+    assert cleared["point_team_id"] is None
+    assert cleared["point_source"] is None
+
+    # A team outside the event is refused.
+    other = client.post("/api/teams", json={"name": "Інші"}).json()["id"]
+    refused = client.patch(f"/api/rallies/{ids[0]}", json={"point_team_id": other})
+    assert refused.status_code == 422
+
+    stats = client.get(f"/api/events/{event_id}/stats").json()
+    assert stats["score"]["sets"][0]["points"] == [1, 0]
+    assert stats["rallies"][0]["set_no"] == 1
+
+    exported = client.get(f"/api/events/{event_id}/export.xlsx")
+    workbook = load_workbook(io.BytesIO(exported.content))
+    sheet = workbook["Розіграші"]
+    header = [cell.value for cell in sheet[1]]
+    assert "рахунок" in header
+    row = [cell.value for cell in sheet[2]]
+    assert row[header.index("очко")] == "Ми"
+    assert row[header.index("рахунок")] == "1:0"
+    first = {r[0].value: r[1].value for r in workbook["Подія"].iter_rows()}
+    assert first["Рахунок"] == "0:0 (1:0)"
+
+
+def test_score_without_teams_lists_rallies(api, sample_video) -> None:
+    client = api.client
+    event_id, video_id = _seed(api, sample_video)
+    client.post(f"/api/videos/{video_id}/rallies", json={"frame_start": 0, "frame_end": 10})
+    score = client.get(f"/api/events/{event_id}/score").json()
+    assert score["needs_teams"] is True
+    assert len(score["rallies"]) == 1
+    assert client.get("/api/events/nope/score").status_code == 404
+
+
+def test_reprocessing_keeps_point_winner(api, sample_video) -> None:
+    from volleytrack.cv.rallies import Rally as CvRally
+    from volleytrack.db.models import Rally
+    from volleytrack.services import rallies as rallies_service
+
+    client, session = api.client, api.session
+    _event_id, video_id, team_a, _team_b = _score_event(api, sample_video)
+    video = session.get(Video, video_id)
+    rallies_service.populate_rallies(session, video, [CvRally(100, 200), CvRally(300, 400)])
+    first = session.scalar(
+        select(Rally).where(Rally.video_id == video_id).order_by(Rally.frame_start)
+    )
+    client.patch(f"/api/rallies/{first.id}", json={"point_team_id": team_a, "set_start": True})
+
+    # Re-processing shifts the rally a little; the winner moves with it.
+    rallies_service.populate_rallies(session, video, [CvRally(110, 210), CvRally(300, 400)])
+    rows = session.scalars(
+        select(Rally).where(Rally.video_id == video_id).order_by(Rally.frame_start)
+    ).all()
+    assert rows[0].frame_start == 110
+    assert rows[0].point_team_id == team_a
+    assert rows[0].point_source == "manual"
+    assert rows[0].set_start is True
+    assert rows[1].point_team_id is None
+
+
+def test_score_server_number_from_lineup(api, sample_video) -> None:
+    from volleytrack.db.models import Lineup
+
+    client, session = api.client, api.session
+    event_id, video_id, team_a, team_b = _score_event(api, sample_video)
+    owner = session.scalar(select(User))
+    zones = {"1": 7, "2": 3, "3": 10, "4": 1, "5": 12, "6": 5}
+    session.add(Lineup(owner_id=owner.id, video_id=video_id, team_id=team_a, zones=zones))
+    session.commit()
+    ids = [
+        client.post(
+            f"/api/videos/{video_id}/rallies", json={"frame_start": f, "frame_end": f + 50}
+        ).json()["id"]
+        for f in (100, 200, 300)
+    ]
+    client.patch(f"/api/rallies/{ids[0]}", json={"serving_team_id": team_b})
+    client.patch(f"/api/rallies/{ids[0]}", json={"point_team_id": team_a})  # side-out
+    client.patch(f"/api/rallies/{ids[1]}", json={"point_team_id": team_a})
+    rallies = client.get(f"/api/events/{event_id}/score").json()["rallies"]
+    assert rallies[0]["server_number"] is None  # team B has no lineup
+    assert rallies[1]["serving_team_id"] == team_a
+    assert rallies[1]["rotation"] == [1, 0]
+    assert rallies[1]["server_number"] == 3  # zone-2 starter serves after one rotation
+
+
 def test_ball_in_overlay_rally_hints_and_ball_endpoint(api, sample_video) -> None:
     import json
 
     from volleytrack.cv.ball import write_ball_track
     from volleytrack.db.models import Video
 
-    _, video_id = _seed(api, sample_video)
+    event_id, video_id = _seed(api, sample_video)
     client, session, storage = api.client, api.session, api.storage
     video = session.get(Video, video_id)
 
@@ -616,6 +739,7 @@ def test_ball_in_overlay_rally_hints_and_ball_endpoint(api, sample_video) -> Non
         json.dumps({rally_id: hint})
     )
     assert client.get(f"/api/videos/{video_id}/rallies").json()[0]["ball"] == hint
+    assert client.get(f"/api/events/{event_id}/score").json()["rallies"][0]["ball"] == hint
 
     video.status = "proxy_ready"
     session.commit()

@@ -5,7 +5,7 @@ DE: Rally-CRUD-Endpunkte (SPEC §6).
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
@@ -32,6 +32,12 @@ class RallyCreate(BaseModel):
 class RallyUpdate(BaseModel):
     frame_start: int | None = None
     frame_end: int | None = None
+    # Explicit null clears the winner / server / override (SPEC §5.8a).
+    # DE: Explizites null löscht Gewinner / Aufschlag / Satzbeginn.
+    point_team_id: str | None = None
+    point_source: Literal["manual", "auto"] | None = None
+    serving_team_id: str | None = None
+    set_start: bool | None = None
 
 
 def _out(rally, hints: dict | None = None) -> dict:
@@ -43,6 +49,10 @@ def _out(rally, hints: dict | None = None) -> dict:
         "frame_end": rally.frame_end,
         "source": rally.source,
         "serving_team_id": rally.serving_team_id,
+        "serving_source": rally.serving_source,
+        "point_team_id": rally.point_team_id,
+        "point_source": rally.point_source,
+        "set_start": rally.set_start,
     }
 
 
@@ -67,9 +77,14 @@ def create_rally(video_id: str, payload: RallyCreate, db: Db, user: CurrentUser)
 
 @router.patch("/rallies/{rally_id}")
 def update_rally(rally_id: str, payload: RallyUpdate, db: Db, user: CurrentUser):
-    rally = rallies_service.update_rally(
-        db, user, rally_id, **payload.model_dump(exclude_unset=True)
-    )
+    fields = payload.model_dump(exclude_unset=True)
+    for key in ("frame_start", "frame_end"):
+        if key in fields and fields[key] is None:
+            fields.pop(key)
+    try:
+        rally = rallies_service.update_rally(db, user, rally_id, **fields)
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
     if rally is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "rally not found")
     return _out(rally)

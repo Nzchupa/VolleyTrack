@@ -15,6 +15,7 @@ from volleytrack.core.storage import Storage, get_storage
 from volleytrack.db.models import User
 from volleytrack.db.session import get_db
 from volleytrack.services import export as export_service
+from volleytrack.services import score as score_service
 from volleytrack.services import stats as stats_service
 
 router = APIRouter(tags=["stats"])
@@ -29,6 +30,18 @@ def event_stats(
     event_id: str, db: Db, user: CurrentUser, storage: StorageDep, include_unreliable: bool = False
 ):
     data = stats_service.event_stats(db, user, storage, event_id)
+    if data is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "event not found")
+    return data
+
+
+@router.get("/events/{event_id}/score")
+def event_score(event_id: str, db: Db, user: CurrentUser, storage: StorageDep):
+    """Score per rally and per set, derived from rally point winners (SPEC §5.8a).
+
+    DE: Spielstand je Ballwechsel und Satz aus den Punktgewinnern.
+    """
+    data = score_service.event_score(db, user, event_id, storage)
     if data is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "event not found")
     return data

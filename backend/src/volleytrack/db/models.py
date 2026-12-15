@@ -220,6 +220,19 @@ class Rally(Base, TimestampMixin):
     serving_team_id: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("teams.id"), nullable=True
     )
+    # 'auto' (end-line heuristic) or 'manual'; a manual server survives re-processing.
+    # DE: 'auto' (Grundlinien-Heuristik) oder 'manual'; manuell überlebt Neuverarbeitung.
+    serving_source: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # Team that won the rally (SPEC §5.8a); source 'manual' now, 'auto' once ball tracking
+    # can tell. DE: Team, das den Ballwechsel gewann; Quelle 'manual' oder später 'auto'.
+    point_team_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("teams.id"), nullable=True
+    )
+    point_source: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # Set boundary override: None = by the rules, True = a new set starts here,
+    # False = this rally continues the set even if the rules ended it.
+    # DE: Satzgrenze: None = nach Regeln, True = neuer Satz ab hier, False = Satz geht weiter.
+    set_start: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     deleted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
 

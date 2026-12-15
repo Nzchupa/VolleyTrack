@@ -470,17 +470,32 @@ class LocalGPUProcessor:
                 sides=sides,
             )
         self._path(video, "ball_hints.json").write_text(json.dumps(hints, indent=2))
+        for rally in stored:
+            # A sure ball hint (bounce seen) fills the point winner as 'auto'; a winner the
+            # owner entered by hand is never replaced (SPEC §5.8a).
+            # DE: Ein sicherer Ball-Hinweis (Aufprall gesehen) setzt den Punktgewinner als
+            # 'auto'; ein von Hand gesetzter Gewinner wird nie ersetzt.
+            if rally.point_source == "manual":
+                continue
+            hint = hints.get(rally.id) or {}
+            winner = hint.get("winner_team_id") if hint.get("confidence") == "high" else None
+            rally.point_team_id = winner
+            rally.point_source = "auto" if winner is not None else None
         for rally, team_id in zip(stored, teams, strict=True):
             # Keep a serving team the owner set by hand.
             # DE: Ein von Hand gesetztes Aufschlagteam behalten.
-            if rally.source == "auto" or rally.serving_team_id is None:
+            if rally.serving_source != "manual" and (
+                rally.source == "auto" or rally.serving_team_id is None
+            ):
                 rally.serving_team_id = team_id
+                rally.serving_source = "auto" if team_id is not None else None
         result["rallies"] = [
             {
                 "frame_start": r.frame_start,
                 "frame_end": r.frame_end,
                 "source": r.source,
                 "serving_team_id": r.serving_team_id,
+                "point_team_id": r.point_team_id,
                 "ball": hints.get(r.id),
             }
             for r in stored

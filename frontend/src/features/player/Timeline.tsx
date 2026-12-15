@@ -5,7 +5,7 @@ import { Plus, Trash2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
-import { ralliesApi, type Rally } from '@/lib/api'
+import { ralliesApi, teamsApi, type Rally } from '@/lib/api'
 
 interface TimelineProps {
   videoId: string
@@ -22,17 +22,24 @@ export function Timeline({ videoId, fps, currentTime, durationS, onSeek }: Timel
 
   const rallies = useQuery({ queryKey: ['rallies', videoId], queryFn: () => ralliesApi.list(videoId) })
 
+  const teams = useQuery({ queryKey: ['teams'], queryFn: teamsApi.list })
+  const teamColor = new Map((teams.data ?? []).map((team) => [team.id, team.color_primary]))
+  const refresh = () => {
+    void queryClient.invalidateQueries({ queryKey: ['rallies', videoId] })
+    void queryClient.invalidateQueries({ queryKey: ['score'] })
+  }
+
   const add = useMutation({
     mutationFn: () => {
       const frame = Math.round(currentTime * fps)
       return ralliesApi.create(videoId, Math.max(0, frame - Math.round(fps)), frame + Math.round(fps))
     },
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['rallies', videoId] }),
+    onSuccess: refresh,
   })
 
   const remove = useMutation({
     mutationFn: (id: string) => ralliesApi.remove(id),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['rallies', videoId] }),
+    onSuccess: refresh,
   })
 
   function seek(event: React.MouseEvent) {
@@ -72,7 +79,15 @@ export function Timeline({ videoId, fps, currentTime, durationS, onSeek }: Timel
             style={position(rally)}
             title={t('timeline.rally')}
           >
-            <div className="h-full w-full rounded-sm bg-primary/70" />
+            <div className="h-full w-full rounded-sm bg-primary opacity-60" />
+            {rally.point_team_id && teamColor.get(rally.point_team_id) && (
+              // Bottom stripe in the colour of the team that won the point (owner's data).
+              // DE: Unterer Streifen in der Farbe des Teams, das den Punkt gewann.
+              <div
+                className="absolute bottom-0 left-0 h-1.5 w-full rounded-b-sm"
+                style={{ backgroundColor: teamColor.get(rally.point_team_id) }}
+              />
+            )}
             <button
               type="button"
               onClick={(event) => {

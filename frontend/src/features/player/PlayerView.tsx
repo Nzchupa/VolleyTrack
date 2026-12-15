@@ -2,6 +2,7 @@ import { useState } from 'react'
 
 import { useQuery } from '@tanstack/react-query'
 
+import { ScoreBoard } from '@/features/score/ScoreBoard'
 import { videosApi } from '@/lib/api'
 import { ExportPanel } from './ExportPanel'
 import { LineupPanel } from './LineupPanel'
@@ -31,6 +32,14 @@ export function PlayerView({ videoId }: { videoId: string }) {
         <ExportPanel videoId={videoId} fps={fps} currentTime={currentTime} durationS={durationS} />
       </div>
       <div className="space-y-3">
+        {video.data && (
+          <ScoreBoard
+            eventId={video.data.event_id}
+            videoId={videoId}
+            fps={fps}
+            currentTime={currentTime}
+          />
+        )}
         <Minimap videoId={videoId} fps={fps} currentTime={currentTime} />
         <LineupPanel videoId={videoId} fps={fps} currentTime={currentTime} />
       </div>
