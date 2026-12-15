@@ -24,13 +24,23 @@ export default function TrackEditorPage() {
   const [selected, setSelected] = useState<number | null>(null)
   const [teamId, setTeamId] = useState('')
   const [number, setNumber] = useState('')
+  const [wholeSlot, setWholeSlot] = useState(true)
+  const [moveTo, setMoveTo] = useState('')
 
   const tracks = useQuery({ queryKey: ['tracks', videoId], queryFn: () => tracksApi.list(videoId!) })
   const teams = useQuery({ queryKey: ['teams'], queryFn: teamsApi.list })
   const video = useQuery({ queryKey: ['video', videoId], queryFn: () => videosApi.get(videoId!) })
 
+  const selectedTrack = tracks.data?.find((track) => track.track_no === selected)
+  const slot = selectedTrack?.identity ?? null
+
   const assign = useMutation({
-    mutationFn: () => tracksApi.assign(videoId!, selected!, teamId, Number(number)),
+    // A slot groups all pieces of one player, so one number covers them all.
+    // DE: Ein Slot fasst alle Stücke eines Spielers zusammen; eine Nummer gilt für alle.
+    mutationFn: async (): Promise<unknown> =>
+      wholeSlot && slot
+        ? tracksApi.assignSlot(videoId!, slot, teamId, Number(number))
+        : tracksApi.assign(videoId!, selected!, teamId, Number(number)),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['tracks', videoId] })
       toast.success(t('common.saved'))
@@ -72,13 +82,24 @@ export default function TrackEditorPage() {
 
   // Deleted (and referee/merged-away) tracks are hidden; they only show under their own
   // filter so they can be restored. Before, a deleted track looked unchanged.
-  const filtered = (tracks.data ?? []).filter((track) => {
-    if (filter === 'hidden') return track.hidden
-    if (track.hidden) return false
-    if (filter === 'unassigned') return track.number == null
-    if (filter === 'assigned') return track.number != null
-    return true
-  })
+  const filtered = (tracks.data ?? [])
+    .filter((track) => {
+      if (filter === 'hidden') return track.hidden
+      if (track.hidden) return false
+      if (filter === 'unassigned') return track.number == null
+      if (filter === 'assigned') return track.number != null
+      return true
+    })
+    // Pieces of one slot next to each other, in time order.
+    // DE: Stücke eines Slots nebeneinander, zeitlich sortiert.
+    .sort((a, b) => {
+      const slotA = a.identity ?? '~'
+      const slotB = b.identity ?? '~'
+      if (slotA !== slotB) {
+        return slotA.localeCompare(slotB, 'uk', { numeric: true })
+      }
+      return a.frame_from - b.frame_from
+    })
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
@@ -143,7 +164,8 @@ export default function TrackEditorPage() {
                 alt=""
                 className="h-12 w-16 shrink-0 rounded object-cover"
               />
-              <span className="w-12 font-medium tabular-nums">#{track.track_no}</span>
+              <span className="w-12 font-medium tabular-nums">{track.identity ?? '—'}</span>
+              <span className="w-12 text-xs text-muted-foreground tabular-nums">#{track.track_no}</span>
               <span className="flex-1 text-sm text-muted-foreground tabular-nums">
                 {((track.frame_to - track.frame_from) / fps).toFixed(1)} с
               </span>
@@ -178,6 +200,16 @@ export default function TrackEditorPage() {
               onChange={(event) => setNumber(event.target.value)}
             />
           </div>
+          {slot && (
+            <label className="flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={wholeSlot}
+                onChange={(event) => setWholeSlot(event.target.checked)}
+              />
+              {t('editor.wholeSlot', { slot })}
+            </label>
+          )}
           <Button
             className="w-full"
             disabled={selected == null || !teamId || !number || assign.isPending}
@@ -185,6 +217,28 @@ export default function TrackEditorPage() {
           >
             {t('editor.assign')}
           </Button>
+
+          <div className="space-y-2">
+            <Label>{t('editor.moveToSlot')}</Label>
+            <div className="flex gap-2">
+              <Input
+                value={moveTo}
+                maxLength={8}
+                placeholder="A3"
+                onChange={(event) => setMoveTo(event.target.value.toUpperCase())}
+              />
+              <Button
+                variant="outline"
+                disabled={selected == null || !moveTo.trim()}
+                onClick={() => {
+                  edit.mutate(() => tracksApi.setIdentity(videoId!, selected!, moveTo.trim()))
+                  setMoveTo('')
+                }}
+              >
+                {t('editor.move')}
+              </Button>
+            </div>
+          </div>
 
           <div className="grid grid-cols-2 gap-2">
             <Button

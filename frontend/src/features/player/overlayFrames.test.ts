@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest'
 
-import { ballTrail, boxesAt, frameAt, indexBall, indexOverlay } from './overlayFrames'
+import {
+  ballTrail,
+  boxesAt,
+  frameAt,
+  indexBall,
+  indexOverlay,
+  SKELETON_EDGES,
+  skeletonSegments,
+} from './overlayFrames'
 
 describe('overlayFrames', () => {
   const index = indexOverlay({
@@ -31,6 +39,22 @@ describe('overlayFrames', () => {
 
   it('is empty without data', () => {
     expect(boxesAt(indexOverlay(undefined), 0)).toEqual([])
+  })
+})
+
+describe('skeletonSegments', () => {
+  it('draws only bones with both ends visible', () => {
+    const kp = Array.from({ length: 34 }, (_, i) => i)
+    kp[2 * 7] = -1 // left elbow hidden
+    kp[2 * 7 + 1] = -1
+    const segments = skeletonSegments(kp)
+    expect(segments).toHaveLength(SKELETON_EDGES.length - 2) // shoulder–elbow, elbow–wrist
+    expect(segments[0]).toEqual([10, 11, 12, 13]) // shoulders 5–6
+  })
+
+  it('is empty without keypoints', () => {
+    expect(skeletonSegments(null)).toEqual([])
+    expect(skeletonSegments(undefined)).toEqual([])
   })
 })
 

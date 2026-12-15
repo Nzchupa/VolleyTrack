@@ -17,6 +17,7 @@ from volleytrack.db.models import (
     Calibration,
     CameraMotion,
     Job,
+    Lineup,
     Rally,
     Track,
     TrackEdit,
@@ -110,7 +111,7 @@ def update_video(db: Session, user: User, video_id: str, **fields) -> Video | No
 # Rows that belong to exactly one video and go with it (SPEC §4.2: deleting a video
 # removes its media, derived data and history).
 # DE: Zeilen, die genau einem Video gehören und mit ihm gelöscht werden.
-VIDEO_CHILD_MODELS = (Job, Track, TrackEdit, Rally, Calibration, CameraMotion)
+VIDEO_CHILD_MODELS = (Job, Track, TrackEdit, Rally, Calibration, CameraMotion, Lineup)
 
 
 def remove_video(db: Session, storage: Storage, video: Video) -> None:
@@ -152,11 +153,15 @@ def delete_media(db: Session, user: User, storage: Storage, video_id: str) -> Vi
         .where(Job.video_id == video.id, Job.status.in_(["queued", "running"]))
         .values(status="cancelled", error="media deleted")
     )
+    # Rendered exports are media too; their job rows would only point at missing files.
+    # DE: Gerenderte Exporte sind auch Medien; ihre Job-Zeilen zeigten sonst ins Leere.
+    db.execute(delete(Job).where(Job.video_id == video.id, Job.kind == "export"))
     for key in (
         original_key(video),
         proxy_key(video),
         thumb_key(video),
         f"{video.storage_dir}/calib_frame.jpg",
+        f"{video.storage_dir}/exports",
     ):
         if storage.exists(key):
             storage.delete_tree(key)

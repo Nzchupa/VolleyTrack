@@ -63,11 +63,13 @@ jobs           id, owner_id, video_id, kind ('proxy'|'detect'|'track'|'postproce
 tracks         id, video_id, track_no INT, frame_from INT, frame_to INT,
                team_id NULL, team_confidence REAL NULL, player_id NULL,
                origin ('raw'|'split'|'merged'), hidden BOOL
-track_edits    id, video_id, op ('assign'|'merge'|'split'|'delete'|'restore'),
+track_edits    id, video_id, op ('assign'|'merge'|'split'|'delete'|'restore'|'identity'),
                payload JSON, undone BOOL default false, created_at
 rallies        id, video_id, frame_start INT, frame_end INT, source ('auto'|'manual'),
                serving_team_id NULL, deleted BOOL
 camera_motion  id, video_id, frame_start INT, frame_end INT, shift_px REAL
+lineups        id, owner_id, video_id, team_id, from_frame INT (set start, 0 = video start),
+               zones JSON {"1".."6": number}, libero INT NULL   (D32, §5.6b)
 settings       owner_id, key, value JSON, PK(owner_id, key)
 ```
 
@@ -93,22 +95,26 @@ data/
    ├─ ball_hints.json                         derived: per rally id, ball hint (§5.8)
    ├─ tracks_raw.parquet                      tracker output, immutable
    ├─ team_colors.parquet                     per-track colour samples
+   ├─ identities.json                         derived: raw track_no → player slot (e.g. "A3")
    ├─ positions.parquet                       derived: metres, smoothed (recomputable)
-   └─ stats.json                              derived cache (recomputable)
+   ├─ stats.json                              derived cache (recomputable)
+   └─ exports/{job_id}.mp4 + .json            rendered MP4 export + its options (§5.12)
 ```
 
 All file access goes through `Storage` (`save`, `open`, `path_for`, `delete_tree`, `exists`).
 v1 implementation: `LocalStorage(root=DATA_DIR)`.
 
-"Delete media, keep stats" removes `original.*`, `proxy.mp4`, `calib_frame.jpg` only; keeps Parquet,
+"Delete media, keep stats" removes `original.*`, `proxy.mp4`, `calib_frame.jpg` and `exports/`
+(with the export job rows) only; keeps Parquet,
 JSON and DB rows; sets `videos.media_deleted = true`. Video playback is then disabled in the UI,
 statistics remain.
 
 ### 4.3 Parquet schemas
 
-- `detections/part-*.parquet`: `frame_idx i32, t_s f64, x1 f32, y1 f32, x2 f32, y2 f32, conf f32`
-  (pixel coords of the proxy, class = person only).
-- `tracks_raw.parquet`: `frame_idx i32, t_s f64, track_no i32, x1, y1, x2, y2 f32, conf f32`.
+- `detections/part-*.parquet`: `frame_idx i32, t_s f64, x1 f32, y1 f32, x2 f32, y2 f32, conf f32,
+  kp fixed_list<f32, 51>?` (pixel coords of the proxy, class = person only; `kp` = 17 COCO body
+  keypoints `[x, y, conf] × 17` from the pose model, null for box-only detectors/old videos).
+- `tracks_raw.parquet`: `frame_idx i32, t_s f64, track_no i32, x1, y1, x2, y2 f32, conf f32, kp`.
 - `ball_detections/part-*.parquet`: same schema as `detections/`, ball class only.
 - `ball_track.parquet`: `frame_idx i32, t_s f64, x_px f32, y_px f32, conf f32, interpolated bool`
   (proxy pixels; the ball is in the air, so no court metres except at the landing point).
@@ -151,15 +157,17 @@ A video goes through jobs in order: `proxy → (user calibrates) → detect → 
 
 ### 5.4 Detection (GPU, resumable)
 - `Detector` protocol: `detect(frames: list[np.ndarray]) -> list[Detections]`, person class only.
-- `UltralyticsDetector(model_name, imgsz, conf=0.25, device='cuda:0', half=True)`.
+- `UltralyticsDetector(model_name, imgsz, conf=0.1, device='cuda:0', half=True)`. Pose models
+  (D30): one pass returns the person box and 17 keypoints. conf 0.1 feeds ByteTrack's low-score
+  association (new tracks still need ≥ 0.35).
 - Presets (model names must be verified against the installed ultralytics version; use the newest
   stable detection family available, e.g. YOLO11 or YOLO26):
 
 | Preset | Model | imgsz | Frame stride | Use |
 |---|---|---|---|---|
-| `fast` | nano | 960 | every 2nd frame | quick look |
-| `balanced` (default) | small | 1280 | every frame | normal use |
-| `accurate` | medium | 1280 | every frame | important matches |
+| `fast` | nano pose (`yolo11n-pose`) | 960 | every 2nd frame | quick look |
+| `balanced` (default) | small pose (`yolo11s-pose`) | 1280 | every frame | normal use |
+| `accurate` | medium pose (`yolo11m-pose`) | 1280 | every frame | important matches |
 
 - Batch frames (batch size 8, adjustable to VRAM 6 GB). Read frames with PyAV in a background thread.
 - Write a Parquet part every 1000 processed frames + `checkpoint.json {last_frame_idx, part_no}`.
@@ -185,18 +193,51 @@ A video goes through jobs in order: `proxy → (user calibrates) → detect → 
 - For stride > 1, positions between processed frames are interpolated later (§5.7).
 
 ### 5.6 Track filtering and team assignment
-- Foot point = bottom-centre of box → court metres via H.
+- Foot point = middle of the visible ankles (keypoint conf ≥ 0.3), else bottom-centre of the box
+  → court metres via H.
 - Keep a track if ≥ 70 % of its foot points lie inside the "play area": court extended by 1.5 m at
   the sides and 6 m behind each end line (servers). Drop tracks shorter than 1.0 s.
 - Tracks whose median position is outside the sidelines within ±2 m of the net line are marked
   `hidden` (likely referees) — the user can restore them.
-- Jersey colour: for up to 30 sampled frames per track, crop the torso (box height 20–50 %, width
+- Jersey colour: for up to 30 sampled frames per track, crop the torso (shoulder–hip rectangle
+  from keypoints, shrunk 20 % / 15 %; fallback: box height 20–50 %, width
   25–75 %), take the median colour in CIELAB, store samples. Track colour = median of samples.
 - Assignment: compare to `color_primary` / `color_libero` of team A and B (ΔE2000). Nearest wins;
   `team_confidence = 1 − d_best / d_second`. If team colours are missing, k-means (k=2) on track colours,
   libero = outlier closest to a cluster with side consistency.
 - Side consistency: during each rally all players of one team are on one side. Use it to fix
   low-confidence assignments (< 0.3). Teams switch sides between sets — never assign by side alone.
+
+### 5.6a Player slots (stable identities)
+ByteTrack starts a new `track_no` after every loss longer than its buffer, so one player becomes
+many tracklets. After team assignment, postprocess stitches the kept, non-hidden tracklets of
+each team into **slots** labelled `<team letter><n>` (A = "my team", then by name; `?` = team
+unknown), numbered by first appearance:
+1. Min-cost matching (Hungarian) of tracklet ends to starts of the same team: allowed when the
+   gap ≤ 8 s, overlap ≤ 0.2 s and the court distance ≤ 6 m/s × gap + 1.5 m; cost = distance
+   between the ends extrapolated by their velocity to the middle of the gap + 0.5 × gap (s);
+   starting a new slot costs 6.
+2. While a team has more slots than its capacity (6, or 7 with a libero colour), merge the two
+   slots with the smallest mean jump at their junctions that never overlap in time.
+Result: `identities.json` (derived, rewritten every postprocess). Manual `identity` edits
+(`{track_no, identity}`) move a track to another or a new slot and are applied on read.
+No appearance re-ID in v1. Substitutions are not detected automatically: the owner gives a slot a
+new number from a frame on (`assign_slot` with `from_frame`).
+Display label everywhere (overlay, minimap, editor): jersey number if assigned, else the slot,
+else `#<track_no>`. Stats group unassigned tracks of one slot into one per-video player `slot:A3`.
+
+### 5.6b Starting lineup → slot numbers
+The owner enters a lineup per team (and per set: `from_frame` = set start): jersey number for zones
+1–6 and the libero. On save (and on "Застосувати" after re-processing):
+1. Lineup frame = first non-deleted rally starting at/after `from_frame`, else `from_frame` + 1 s.
+2. Slot position = median court position of its tracks within ±0.5 s; a slot belongs to the team
+   most of its tracks got by jersey colour.
+3. The team's half = median y of its slots (net y = 9). Zone centres: front row 2-3-4 at 1.5 m
+   from the net, back row 1-6-5 at 6 m; right = +x on the near half, mirrored on the far half.
+   Slots ↔ zones by minimum total distance (Hungarian); more than six slots → the six closest win.
+4. Each matched slot gets its zone's number via `assign_slot`, limited to tracks starting in
+   `[from_frame, next lineup's from_frame)`. Zones with no slot are reported back.
+The libero number is stored; the libero slot is not detected automatically (assign it on the map).
 
 ### 5.7 Post-processing (positions in metres)
 Applied on read of raw tracks + `track_edits`:
@@ -261,6 +302,23 @@ Sheets (Ukrainian headers, bold, frozen first row, number formats, column widths
 4. `Розстановка` — rally no., team, number, x_m, y_m at rally start.
 5. `Довідка` — definitions from §5.9 in Ukrainian.
 
+### 5.12 Rendered MP4 export (D33)
+A worker job (`jobs.kind = "export"`) renders one video with the overlay burned in.
+- Options: overlay `boxes | skeletons | both | none`, labels on/off (number → slot → `#raw`, tag in
+  the team's primary colour, accent green when the team is unknown), mini court map on/off
+  (top-right, same orientation as the app minimap, dots in team colours), resolution
+  `source | 720 | 480` (never upscaled), range = whole video, one rally, or `from_s`–`to_s`.
+- Data = what the browser player shows: raw tracks with gaps ≤ 1 s filled on read (interpolated boxes
+  drawn thinner instead of dashed), boxes held for 2 frames like the player, positions for the map.
+- Proxy frames are read sequentially (one seek to the range start), drawn with OpenCV, piped as raw
+  BGR into ffmpeg. Encoder: `h264_nvenc` if a tiny test encode works on the machine, else `libx264`
+  (`veryfast`, CRF 21); a failed NVENC render is retried once with libx264. Sound comes from the
+  original file when it is still there (the proxy has none). `+faststart`.
+- An export waits until processing jobs of the same video queued before it are done, never cancels
+  or is cancelled by the processing chain, and a failure does not mark the video failed.
+- "Clear finished" in the queue keeps finished exports (they are the download list); removing an
+  export job deletes its file.
+
 ## 6. API (FastAPI, prefix `/api`, JSON, all owner-scoped)
 
 ```
@@ -295,6 +353,10 @@ GET    /jobs                                 ?status=
 GET    /jobs/{id}
 POST   /jobs/{id}/cancel
 POST   /jobs/{id}/retry
+POST   /videos/{id}/exports                  {overlay, labels, minimap, resolution, rally_id?,
+                                             from_s?, to_s?} -> queued export job (§5.12)
+GET    /videos/{id}/exports                  export jobs with options, progress and size
+GET    /exports/{job_id}/download            finished MP4 (owner-checked)
 WS     /ws/jobs                              push {job_id, status, progress, stage}
 
 GET    /videos/{id}/overlay?from_s=&to_s=    boxes (+ `ball`: [frame, x, y, interp]) for a time window (≤ 20 s)
@@ -313,9 +375,15 @@ GET    /compare                              ?team_id=&event_ids=
 GET/PUT /settings
 ```
 
-Overlay response format: `{fps, frames: [[frame_idx, [[track_id, x1, y1, x2, y2, interpolated], …]], …]}`
+Overlay response format (`?kp=true` adds keypoints as a 7th element: 34 ints `[x0, y0, …]`,
+-1 = not visible): `{fps, frames: [[frame_idx, [[track_id, x1, y1, x2, y2, interpolated], …]], …]}`
 (`interpolated` = 1 for boxes filled on read inside track gaps ≤ 1 s, drawn dashed) with
-track metadata (`team`, `number`, `color`) sent once per response.
+track metadata sent once per response: `tracks: {track_id: {label, identity, number, team_id}}`.
+`/positions` returns the same `tracks` map keyed by its track ids (plus `track_no`).
+Lineups: `GET/POST /videos/{id}/lineups` (POST saves + applies, returns `applied: {frame, slots,
+missing_zones}`), `POST /lineups/{id}/apply`, `DELETE /lineups/{id}`.
+Track edits also accept `assign_slot {identity, team_id, number, from_frame?}` and
+`identity {track_no, identity}`.
 
 Errors: RFC 7807-style `{type, title, detail}`; 404 also for objects of other owners.
 
@@ -351,7 +419,9 @@ Tabs:
   [preset], Редактор треків, Видалити медіа). Upload zone (drag & drop, multiple files, progress).
   Below: **player view** for the selected video: video with canvas overlay (boxes, ID/number labels,
   toggles), synced minimap, timeline with rallies (drag boundaries, add/delete) and camera-motion
-  segments highlighted, playback speed 0.5/1/2×, frame step.
+  segments highlighted, playback speed 0.5/1/2×, frame step. Under the timeline: **Експорт MP4**
+  button (dialog with the §5.12 options, custom range starts at the playhead) and the video's exports
+  with progress, cancel, download and delete.
 - **Гравці** — table of players (team, number, stats from §5.9); select a player → heatmap with
   invisible area masked + zone grid + numbers.
 - **Розстановка** — court with serve-formation points per player; filter by serving team and rotation

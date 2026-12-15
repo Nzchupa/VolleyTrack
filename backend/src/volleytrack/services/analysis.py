@@ -11,8 +11,10 @@ import cv2
 import pyarrow.parquet as pq
 
 from volleytrack.core.storage import Storage
+from volleytrack.cv.keypoints import compact as compact_keypoints
 from volleytrack.cv.postprocess import fill_box_gaps
 from volleytrack.db.models import Video
+from volleytrack.services.identities import resolve_track_no
 from volleytrack.services.videos import proxy_key
 
 # Boxes missing for up to this long inside one track are interpolated for display.
@@ -20,13 +22,23 @@ from volleytrack.services.videos import proxy_key
 OVERLAY_MAX_GAP_S = 1.0
 
 
-def overlay(storage: Storage, video: Video, *, from_s: float, to_s: float) -> dict | None:
+def overlay(
+    storage: Storage,
+    video: Video,
+    *,
+    from_s: float,
+    to_s: float,
+    keypoints: bool = False,
+    track_info: dict[int, dict] | None = None,
+) -> dict | None:
     """Pixel boxes for a time window (≤ 20 s), compact arrays (SPEC §6).
 
-    Each box is ``[track_id, x1, y1, x2, y2, interpolated]``; short gaps in a track are
-    filled on read (``interpolated`` = 1) so boxes do not flicker when the detector
+    Each box is ``[track_id, x1, y1, x2, y2, interpolated]`` plus, with ``keypoints``, a
+    7th element: 34 ints ``[x0, y0, …]`` (-1 = not visible) or null. Short gaps in a track
+    are filled on read (``interpolated`` = 1) so boxes do not flicker when the detector
     misses a player for a few frames. The window is read with a margin so gaps that
-    cross its edges are filled too.
+    cross its edges are filled too. ``tracks`` maps each track id in the window to its
+    display info (label = number, else slot, else raw number).
     DE: Kurze Lücken eines Tracks werden beim Lesen gefüllt (``interpolated`` = 1),
     damit Boxen nicht flackern; das Fenster wird mit Rand gelesen.
     """
@@ -43,23 +55,27 @@ def overlay(storage: Storage, video: Video, *, from_s: float, to_s: float) -> di
     )
     rows = fill_box_gaps(table.to_pylist(), max_gap_frames=max(1, round(OVERLAY_MAX_GAP_S * fps)))
     frames: dict[int, list] = defaultdict(list)
+    seen: set[int] = set()
     for row in rows:
         t = float(row["t_s"])
         if from_s <= t <= to_s:
-            frames[int(row["frame_idx"])].append(
-                [
-                    str(row["track_no"]),
-                    float(row["x1"]),
-                    float(row["y1"]),
-                    float(row["x2"]),
-                    float(row["y2"]),
-                    1 if row["interpolated"] else 0,
-                ]
-            )
+            box = [
+                str(row["track_no"]),
+                float(row["x1"]),
+                float(row["y1"]),
+                float(row["x2"]),
+                float(row["y2"]),
+                1 if row["interpolated"] else 0,
+            ]
+            if keypoints:
+                box.append(compact_keypoints(row.get("kp")))
+            frames[int(row["frame_idx"])].append(box)
+            seen.add(int(row["track_no"]))
+    info = track_info or {}
     return {
         "fps": fps,
         "frames": [[frame, frames[frame]] for frame in sorted(frames)],
-        "tracks": {},
+        "tracks": {str(no): info.get(no, {"label": f"#{no}"}) for no in sorted(seen)},
         "ball": ball_window(storage, video, from_s=from_s, to_s=to_s),
     }
 
@@ -84,7 +100,15 @@ def ball_window(storage: Storage, video: Video, *, from_s: float, to_s: float) -
     ]
 
 
-def positions_window(storage: Storage, video: Video, *, from_s: float, to_s: float) -> dict | None:
+def positions_window(
+    storage: Storage,
+    video: Video,
+    *,
+    from_s: float,
+    to_s: float,
+    track_info: dict[int, dict] | None = None,
+    edits: list[dict] | None = None,
+) -> dict | None:
     """Court-metre positions for a time window (for the minimap)."""
     path = storage.path_for(f"{video.storage_dir}/positions.parquet")
     if not path.exists():
@@ -97,9 +121,25 @@ def positions_window(storage: Storage, video: Video, *, from_s: float, to_s: flo
             frames[int(row["frame_idx"])].append(
                 [row["track_id"], float(row["x_m"]), float(row["y_m"])]
             )
+    # Display info per positions track id (merged "m3" and split "12a" resolve to the
+    # raw track behind them), so the minimap can label and assign circles.
+    # DE: Anzeige-Infos je Positions-Track-ID (für Beschriftung und Zuordnung im Minimap).
+    info = track_info or {}
+    tracks: dict[str, dict] = {}
+    for frame_rows in frames.values():
+        for track_id, _x, _y in frame_rows:
+            if track_id in tracks:
+                continue
+            no = resolve_track_no(track_id, edits or [])
+            tracks[track_id] = {
+                "track_no": no,
+                **(info.get(no, {}) if no is not None else {}),
+            }
+            tracks[track_id].setdefault("label", f"#{track_id}")
     return {
         "fps": video.fps or 25.0,
         "frames": [[frame, frames[frame]] for frame in sorted(frames)],
+        "tracks": tracks,
     }
 
 

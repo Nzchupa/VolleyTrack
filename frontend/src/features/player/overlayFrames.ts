@@ -34,6 +34,33 @@ export function boxesAt(index: OverlayIndex, frameIdx: number): OverlayBox[] {
   return []
 }
 
+// COCO-17 bones drawn for the skeleton overlay (keypoint index pairs).
+// DE: COCO-17-Knochen für das Skelett-Overlay (Punktindex-Paare).
+export const SKELETON_EDGES: [number, number][] = [
+  [5, 6], [5, 7], [7, 9], [6, 8], [8, 10],
+  [5, 11], [6, 12], [11, 12],
+  [11, 13], [13, 15], [12, 14], [14, 16],
+  [0, 1], [0, 2], [1, 3], [2, 4],
+]
+
+/** Bones whose both ends are visible, as pixel segments [x1, y1, x2, y2]. */
+export function skeletonSegments(kp: number[] | null | undefined): [number, number, number, number][] {
+  if (!kp || kp.length < 34) {
+    return []
+  }
+  const out: [number, number, number, number][] = []
+  for (const [a, b] of SKELETON_EDGES) {
+    const ax = kp[2 * a]
+    const ay = kp[2 * a + 1]
+    const bx = kp[2 * b]
+    const by = kp[2 * b + 1]
+    if (ax >= 0 && ay >= 0 && bx >= 0 && by >= 0) {
+      out.push([ax, ay, bx, by])
+    }
+  }
+  return out
+}
+
 // [x_px, y_px, interpolated 0/1]
 export type BallPoint = [number, number, number]
 export type BallIndex = Map<number, BallPoint>

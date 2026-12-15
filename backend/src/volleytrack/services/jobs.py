@@ -10,6 +10,7 @@ from datetime import timedelta
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
+from volleytrack.core.storage import Storage
 from volleytrack.db.models import Job, User, utcnow
 from volleytrack.db.repositories import videos as videos_repo
 
@@ -20,6 +21,7 @@ PREDECESSOR = {
     PROCESSING_KINDS[i]: PROCESSING_KINDS[i - 1] for i in range(1, len(PROCESSING_KINDS))
 }
 UPSTREAM_FAILED = "upstream failed"
+EXPORT_KIND = "export"
 
 
 def list_jobs(db: Session, user: User, *, status: str | None = None) -> list[Job]:
@@ -34,10 +36,17 @@ def get_job(db: Session, user: User, job_id: str) -> Job | None:
 
 
 def cancel_downstream(db: Session, job: Job, *, error: str = UPSTREAM_FAILED) -> int:
-    """Cancel the later jobs of the same chain (same video, created after ``job``)."""
+    """Cancel the later jobs of the same chain (same video, created after ``job``).
+
+    Exports are not part of the chain: cancelling one stops nothing else.
+    DE: Exporte gehören nicht zur Kette: ihr Abbruch stoppt nichts anderes.
+    """
+    if job.kind == EXPORT_KIND:
+        return 0
     later = db.scalars(
         select(Job).where(
             Job.video_id == job.video_id,
+            Job.kind != EXPORT_KIND,
             Job.created_at > job.created_at,
             Job.status.in_(["queued", "running"]),
         )
@@ -62,25 +71,38 @@ def cancel_job(db: Session, user: User, job_id: str) -> Job | None:
 FINISHED_STATUSES = ("done", "failed", "cancelled")
 
 
-def delete_job(db: Session, user: User, job_id: str) -> bool | None:
+def delete_job(db: Session, user: User, job_id: str, storage: Storage | None = None) -> bool | None:
     """Remove a finished job from the queue. ``None``: not found; ``False``: still active.
 
-    DE: Einen beendeten Job aus der Warteschlange entfernen.
+    Removing an export job also deletes its MP4.
+    DE: Einen beendeten Job aus der Warteschlange entfernen; bei Exporten auch die MP4.
     """
     job = get_job(db, user, job_id)
     if job is None:
         return None
     if job.status not in FINISHED_STATUSES:
         return False
+    if storage is not None:
+        from volleytrack.services.video_export import delete_export_files
+
+        delete_export_files(db, storage, job)
     db.delete(job)
     db.commit()
     return True
 
 
 def clear_finished_jobs(db: Session, user: User) -> int:
-    """Remove all finished jobs of the user from the queue."""
+    """Remove all finished jobs of the user from the queue.
+
+    Finished exports stay: their row is the download link (removed one by one instead).
+    DE: Fertige Exporte bleiben: ihre Zeile ist der Download-Link.
+    """
     jobs = db.scalars(
-        select(Job).where(Job.owner_id == user.id, Job.status.in_(FINISHED_STATUSES))
+        select(Job).where(
+            Job.owner_id == user.id,
+            Job.status.in_(FINISHED_STATUSES),
+            ~((Job.kind == EXPORT_KIND) & (Job.status == "done")),
+        )
     ).all()
     for job in jobs:
         db.delete(job)
@@ -99,6 +121,7 @@ def retry_job(db: Session, user: User, job_id: str) -> Job | None:
         downstream = db.scalars(
             select(Job).where(
                 Job.video_id == job.video_id,
+                Job.kind != EXPORT_KIND,
                 Job.created_at > job.created_at,
                 Job.status == "cancelled",
                 Job.error == UPSTREAM_FAILED,
@@ -116,6 +139,22 @@ def _is_ready(db: Session, job: Job) -> bool:
     """A chain job is ready only when its predecessor of the same video is done."""
     if job.kind == "proxy":
         return True
+    if job.kind == EXPORT_KIND:
+        # Wait until processing queued before the export has finished, so the export
+        # never reads half-written tracks or positions.
+        # DE: Warten, bis vorher angelegte Verarbeitung fertig ist, damit der Export nie
+        # halb geschriebene Tracks oder Positionen liest.
+        busy = db.scalar(
+            select(Job.id)
+            .where(
+                Job.video_id == job.video_id,
+                Job.kind != EXPORT_KIND,
+                Job.status.in_(["queued", "running"]),
+                Job.created_at < job.created_at,
+            )
+            .limit(1)
+        )
+        return busy is None
     predecessor_kind = PREDECESSOR.get(job.kind)
     if predecessor_kind is None:
         return True  # detect has no predecessor in the chain

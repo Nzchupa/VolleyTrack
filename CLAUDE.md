@@ -26,7 +26,7 @@ and order. Do not build features from a later milestone or version.
 | API | **FastAPI**, Pydantic v2, pydantic-settings, Uvicorn |
 | DB | **SQLite** via **SQLAlchemy 2.x** (typed ORM) + **Alembic** migrations |
 | Worker | separate Python process polling the `jobs` table |
-| CV | **ultralytics** (detection only), **supervision** ByteTrack (tracking), OpenCV, NumPy, SciPy (Savitzky–Golay), PyAV / ffmpeg + ffprobe |
+| CV | **ultralytics** (person detection + pose keypoints, D30), **supervision** ByteTrack (tracking), OpenCV, NumPy, SciPy (Savitzky–Golay), PyAV / ffmpeg + ffprobe |
 | Data files | Parquet via **pyarrow** (per-frame data), JSON for small artefacts |
 | Excel | **openpyxl** |
 | Frontend | **Vite + React 18 + TypeScript**, **pnpm**, Tailwind CSS, **shadcn/ui**, **TanStack Query**, React Router, **react-i18next**, **Recharts** (charts), Canvas 2D for court/overlay, **Vitest** + Testing Library |
