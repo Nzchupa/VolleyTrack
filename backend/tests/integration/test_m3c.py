@@ -18,7 +18,7 @@ from sqlalchemy.orm import sessionmaker
 
 from volleytrack.core.config import Settings
 from volleytrack.core.storage import LocalStorage, get_storage
-from volleytrack.db.models import Base, User, Video
+from volleytrack.db.models import Base, Team, User, Video
 from volleytrack.db.session import get_db
 from volleytrack.main import create_app
 from volleytrack.services import tracks as tracks_service
@@ -210,6 +210,24 @@ def test_assign_track(api, sample_video) -> None:
     track = client.get(f"/api/videos/{video_id}/tracks").json()[0]
     assert track["number"] == 7
     assert track["team_id"] == team_id
+
+
+def test_assign_track_rejects_foreign_team(api, sample_video) -> None:
+    client, session = api.client, api.session
+    _, video_id = _seed(api, sample_video)
+    other = User(username="other", role="user")
+    session.add(other)
+    session.flush()
+    foreign = Team(owner_id=other.id, name="B", color_primary="#FFFFFF")
+    session.add(foreign)
+    session.commit()
+
+    response = client.post(
+        f"/api/videos/{video_id}/track-edits",
+        json={"op": "assign", "payload": {"track_no": 1, "team_id": foreign.id, "number": 7}},
+    )
+    assert response.status_code == 404
+    assert client.get(f"/api/videos/{video_id}/tracks").json()[0]["team_id"] is None
 
 
 def test_merge_tracks_validation(api, sample_video) -> None:

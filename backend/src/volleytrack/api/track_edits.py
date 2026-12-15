@@ -40,7 +40,7 @@ def add_edit(video_id: str, payload: TrackEditCreate, db: Db, user: CurrentUser)
                 number=payload.payload["number"],
             )
             if track is None:
-                raise HTTPException(status.HTTP_404_NOT_FOUND, "video or track not found")
+                raise HTTPException(status.HTTP_404_NOT_FOUND, "video, team or track not found")
             return {"op": "assign", "track_no": track.track_no, "player_id": track.player_id}
 
         if payload.op == "merge":
