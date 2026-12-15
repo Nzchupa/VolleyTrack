@@ -399,3 +399,14 @@ def test_populate_tracks_marks_referee_hidden(api, sample_video) -> None:
     tracks_service.populate_tracks(session, video, api.storage, hidden_track_nos={1})
     track = session.scalar(select(Track).where(Track.video_id == video_id, Track.track_no == 1))
     assert track.hidden is True
+
+
+def test_frame_endpoint_returns_jpeg_without_shared_file(api, sample_video) -> None:
+    client, session, storage = api.client, api.session, api.storage
+    _, video_id = _seed(api, sample_video)
+    response = client.get(f"/api/videos/{video_id}/frame", params={"idx": 3})
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "image/jpeg"
+    assert response.content[:2] == b"\xff\xd8"
+    video = session.scalar(select(Video).where(Video.id == video_id))
+    assert not storage.path_for(f"{video.storage_dir}/calib_frame.jpg").exists()
