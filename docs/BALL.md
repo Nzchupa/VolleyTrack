@@ -1,7 +1,7 @@
 # Ball detection — how to check it and how to make it better
 
 VolleyTrack finds the ball in a separate stage (`ball`, after player detection). See SPEC §5.4b and
-§5.8 for the exact rules, DECISIONS D33 for why it works this way.
+§5.8 for the exact rules, DECISIONS D34 for why it works this way.
 
 ## 1. Check the stock model on your own video
 

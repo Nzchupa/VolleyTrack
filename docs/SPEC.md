@@ -22,7 +22,7 @@ v1 user: the owner only, on his laptop. Goals in priority order:
 | Length | 1 min … 2 h per file. Several files per event (e.g. one per set) |
 | Formats | Anything ffmpeg reads (MP4/MOV, H.264/HEVC, VFR). Converted to a proxy (§5.1) |
 | Players | Identified by team + jersey number, assigned manually (OCR is v3). No names |
-| Ball | Detected in v1 as an extra stage (§5.4b, D33); used for rally bounds and point hints only |
+| Ball | Detected in v1 as an extra stage (§5.4b, D34); used for rally bounds and point hints only |
 | Trainings | Processed like matches: tracking, heatmaps, distances. No serve formation |
 
 ## 3. Domain model
@@ -166,7 +166,7 @@ A video goes through jobs in order: `proxy → (user calibrates) → detect → 
   On restart continue from the checkpoint. Progress = frames done / total.
 - Log measured processing fps to job `stage` text and to the milestone report.
 
-### 5.4b Ball (GPU, resumable, D33)
+### 5.4b Ball (GPU, resumable, D34)
 - Same loop as §5.4 with `UltralyticsBallDetector`: stride 1, up to 5 candidates per frame, conf ≥ 0.05.
   Presets: fast = nano @ 1280, balanced = small @ 1920, accurate = medium @ 1920.
   `.env`: `BALL_MODEL` (own weights; empty = stock COCO class 32), `BALL_CLASS_ID`, `BALL_IMGSZ`,

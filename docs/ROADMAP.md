@@ -122,7 +122,7 @@ uploaded, calibrated, processed and exported to xlsx.
 - [x] "Видалити медіа, залишити статистику" with confirmation; storage usage in settings.
 **Accept:** two processed events compare correctly; xlsx opens in Excel/LibreOffice with all 5 sheets.
 
-### B — Ball (moved from v3 on 2026-12-15, D33)
+### B — Ball (moved from v3 on 2026-12-15, D34)
 - [x] `cv/ball.py`: `UltralyticsBallDetector` (COCO "sports ball" or own weights), resumable ball
       pass via the shared detection loop, raw candidates in `ball_detections/` (immutable).
 - [x] Trajectory: static false-positive filter, tracklet linking, gap interpolation (≤ 0.4 s),
