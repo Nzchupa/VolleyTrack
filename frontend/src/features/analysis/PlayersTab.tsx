@@ -2,65 +2,123 @@ import { useState } from 'react'
 
 import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
+import { Link } from 'react-router-dom'
 
-import { heatmapApi, statsApi, videosApi } from '@/lib/api'
+import { heatmapApi, statsApi, teamsApi, videosApi } from '@/lib/api'
 import { HeatmapCanvas } from './HeatmapCanvas'
+
+// Tracks seen for less than this are usually fragments (a player lost and found again,
+// people walking past); they are hidden by default so the table stays readable.
+const SHORT_TRACK_S = 10
 
 export function PlayersTab({ eventId }: { eventId: string }) {
   const { t } = useTranslation()
   const [selectedKey, setSelectedKey] = useState<string | null>(null)
+  const [showShort, setShowShort] = useState(false)
 
   const stats = useQuery({ queryKey: ['event-stats', eventId], queryFn: () => statsApi.event(eventId) })
   const videos = useQuery({ queryKey: ['videos', eventId], queryFn: () => videosApi.list(eventId) })
+  const teams = useQuery({ queryKey: ['teams'], queryFn: teamsApi.list })
 
-  const players = Object.values(stats.data?.players ?? {})
-  const selected = players.find((player) => player.key === selectedKey)
-  const firstVideoId = videos.data?.[0]?.id
+  const all = Object.values(stats.data?.players ?? {}).sort((a, b) => b.visible_s - a.visible_s)
+  const shortCount = all.filter((player) => player.number == null && player.visible_s < SHORT_TRACK_S).length
+  const players = showShort
+    ? all
+    : all.filter((player) => player.number != null || player.visible_s >= SHORT_TRACK_S)
+  const anyAssigned = all.some((player) => player.number != null)
+  const selected = all.find((player) => player.key === selectedKey)
+  const heatmapVideoId = selected?.video_id ?? videos.data?.[0]?.id
+  const editorVideo = videos.data?.find((video) => video.status === 'processed') ?? videos.data?.[0]
+  const teamName = (id: string | null) => teams.data?.find((team) => team.id === id)?.name ?? '—'
+
   const heatmap = useQuery({
-    queryKey: ['heatmap', firstVideoId, selected?.track_id],
-    queryFn: () => heatmapApi.get(firstVideoId!, selected!.track_id!),
-    enabled: !!firstVideoId && !!selected?.track_id,
+    queryKey: ['heatmap', heatmapVideoId, selected?.track_id],
+    queryFn: () => heatmapApi.get(heatmapVideoId!, selected!.track_id!),
+    enabled: !!heatmapVideoId && !!selected?.track_id,
   })
 
-  return (
-    <div className="mt-4 grid gap-4 lg:grid-cols-[1fr_260px]">
-      <div className="overflow-x-auto">
-        <table className="w-full text-sm">
-          <thead>
-            <tr className="border-b border-border text-left text-muted-foreground">
-              <th className="p-2">{t('players.track')}</th>
-              <th className="p-2">{t('players.distance')}</th>
-              <th className="p-2">{t('players.maxSpeed')}</th>
-              <th className="p-2">{t('players.sprints')}</th>
-            </tr>
-          </thead>
-          <tbody>
-            {players.map((player) => (
-              <tr
-                key={player.key}
-                onClick={() => setSelectedKey(player.key)}
-                className={
-                  selectedKey === player.key
-                    ? 'cursor-pointer bg-primary/10'
-                    : 'cursor-pointer border-b border-border hover:bg-accent'
-                }
-              >
-                <td className="p-2">{player.label}</td>
-                <td className="p-2 tabular-nums">{player.distance_m.toFixed(1)} м</td>
-                <td className="p-2 tabular-nums">{(player.max_speed_mps * 3.6).toFixed(1)} км/год</td>
-                <td className="p-2 tabular-nums">{player.sprints}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+  if (stats.isPending) {
+    return <p className="mt-4 text-sm text-muted-foreground">{t('common.loading')}</p>
+  }
 
-      <div>
-        {selected?.track_id && heatmap.data ? (
-          <HeatmapCanvas heatmap={heatmap.data.heatmap} />
-        ) : (
-          <p className="text-sm text-muted-foreground">{t('players.select')}</p>
-        )}
+  if (all.length === 0) {
+    return (
+      <div className="mt-4 rounded-lg border border-dashed border-border p-6 text-sm text-muted-foreground">
+        {t('players.empty')}
+      </div>
+    )
+  }
+
+  return (
+    <div className="mt-4 space-y-3">
+      {!anyAssigned && (
+        <div className="flex flex-col items-start gap-3 rounded-lg border border-border bg-card p-3 text-sm sm:flex-row sm:items-center">
+          <span className="flex-1">{t('players.unassignedHint')}</span>
+          {editorVideo && (
+            <Link
+              to={`/events/${eventId}/videos/${editorVideo.id}/editor`}
+              className="inline-flex h-9 items-center rounded-md bg-primary px-3 text-primary-foreground hover:bg-primary/90"
+            >
+              {t('players.openEditor')}
+            </Link>
+          )}
+        </div>
+      )}
+
+      <div className="grid gap-4 lg:grid-cols-[1fr_260px]">
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="border-b border-border text-left text-muted-foreground">
+                <th className="p-2">{t('players.track')}</th>
+                <th className="p-2">{t('players.team')}</th>
+                <th className="p-2">{t('players.time')}</th>
+                <th className="p-2">{t('players.distance')}</th>
+                <th className="p-2">{t('players.maxSpeed')}</th>
+                <th className="p-2">{t('players.sprints')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {players.map((player) => (
+                <tr
+                  key={player.key}
+                  onClick={() => setSelectedKey(player.key)}
+                  className={
+                    selectedKey === player.key
+                      ? 'cursor-pointer bg-primary/10'
+                      : 'cursor-pointer border-b border-border hover:bg-accent'
+                  }
+                >
+                  <td className="p-2">{player.label}</td>
+                  <td className="p-2">{teamName(player.team_id)}</td>
+                  <td className="p-2 tabular-nums">
+                    {(player.visible_s / 60).toFixed(1)} {t('players.min')}
+                  </td>
+                  <td className="p-2 tabular-nums">{player.distance_m.toFixed(1)} м</td>
+                  <td className="p-2 tabular-nums">{(player.max_speed_mps * 3.6).toFixed(1)} км/год</td>
+                  <td className="p-2 tabular-nums">{player.sprints}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {shortCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowShort((value) => !value)}
+              className="mt-2 text-sm text-muted-foreground underline hover:text-foreground"
+            >
+              {showShort ? t('players.hideShort') : t('players.showShort', { count: shortCount })}
+            </button>
+          )}
+        </div>
+
+        <div>
+          {selected?.track_id && heatmap.data ? (
+            <HeatmapCanvas heatmap={heatmap.data.heatmap} />
+          ) : (
+            <p className="text-sm text-muted-foreground">{t('players.select')}</p>
+          )}
+        </div>
       </div>
     </div>
   )

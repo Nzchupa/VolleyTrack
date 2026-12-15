@@ -183,34 +183,38 @@ def compute_stats(positions: list[dict], *, fps: float, track_meta: dict | None 
     DE: Statistiken nach Spieler (Team + Nummer) gruppiert, sonst nach Track.
     """
     meta = track_meta or {}
-    by_track: dict[str, list[dict]] = defaultdict(list)
+    # Group by player key first: several tracks of one player (track lost and found
+    # again) are one player, not the last track overwriting the others.
+    # DE: Erst nach Spieler gruppieren: mehrere Tracks eines Spielers sind ein Spieler.
+    by_key: dict[str, list[dict]] = defaultdict(list)
+    track_ids_by_key: dict[str, list[str]] = defaultdict(list)
+    info: dict[str, dict] = {}
     for position in positions:
-        by_track[position["track_id"]].append(position)
-
-    players: dict[str, dict] = {}
-    for track_id, track_positions in by_track.items():
-        stats = player_stats(track_positions, fps=fps)
+        track_id = position["track_id"]
         assignment = meta.get(track_id) or {}
         team_id = assignment.get("team_id")
         number = assignment.get("number")
         if team_id is not None and number is not None:
             key = f"player:{team_id}:{number}"
-            players[key] = {
-                **stats,
-                "key": key,
-                "team_id": team_id,
-                "number": number,
-                "label": f"№{number}",
-            }
+            info.setdefault(key, {"team_id": team_id, "number": number, "label": f"№{number}"})
         else:
             key = f"track:{track_id}"
-            players[key] = {
-                **stats,
-                "key": key,
-                "team_id": None,
-                "number": None,
-                "track_id": track_id,
-                "label": f"#{track_id}",
-            }
+            info.setdefault(key, {"team_id": None, "number": None, "label": f"#{track_id}"})
+        by_key[key].append(position)
+        if track_id not in track_ids_by_key[key]:
+            track_ids_by_key[key].append(track_id)
+
+    players: dict[str, dict] = {}
+    for key, key_positions in by_key.items():
+        track_ids = track_ids_by_key[key]
+        players[key] = {
+            **player_stats(key_positions, fps=fps),
+            **info[key],
+            "key": key,
+            # First track id lets the UI fetch a heatmap; all ids are listed too.
+            # DE: Erste Track-ID für die Heatmap; alle IDs zusätzlich.
+            "track_id": track_ids[0],
+            "track_ids": track_ids,
+        }
 
     return {"fps": fps, "players": players}

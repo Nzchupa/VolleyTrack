@@ -3,6 +3,8 @@ import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { useParams } from 'react-router-dom'
+
+import { BackButton } from '@/components/BackButton'
 import { toast } from 'sonner'
 
 import { Badge } from '@/components/ui/badge'
@@ -15,7 +17,7 @@ import { teamsApi, tracksApi, videosApi } from '@/lib/api'
 type Filter = 'all' | 'unassigned' | 'assigned' | 'hidden'
 
 export default function TrackEditorPage() {
-  const { videoId } = useParams<{ videoId: string }>()
+  const { eventId, videoId } = useParams<{ eventId: string; videoId: string }>()
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const [filter, setFilter] = useState<Filter>('all')
@@ -104,6 +106,7 @@ export default function TrackEditorPage() {
 
   return (
     <div>
+      <BackButton fallback={`/events/${eventId}`} />
       <h1 className="text-2xl font-bold md:text-3xl">{t('editor.title')}</h1>
 
       <div className="mt-4 flex flex-wrap gap-2">

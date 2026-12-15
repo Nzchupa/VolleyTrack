@@ -5,6 +5,7 @@ import { RotateCcw, Trash2, XCircle } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { BackButton } from '@/components/BackButton'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Progress } from '@/components/ui/progress'
@@ -66,6 +67,7 @@ export default function QueuePage() {
 
   return (
     <div>
+      <BackButton fallback="/" />
       <div className="flex items-center justify-between gap-4">
         <h1 className="text-2xl font-bold md:text-3xl">{t('pages.queue.title')}</h1>
         <Button

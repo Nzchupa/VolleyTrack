@@ -4,7 +4,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 
 import { Minimap } from '@/features/player/Minimap'
-import { ralliesApi, videosApi } from '@/lib/api'
+import { ralliesApi, teamsApi, videosApi } from '@/lib/api'
 
 function mmss(seconds: number): string {
   const s = Math.round(seconds)
@@ -23,8 +23,18 @@ export function RalliesTab({ eventId }: { eventId: string }) {
     enabled: !!firstVideo,
   })
 
+  const teams = useQuery({ queryKey: ['teams'], queryFn: teamsApi.list })
+  const teamName = (id: string | null) => teams.data?.find((team) => team.id === id)?.name ?? '—'
   const fps = firstVideo?.fps ?? 25
   const selectedRally = rallies.data?.find((rally) => rally.id === selected)
+
+  if (rallies.isSuccess && rallies.data.length === 0) {
+    return (
+      <div className="mt-4 rounded-lg border border-dashed border-border p-6 text-sm text-muted-foreground">
+        {t('rallies.empty')}
+      </div>
+    )
+  }
 
   return (
     <div className="mt-4 grid gap-4 lg:grid-cols-[1fr_260px]">
@@ -34,6 +44,7 @@ export function RalliesTab({ eventId }: { eventId: string }) {
             <th className="p-2">{t('rallies.no')}</th>
             <th className="p-2">{t('rallies.start')}</th>
             <th className="p-2">{t('rallies.duration')}</th>
+            <th className="p-2">{t('rallies.serving')}</th>
           </tr>
         </thead>
         <tbody>
@@ -52,6 +63,7 @@ export function RalliesTab({ eventId }: { eventId: string }) {
               <td className="p-2 tabular-nums">
                 {((rally.frame_end - rally.frame_start) / fps).toFixed(1)} с
               </td>
+              <td className="p-2">{teamName(rally.serving_team_id)}</td>
             </tr>
           ))}
         </tbody>

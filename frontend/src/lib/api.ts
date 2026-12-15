@@ -262,6 +262,8 @@ export interface PlayerStats {
   team_id: string | null
   number: number | null
   track_id?: string
+  track_ids?: string[]
+  video_id?: string
   visible_s: number
   distance_m: number
   distance_per_min: number

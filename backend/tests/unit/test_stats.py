@@ -53,3 +53,32 @@ def test_heatmap_shape_and_normalisation() -> None:
     assert hm.ndim == 2
     assert hm.max() == pytest.approx(1.0, abs=1e-6)
     assert hm.min() >= 0.0
+
+
+def test_compute_stats_merges_tracks_of_one_player() -> None:
+    # Regression: a second track of the same player overwrote the first one.
+    # DE: Regression: ein zweiter Track desselben Spielers überschrieb den ersten.
+    from volleytrack.cv.stats import compute_stats
+
+    def walk(track_id: str, frames: range) -> list[dict]:
+        return [
+            {
+                "frame_idx": f,
+                "track_id": track_id,
+                "x_m": 1.0 + 0.04 * f,
+                "y_m": 3.0,
+                "speed_mps": 1.0,
+                "visible": True,
+            }
+            for f in frames
+        ]
+
+    positions = walk("4", range(0, 50)) + walk("9", range(100, 150)) + walk("5", range(0, 50))
+    meta = {"4": {"team_id": "T", "number": 7}, "9": {"team_id": "T", "number": 7}}
+    result = compute_stats(positions, fps=25.0, track_meta=meta)
+
+    player = result["players"]["player:T:7"]
+    assert player["visible_s"] == 4.0  # both tracks, 2 s each
+    assert player["track_ids"] == ["4", "9"]
+    assert player["track_id"] == "4"
+    assert result["players"]["track:5"]["track_id"] == "5"

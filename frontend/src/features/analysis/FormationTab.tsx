@@ -23,6 +23,14 @@ export function FormationTab({ eventId }: { eventId: string }) {
   const fps = firstVideo?.fps ?? 25
   const rally = rallies.data?.find((item) => item.id === rallyId) ?? rallies.data?.[0]
 
+  if (rallies.isSuccess && rallies.data.length === 0) {
+    return (
+      <div className="mt-4 rounded-lg border border-dashed border-border p-6 text-sm text-muted-foreground">
+        {t('rallies.empty')}
+      </div>
+    )
+  }
+
   return (
     <div className="mt-4 grid gap-4 lg:grid-cols-[1fr_260px]">
       <div className="space-y-2">
