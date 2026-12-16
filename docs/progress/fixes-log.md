@@ -229,6 +229,19 @@ all raw tracks (bench, spectators), every player landed in one team (A1…A13), 
   own frames is still the main lever; not done here (needs labelling by the owner).
 - Re-run "Знайти м'яч" to use the new candidate count; the trajectory filters apply then too.
 
+## Re-test after PR 24 (16.12)
+
+Seen on the re-test overlay: bench/spectators gone, teams split A/B; but the far back row still
+had no skeletons, players at the net switched teams (e.g. #7 B2 → A3), the ball was followed in a
+bench person's hands, trails jumped from the flight down to the net/a player, and the serve toss
+right in front of the camera was not marked.
+- Side of the net from foot points ≥ 1.5 m from the net; net-only tracks inherit from a neighbour.
+- ByteTrack start bar 0.35 → 0.28 (activation 0.18), confirmation 0.1 → 0.3 s. Not verified on
+  the video: if the back row is still missing, check "Усі люди" (filtered vs not detected).
+- Ball: size limit 6 %, tighter linking gate and gap, bridges must fit the flight direction,
+  balls held by people off the court dropped; trajectory rebuilt after postprocess.
+- Needs "Обробити" again (tracking changed).
+
 ## Assumptions
 
 - Item 5 keys players by `player:<team_id>:<number>` internally; the frontend renders the `label`

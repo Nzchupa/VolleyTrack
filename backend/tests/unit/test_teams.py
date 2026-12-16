@@ -7,7 +7,13 @@ from __future__ import annotations
 
 import pytest
 
-from volleytrack.cv.teams import assign_teams, assign_teams_by_side, delta_e_2000, hex_to_lab
+from volleytrack.cv.teams import (
+    assign_teams,
+    assign_teams_by_side,
+    delta_e_2000,
+    hex_to_lab,
+    net_sides,
+)
 
 
 def test_delta_e_2000_known_reference() -> None:
@@ -101,3 +107,34 @@ def test_clear_colour_overrules_the_side() -> None:
         {"1": True}, {"1": blue}, _team("R", "#d02020"), _team("B", "#2030d0"), near_team="R"
     )
     assert result["1"]["team"] == "B"
+
+
+def _path(t0: float, t1: float, x: float, y: float):
+    import numpy as np
+
+    ts = np.linspace(t0, t1, 10)
+    return ts, np.full(10, x), np.full(10, y)
+
+
+def test_net_sides_ignore_points_at_the_net() -> None:
+    import numpy as np
+
+    # Mostly on the near half, a few frames just over the centre line at the net.
+    # DE: Meist vorne, ein paar Frames knapp über der Mittellinie am Netz.
+    ts = np.linspace(0, 10, 20)
+    ys = np.array([5.0] * 8 + [9.3] * 12)
+    sides = net_sides({"1": (ts, np.full(20, 4.0), ys)})
+    assert sides == {"1": True}
+
+
+def test_net_only_track_takes_the_side_of_its_neighbour() -> None:
+    tracks = {
+        "far": _path(0.0, 5.0, 4.0, 12.0),  # far half, ends at (4, 12) at 5 s
+        "net": _path(6.0, 8.0, 4.5, 9.2),  # then only at the net, slightly on the far side
+        "near": _path(6.0, 8.0, 1.0, 8.8),  # another player at the net, no neighbour
+    }
+    tracks["far"][2][-1] = 10.5  # walks to the net before the box is lost
+    sides = net_sides(tracks)
+    assert sides["far"] is False
+    assert sides["net"] is False
+    assert sides["near"] is True  # no neighbour → median of its points

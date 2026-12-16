@@ -151,7 +151,11 @@ class BallTrackParams:
     DE: Parameter von ``build_ball_track``; Pixelwerte als Anteil der Bildbreite.
     """
 
-    max_size_frac: float = 0.04  # larger boxes are heads, bags, posters
+    # Larger boxes are heads, bags, posters. 6 % (not 4 %): a ball tossed for a serve right
+    # in front of the camera is ~80 px wide on 1080p.
+    # DE: Größere Boxen sind Köpfe, Taschen, Plakate. 6 %: ein Aufwurf direkt vor der
+    # Kamera ist auf 1080p etwa 80 px breit.
+    max_size_frac: float = 0.06
     # Motion blur stretches the ball: a 25 m/s spike at 1/60 s shutter is ~3 diameters.
     # DE: Bewegungsunschärfe streckt den Ball: Angriff mit 25 m/s bei 1/60 s ≈ 3 Durchmesser.
     max_aspect: float = 3.5
@@ -159,7 +163,7 @@ class BallTrackParams:
     static_min_s: float = 4.0  # same spot this long in total → not the ball in play
     gate_new_frac: float = 0.05  # max step per frame without a velocity estimate
     gate_pred_frac: float = 0.025  # max error against the constant-velocity prediction
-    max_link_gap_s: float = 0.2  # frames a tracklet may miss and still continue
+    max_link_gap_s: float = 0.15  # frames a tracklet may miss and still continue
     min_detections: int = 4  # shorter tracklets are noise
     min_extent_frac: float = 0.01  # tracklets that do not move are static objects
     max_interp_s: float = 0.4  # bridge gaps between tracklets up to this long
@@ -180,6 +184,7 @@ def _candidate_arrays(
     width_px: float,
     params: BallTrackParams,
     roi: np.ndarray | None = None,
+    blockers: dict[int, np.ndarray] | None = None,
 ) -> dict[int, np.ndarray]:
     """Group candidates by frame as ``[cx, cy, conf]`` after the size/shape/area filter.
 
@@ -187,6 +192,10 @@ def _candidate_arrays(
     space above the court: balls in a cart, by the bench, lamps beside the court.
     DE: Kandidaten nach Größe/Form/Bereich filtern; ``roi`` verwirft Kandidaten außerhalb
     des Raums über dem Feld (Ballwagen, Bank, Lampen daneben).
+    ``blockers`` maps a frame to boxes (N, ≥4) of people off the court; a candidate inside
+    one (box grown by 15 %) is a ball they hold, not the ball in play.
+    DE: ``blockers``: Boxen von Personen außerhalb des Feldes je Frame; ein Kandidat darin
+    (Box um 15 % vergrößert) ist ein gehaltener Ball, nicht der Spielball.
     """
     roi_contour = None if roi is None else np.asarray(roi, dtype=np.float32).reshape(-1, 1, 2)
     max_size = params.max_size_frac * width_px
@@ -202,8 +211,25 @@ def _candidate_arrays(
         cy = (float(row["y1"]) + float(row["y2"])) / 2
         if roi_contour is not None and cv2.pointPolygonTest(roi_contour, (cx, cy), False) < 0:
             continue
+        if blockers and _inside_any(blockers.get(int(row["frame_idx"])), cx, cy):
+            continue
         by_frame[int(row["frame_idx"])].append([cx, cy, float(row["conf"])])
     return {frame: np.asarray(cands, dtype=np.float64) for frame, cands in by_frame.items()}
+
+
+def _inside_any(boxes: np.ndarray | None, x: float, y: float, grow: float = 0.15) -> bool:
+    if boxes is None or not len(boxes):
+        return False
+    w = boxes[:, 2] - boxes[:, 0]
+    h = boxes[:, 3] - boxes[:, 1]
+    return bool(
+        np.any(
+            (x >= boxes[:, 0] - grow * w)
+            & (x <= boxes[:, 2] + grow * w)
+            & (y >= boxes[:, 1] - grow * h)
+            & (y <= boxes[:, 3] + grow * h)
+        )
+    )
 
 
 def _drop_static(
@@ -299,7 +325,11 @@ def _link(
             for i, tracklet in enumerate(active):
                 px, py = tracklet.predict(frame)
                 dt = frame - tracklet.last_frame
-                gate = gate_new * dt if tracklet.velocity is None else gate_pred * (1 + dt)
+                # Tighter than (1 + dt): a long gap with a wide gate let a tracklet jump
+                # from the ball to a head or a shoe.
+                # DE: Enger als (1 + dt): eine lange Lücke mit weitem Tor ließ ein Tracklet
+                # vom Ball auf einen Kopf oder Schuh springen.
+                gate = gate_new * dt if tracklet.velocity is None else gate_pred * (1 + 0.5 * dt)
                 dist = np.hypot(frame_cands[:, 0] - px, frame_cands[:, 1] - py)
                 ok = dist <= gate
                 cost[i, ok] = dist[ok]
@@ -357,6 +387,28 @@ def _select(
     return selected
 
 
+def _continues(
+    xs: np.ndarray, ys: np.ndarray, owner: np.ndarray, a: int, b: int, gate_pred: float
+) -> bool:
+    """True if the point at ``b`` fits the flight that ended at ``a`` (velocity at ``a``).
+
+    Bridging two tracklets only by distance joined the ball to a false spot near the net
+    or a player; the end velocity must also point there.
+    DE: True, wenn der Punkt bei ``b`` zur Flugbahn passt, die bei ``a`` endete. Nur nach
+    Abstand verbunden sprang die Spur sonst auf Fehlpunkte am Netz oder an Spielern.
+    """
+    prev = a - 1
+    while prev >= 0 and not (owner[prev] == owner[a] and not np.isnan(xs[prev])):
+        prev -= 1
+    if prev < 0 or a - prev > 3:
+        return True  # no velocity to check against
+    vx = (xs[a] - xs[prev]) / (a - prev)
+    vy = (ys[a] - ys[prev]) / (a - prev)
+    gap = b - a
+    error = float(np.hypot(xs[a] + vx * gap - xs[b], ys[a] + vy * gap - ys[b]))
+    return error <= gate_pred * (1 + gap)
+
+
 def build_ball_track(
     candidates: list[dict],
     *,
@@ -365,6 +417,7 @@ def build_ball_track(
     frame_times: dict[int, float] | None = None,
     params: BallTrackParams | None = None,
     roi: np.ndarray | None = None,
+    blockers: dict[int, np.ndarray] | None = None,
 ) -> list[dict]:
     """One ball position per frame where the ball is known (detected or interpolated).
 
@@ -377,7 +430,7 @@ def build_ball_track(
     for row in candidates:
         times.setdefault(int(row["frame_idx"]), float(row["t_s"]))
 
-    cands = _candidate_arrays(candidates, width_px, params, roi)
+    cands = _candidate_arrays(candidates, width_px, params, roi, blockers)
     cands = _drop_static(cands, fps, width_px, params)
     tracklets = _select(_link(cands, fps, width_px, params), width_px, params)
     if not tracklets:
@@ -408,6 +461,7 @@ def build_ball_track(
     # und physikalisch plausible.
     max_interp = max(1, int(round(params.max_interp_s * fps)))
     gate_new = params.gate_new_frac * width_px
+    gate_pred = params.gate_pred_frac * width_px
     known = np.flatnonzero(detected)
     for a, b in zip(known[:-1], known[1:], strict=True):
         gap = b - a
@@ -416,6 +470,8 @@ def build_ball_track(
         same = owner[a] == owner[b]
         jump = float(np.hypot(xs[b] - xs[a], ys[b] - ys[a]))
         if not same and (gap - 1 > max_interp or jump > gate_new * gap):
+            continue
+        if not same and not _continues(xs, ys, owner, a, b, gate_pred):
             continue
         steps = np.arange(1, gap) / gap
         xs[a + 1 : b] = xs[a] + (xs[b] - xs[a]) * steps

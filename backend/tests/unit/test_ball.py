@@ -202,3 +202,30 @@ def test_blurred_ball_is_kept() -> None:
         x, y = _flight(frame)
         rows.append({**_box(frame, x, y), "x1": x - 15, "x2": x + 15})
     assert len(build_ball_track(rows, fps=FPS, width_px=WIDTH)) == 20
+
+
+def test_ball_held_by_someone_off_the_court_is_ignored() -> None:
+    # A spare ball moved around in the hands of a person on the bench.
+    # DE: Ein Ersatzball in den Händen einer Person auf der Bank.
+    rows = [_box(f, 1700.0 + 3.0 * f, 900.0 - 2.0 * f, conf=0.9) for f in range(40)]
+    assert build_ball_track(rows, fps=FPS, width_px=WIDTH)  # without people info: a "ball"
+    person = np.array([[1650.0, 750.0, 1900.0, 1080.0]], dtype=np.float32)
+    blockers = {f: person for f in range(40)}
+    assert build_ball_track(rows, fps=FPS, width_px=WIDTH, blockers=blockers) == []
+
+
+def test_close_ball_at_the_serve_toss_is_kept() -> None:
+    rows = [_box(f, *_flight(f), size=80.0) for f in range(20)]
+    assert len(build_ball_track(rows, fps=FPS, width_px=WIDTH)) == 20
+
+
+def test_tracklets_are_not_bridged_against_their_flight() -> None:
+    # The ball flies right and up, is lost, and 6 frames later a false spot appears far
+    # below (a shoe): close enough by distance, but not where the flight was going.
+    # DE: Ball fliegt nach rechts oben, geht verloren; 6 Frames später ein Fehlpunkt weit
+    # unten (ein Schuh): nah genug nach Abstand, aber nicht in Flugrichtung.
+    rows = [_box(f, 500.0 + 15.0 * f, 600.0 - 10.0 * f) for f in range(20)]
+    rows += [_box(f, 800.0 + 1.5 * (f - 25), 700.0 + 1.0 * (f - 25)) for f in range(25, 40)]
+    track = build_ball_track(rows, fps=FPS, width_px=WIDTH)
+    frames = {r["frame_idx"] for r in track}
+    assert not any(20 <= f < 25 for f in frames)  # no line drawn across the gap
