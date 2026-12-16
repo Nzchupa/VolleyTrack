@@ -52,6 +52,7 @@ export default function SettingsPage() {
             <option value="fast">{t('preset.fast')}</option>
             <option value="balanced">{t('preset.balanced')}</option>
             <option value="accurate">{t('preset.accurate')}</option>
+            <option value="cloud">{t('preset.cloud')}</option>
           </Select>
         </div>
       </div>

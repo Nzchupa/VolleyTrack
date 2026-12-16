@@ -143,6 +143,17 @@ with the same boxes and labels as in the app.
 **Accept:** on an owner video the ball marker follows the ball in most of the rally, and most rally
 ends get a landing side.
 
+### C — Cloud processing (moved from V2.4 on 2026-12-16, D39)
+- [x] `cloud/`: Modal app (`run_pass` on a GPU, volumes for data and weights), pure remote pass,
+      client with upload / spawn / progress / attach after restart / cancel / download / cleanup.
+- [x] `ModalProcessor`: `detect` and `ball` of the `cloud` preset on Modal, rest local; preset
+      «Точний (хмара)» in the UI with Modal status and a time/cost estimate before starting.
+- [ ] Owner: deploy (`docs/CLOUD.md`), run a 2-minute clip, record cloud fps and cost here, and
+      compare far-side players and ball with `accurate`.
+**Accept:** a calibrated clip processed with «Точний (хмара)» ends with the same screens filled as a
+local run, more far-side players found, and the cost shown before the start matches Modal's bill
+within ~±50 %.
+
 ### M9 — Hardening and v1.0
 #### Part M9a — 2-hour run, error and empty states
 - [ ] Process a full 2-hour match end-to-end; fix memory/performance issues; record timings.
@@ -165,7 +176,8 @@ ends get a landing side.
   settings (never in the repo or the build).
 - **V2.3 OneDrive** — Microsoft Graph import/export (per-user OAuth, encrypted tokens). The
   rendered MP4 export moved to v1 (D33).
-- **V2.4 Cloud processing** — `ModalProcessor` ("Обробити в хмарі" button), same `cv/` code.
+- **V2.4 Cloud processing** — moved to v1 (preset «Точний (хмара)», D39). Left for v2: parallel
+  segments for long videos, SAM 2 click-tracking on the cloud GPU, per-user Modal limits.
 - **V2.5 German UI** — `de.json`, language switcher.
 - **V2.6 Moving camera, part 1** — split video into segments with separate calibrations using the
   camera-motion detector.

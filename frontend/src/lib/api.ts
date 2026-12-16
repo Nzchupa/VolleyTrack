@@ -147,6 +147,26 @@ function uploadVideo(eventId: string, file: File, onProgress: (pct: number) => v
   })
 }
 
+export interface CloudStatus {
+  installed: boolean
+  configured: boolean
+  ready: boolean
+  problem: 'sdk_missing' | 'token_missing' | null
+  gpu: string
+}
+
+export interface CloudEstimate {
+  gpu: string
+  frames: number
+  passes: string[]
+  fps: Record<string, number>
+  measured: boolean
+  gpu_minutes: number
+  upload_minutes: number
+  total_minutes: number
+  cost_usd: number
+}
+
 export const videosApi = {
   list: (eventId: string) => request<Video[]>(`/events/${eventId}/videos`),
   get: (id: string) => request<Video>(`/videos/${id}`),
@@ -164,6 +184,8 @@ export const videosApi = {
       method: 'POST',
       body: JSON.stringify({ preset }),
     }),
+  cloudEstimate: (id: string) =>
+    request<{ status: CloudStatus; estimate: CloudEstimate }>(`/videos/${id}/cloud-estimate`),
   upload: uploadVideo,
 }
 

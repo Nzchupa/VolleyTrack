@@ -53,8 +53,9 @@ cmd_setup() {
   need pnpm "section 2, corepack enable"
   mkdir -p "$RUN_DIR"
 
-  # Backend: the gpu extra (torch, ultralytics) is required for detection.
-  # A plain `uv sync` removes it, so also check that the packages are really there.
+  # Backend: the gpu extra (torch, ultralytics) is required for detection, the cloud
+  # extra (Modal SDK) for the cloud preset. A plain `uv sync` removes both, so also
+  # check that the packages are really there.
   # DE: Das gpu-Extra ist für die Detektion nötig; ein einfaches `uv sync` entfernt es,
   # DE: daher zusätzlich prüfen, ob die Pakete wirklich installiert sind.
   cd "$REPO/backend" || exit 1
@@ -63,13 +64,13 @@ cmd_setup() {
   have="$(cat .venv/.vt-deps-hash 2>/dev/null || true)"
   if [ -x .venv/bin/python ]; then
     .venv/bin/python -c "import importlib.util as u, sys; \
-sys.exit(0 if u.find_spec('torch') and u.find_spec('ultralytics') else 1)" || gpu_ok=0
+sys.exit(0 if u.find_spec('torch') and u.find_spec('ultralytics') and u.find_spec('modal') else 1)" || gpu_ok=0
   else
     gpu_ok=0
   fi
   if [ "$want" != "$have" ] || [ "$gpu_ok" = 0 ]; then
-    log "Installing backend dependencies (uv sync --extra gpu) ..."
-    uv sync --extra gpu || { err "uv sync failed."; exit 1; }
+    log "Installing backend dependencies (uv sync --extra gpu --extra cloud) ..."
+    uv sync --extra gpu --extra cloud || { err "uv sync failed."; exit 1; }
     echo "$want" > .venv/.vt-deps-hash
   else
     log "Backend dependencies up to date."

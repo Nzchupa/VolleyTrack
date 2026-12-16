@@ -45,6 +45,9 @@ BALL_PRESETS: dict[str, BallPreset] = {
     "fast": BallPreset(model="yolo11n.pt", imgsz=1280),
     "balanced": BallPreset(model="yolo11s.pt", imgsz=1920),
     "accurate": BallPreset(model="yolo11m.pt", imgsz=1920),
+    # Cloud only (D39): the largest detector; the proxy is at most 1920 px wide.
+    # DE: Nur Cloud (D39): der größte Detektor; der Proxy ist höchstens 1920 px breit.
+    "cloud": BallPreset(model="yolo11x.pt", imgsz=1920),
 }
 
 BALL_TRACK_SCHEMA = pa.schema(

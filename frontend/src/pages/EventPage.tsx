@@ -15,6 +15,7 @@ import { Tabs } from '@/components/ui/tabs'
 import { FormationTab } from '@/features/analysis/FormationTab'
 import { PlayersTab } from '@/features/analysis/PlayersTab'
 import { RalliesTab } from '@/features/analysis/RalliesTab'
+import { CloudConfirmDialog } from '@/features/cloud/CloudConfirmDialog'
 import { ProcessingRing } from '@/features/jobs/ProcessingRing'
 import { PlayerView } from '@/features/player/PlayerView'
 import { downloadExport, eventsApi, jobsApi, settingsApi, videosApi, type Video } from '@/lib/api'
@@ -104,6 +105,11 @@ function VideoTab({ eventId }: { eventId: string }) {
   const [progress, setProgress] = useState(0)
   const [selectedVideoId, setSelectedVideoId] = useState<string | null>(null)
   const [preset, setPreset] = useState('balanced')
+  // A cloud run costs money: it starts only after the estimate dialog (D39).
+  // DE: Ein Cloud-Lauf kostet Geld: er startet erst nach dem Schätzungsdialog.
+  const [cloudAsk, setCloudAsk] = useState<{ id: string; action: 'process' | 'ball' } | null>(
+    null,
+  )
 
   // Poll jobs while something runs so the progress rings and statuses stay live.
   // DE: Jobs abfragen, solange etwas läuft, damit Fortschrittsringe und Status aktuell bleiben.
@@ -186,6 +192,16 @@ function VideoTab({ eventId }: { eventId: string }) {
     onError: (error) => toast.error(error.message),
   })
 
+  function start(id: string, action: 'process' | 'ball') {
+    if (preset === 'cloud') {
+      setCloudAsk({ id, action })
+    } else if (action === 'process') {
+      process.mutate({ id, preset })
+    } else {
+      findBall.mutate({ id, preset })
+    }
+  }
+
   function move(video: Video, direction: -1 | 1) {
     const list = videos.data ?? []
     const index = list.findIndex((item) => item.id === video.id)
@@ -223,8 +239,22 @@ function VideoTab({ eventId }: { eventId: string }) {
           <option value="fast">{t('preset.fast')}</option>
           <option value="balanced">{t('preset.balanced')}</option>
           <option value="accurate">{t('preset.accurate')}</option>
+          <option value="cloud">{t('preset.cloud')}</option>
         </Select>
       </div>
+
+      <CloudConfirmDialog
+        videoId={cloudAsk?.id ?? null}
+        onClose={() => setCloudAsk(null)}
+        onConfirm={(id) => {
+          if (cloudAsk?.action === 'ball') {
+            findBall.mutate({ id, preset: 'cloud' })
+          } else {
+            process.mutate({ id, preset: 'cloud' })
+          }
+          setCloudAsk(null)
+        }}
+      />
 
       {uploading && <Progress value={progress} />}
 
@@ -293,7 +323,7 @@ function VideoTab({ eventId }: { eventId: string }) {
                   size="sm"
                   variant="secondary"
                   disabled={video.status === 'imported' || video.status === 'proxy_ready'}
-                  onClick={() => process.mutate({ id: video.id, preset })}
+                  onClick={() => start(video.id, 'process')}
                 >
                   {t('event.process')}
                 </Button>
@@ -302,7 +332,7 @@ function VideoTab({ eventId }: { eventId: string }) {
                     size="sm"
                     variant="outline"
                     title={t('event.findBallHint')}
-                    onClick={() => findBall.mutate({ id: video.id, preset })}
+                    onClick={() => start(video.id, 'ball')}
                   >
                     {t('event.findBall')}
                   </Button>

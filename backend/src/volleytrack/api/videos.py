@@ -17,9 +17,11 @@ from sqlalchemy.orm import Session
 from volleytrack.api import schemas
 from volleytrack.core.auth import get_current_user
 from volleytrack.core.storage import Storage, get_storage
+from volleytrack.cv.detect import PRESETS
 from volleytrack.cv.ingest import extract_frame
 from volleytrack.db.models import Calibration, User
 from volleytrack.db.session import get_db
+from volleytrack.services import cloud as cloud_service
 from volleytrack.services import jobs as jobs_service
 from volleytrack.services import videos as videos_service
 
@@ -127,10 +129,36 @@ def frame(video_id: str, idx: int, db: Db, user: CurrentUser, storage: StorageDe
     return Response(content=content, media_type="image/jpeg")
 
 
+def _check_preset(preset: str) -> None:
+    """Unknown presets are a client error; the cloud one also needs Modal set up (D39).
+
+    DE: Unbekannte Presets sind ein Client-Fehler; Cloud braucht zusätzlich Modal.
+    """
+    if preset not in PRESETS:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"unknown preset: {preset}")
+    if PRESETS[preset].cloud:
+        cloud = cloud_service.cloud_status()
+        if not cloud["ready"]:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT, f"cloud is not set up: {cloud['problem']}"
+            )
+
+
+@router.get("/videos/{video_id}/cloud-estimate")
+def cloud_estimate(video_id: str, db: Db, user: CurrentUser, storage: StorageDep):
+    """Modal status and a rough time/cost of the cloud preset for this video (D39).
+
+    DE: Modal-Status und grobe Zeit/Kosten des Cloud-Presets für dieses Video.
+    """
+    video = _get_video_or_404(db, user, video_id)
+    return cloud_service.video_estimate(storage, video)
+
+
 @router.post("/videos/{video_id}/process", status_code=status.HTTP_202_ACCEPTED)
 def process_video(video_id: str, payload: schemas.ProcessRequest, db: Db, user: CurrentUser):
     """Enqueue the detect → track → postprocess → stats chain (SPEC §6)."""
     video = _get_video_or_404(db, user, video_id)
+    _check_preset(payload.preset)
     if video.status == "imported":
         raise HTTPException(status.HTTP_409_CONFLICT, "proxy is not ready")
     if db.scalar(select(Calibration).where(Calibration.video_id == video_id)) is None:
@@ -147,6 +175,7 @@ def find_ball(video_id: str, payload: schemas.ProcessRequest, db: Db, user: Curr
     DE: Nur Ball → Statistik für ein verarbeitetes Video anlegen.
     """
     video = _get_video_or_404(db, user, video_id)
+    _check_preset(payload.preset)
     if video.status != "processed":
         raise HTTPException(status.HTTP_409_CONFLICT, "video is not processed")
     jobs_service.enqueue_ball(db, user, video_id, payload.preset)

@@ -176,6 +176,7 @@ A video goes through jobs in order: `proxy → (user calibrates) → detect → 
 | `fast` | nano pose (`yolo11n-pose`) | 960 | every 2nd frame | quick look |
 | `balanced` (default) | small pose (`yolo11s-pose`) | 1280 | every frame | normal use |
 | `accurate` | medium pose (`yolo11m-pose`) | 1280 | every frame | important matches |
+| `cloud` («Точний (хмара)», D39) | extra-large pose (`yolo11x-pose`) | 1920 | every frame | far side / hard footage; runs on Modal |
 
 - **Far-half crop** (`balanced`, `accurate`; only if the video is calibrated before processing,
   D37): the far half (y 9 … 22 m, x −1 … 10 m) is projected into the image, raised by 2.6 m for
@@ -184,6 +185,18 @@ A video goes through jobs in order: `proxy → (user calibrates) → detect → 
   at 1.6 × its long side (multiple of 32, 640 … 1440). Crop boxes cut by an inner crop border are
   dropped; a full-frame box with IoU ≥ 0.5 to a crop box gives way to it. The crop and its `imgsz`
   are part of the checkpoint's model label (no resume across variants).
+
+- **Cloud preset** (D39): the `detect` and `ball` passes of `cloud` run on a Modal GPU (default
+  L40S, `MODAL_GPU`), everything after them runs locally. The worker uploads the proxy to the
+  owner's Modal volume (`<owner_id>/<video_id>/proxy.mp4`), starts `run_pass` with the same spec
+  as the local pass (model, imgsz, stride, far crop — zoom 2.0, up to 1920), shows remote progress
+  in the queue, then downloads the Parquet parts + checkpoint into the same local folders and
+  removes the remote outputs; the proxy is removed after the last cloud pass. The remote pass uses
+  the same resumable loop on the volume; a restarted worker re-attaches to the running call
+  (`cloud_call_*.json`), a cancel stops it. Ball: `yolo11x` at 1920, or own `BALL_MODEL` weights
+  uploaded once by content hash. Before starting, the UI shows the Modal status (SDK installed,
+  token configured) and a rough time/cost estimate; measured speeds (`DATA_DIR/cloud_fps.json`)
+  replace the assumed ones. Without internet only the local presets work.
 
 - Batch frames (batch size 8, adjustable to VRAM 6 GB). Read frames with PyAV in a background thread.
 - Write a Parquet part every 1000 processed frames + `checkpoint.json {last_frame_idx, part_no}`.
@@ -490,7 +503,8 @@ Errors: RFC 7807-style `{type, title, detail}`; 404 also for objects of other ow
 
 - Separate process: `python -m volleytrack.worker`. Polls `jobs` every 1 s, takes the oldest `queued`
   job atomically (`UPDATE … WHERE status='queued' … RETURNING`), runs it via `Processor`.
-- `Processor` protocol with `LocalGPUProcessor` (v1). `ModalProcessor` is v2.
+- `Processor` protocol with `LocalGPUProcessor`; the worker runs `ModalProcessor`, which is the
+  local processor plus cloud detection for the `cloud` preset (D39, moved from v2).
 - Cancellation: worker checks a cancel flag between batches; cleans partial files except completed
   Parquet parts.
 - On worker start: jobs stuck in `running` → `queued` (resume from checkpoint).
