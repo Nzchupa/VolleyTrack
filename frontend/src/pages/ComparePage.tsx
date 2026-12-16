@@ -81,6 +81,10 @@ export default function ComparePage() {
         <div className="mt-6 flex items-center justify-center rounded-lg border border-dashed border-border p-10 text-center">
           <p className="text-muted-foreground">{t('pages.compare.empty')}</p>
         </div>
+      ) : compare.data && players.length === 0 ? (
+        <div className="mt-6 flex items-center justify-center rounded-lg border border-dashed border-border p-10 text-center">
+          <p className="text-muted-foreground">{t('pages.compare.noPlayers')}</p>
+        </div>
       ) : (
         <div className="mt-6 space-y-4">
           <Card>

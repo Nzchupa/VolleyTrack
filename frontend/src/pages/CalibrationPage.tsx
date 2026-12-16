@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
@@ -31,6 +31,28 @@ export default function CalibrationPage() {
   const video = useQuery({ queryKey: ['video', videoId], queryFn: () => videosApi.get(videoId!) })
   const teams = useQuery({ queryKey: ['teams'], queryFn: teamsApi.list })
   const eventVideos = useQuery({ queryKey: ['videos', eventId], queryFn: () => videosApi.list(eventId!) })
+  // Saved calibration (404 when the video has none yet).
+  const saved = useQuery({
+    queryKey: ['calibration', videoId],
+    queryFn: () => calibrationApi.get(videoId!),
+    retry: false,
+  })
+
+  // Load the saved points once, so a single point can be corrected without redoing all.
+  const loadedSaved = useRef(false)
+  useEffect(() => {
+    if (loadedSaved.current || !saved.data) {
+      return
+    }
+    loadedSaved.current = true
+    const points: Record<string, PlacedPoint> = {}
+    for (const [name, [x_px, y_px]] of Object.entries(saved.data.points)) {
+      points[name] = { x_px, y_px }
+    }
+    setPlacedPoints((prev) => (Object.keys(prev).length > 0 ? prev : points))
+    setFrameIdx(saved.data.frame_idx)
+    setNearSideTeamId((prev) => prev || saved.data.near_side_team_id || '')
+  }, [saved.data])
 
   const width = video.data?.width ?? 1280
   const height = video.data?.height ?? 720
@@ -135,6 +157,9 @@ export default function CalibrationPage() {
               >
                 {t('calibration.error', { value: error.toFixed(2) })}
               </span>
+            )}
+            {Object.keys(pointsDict).length === 4 && (
+              <span className="text-sm text-muted-foreground">{t('calibration.fewPoints')}</span>
             )}
             <div className="flex items-center gap-2">
               <Label className="whitespace-nowrap">{t('calibration.nearSideTeam')}</Label>
