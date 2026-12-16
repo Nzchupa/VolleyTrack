@@ -254,3 +254,25 @@ right in front of the camera was not marked.
 cd backend && uv run ruff check . && uv run ruff format --check . && uv run pytest -q   # 108 passed
 cd ../frontend && pnpm lint && pnpm typecheck && pnpm test && pnpm build               # all pass
 ```
+
+## Fixes from the browser test 2026-12-16 (report: test-report-2026-12-16)
+
+- Visible polygon is clipped to the floor side of the homography horizon. Corner cameras see
+  the far wall, so the horizon is inside the frame; before, every position was "not visible"
+  and stats, rallies, lineup and Excel were all zero. Postprocess now recomputes the polygon
+  from H, so old calibrations are fixed by any re-run of postprocess.
+- Calibration screen loads the saved points, frame and near-side team; hint when only 4 points.
+- Track edits: a still-queued postprocess is reused (no duplicate refresh jobs); camera motion
+  and jersey colours are cached in `postprocess_cache.json`, so an edit no longer rescans video.
+- Track thumbnails: per-track parquet read, disk cache (`thumbs/`), max 2 decodes at once,
+  `loading="lazy"` in the editor.
+- Track editor: action panel beside the list and sticky (above the list on phones); slots first;
+  fragments < 1 s without a slot hidden behind a toggle; "Без номера" for slots without a number.
+- Events without teams: slots split by side of the net (A near, B far, 6 each); stale automatic
+  team guesses are cleared on postprocess. Compare page explains when no numbers are assigned.
+
+### How to verify
+- Pull, restart (stop.bat → start.bat). On "тест 1" press "Обробити" again (or any track edit
+  then undo): "Гравці" shows minutes/metres, "Розіграші" lists rallies.
+- Open "Калібрувати": the 4 saved points and the near-side team are shown.
+- Open the editor: page and API stay responsive while thumbnails load; panel is on the right.

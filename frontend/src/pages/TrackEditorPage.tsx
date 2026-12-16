@@ -12,9 +12,11 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select } from '@/components/ui/select'
-import { teamsApi, tracksApi, videosApi } from '@/lib/api'
+import { teamsApi, tracksApi, videosApi, type TrackInfo } from '@/lib/api'
 
 type Filter = 'all' | 'unassigned' | 'assigned' | 'hidden'
+
+const SHORT_TRACK_S = 1
 
 export default function TrackEditorPage() {
   const { eventId, videoId } = useParams<{ eventId: string; videoId: string }>()
@@ -26,6 +28,7 @@ export default function TrackEditorPage() {
   const [number, setNumber] = useState('')
   const [wholeSlot, setWholeSlot] = useState(true)
   const [moveTo, setMoveTo] = useState('')
+  const [showShort, setShowShort] = useState(false)
 
   const tracks = useQuery({ queryKey: ['tracks', videoId], queryFn: () => tracksApi.list(videoId!) })
   const teams = useQuery({ queryKey: ['teams'], queryFn: teamsApi.list })
@@ -82,8 +85,16 @@ export default function TrackEditorPage() {
 
   // Deleted (and referee/merged-away) tracks are hidden; they only show under their own
   // filter so they can be restored. Before, a deleted track looked unchanged.
+  const fpsForFilter = video.data?.fps ?? 25
+  const isShort = (track: TrackInfo) =>
+    track.identity == null && (track.frame_to - track.frame_from) / fpsForFilter < SHORT_TRACK_S
+  const allVisible = (tracks.data ?? []).filter((track) => !track.hidden || filter === 'hidden')
+  const shortCount = allVisible.filter(isShort).length
   const filtered = (tracks.data ?? [])
     .filter((track) => {
+      // Fragments under a second without a slot are mostly noise; hidden unless asked.
+      // DE: Fragmente unter einer Sekunde ohne Slot sind meist Rauschen; standardmäßig aus.
+      if (!showShort && filter !== 'hidden' && isShort(track)) return false
       if (filter === 'hidden') return track.hidden
       if (track.hidden) return false
       if (filter === 'unassigned') return track.number == null
@@ -92,11 +103,14 @@ export default function TrackEditorPage() {
     })
     // Pieces of one slot next to each other, in time order.
     // DE: Stücke eines Slots nebeneinander, zeitlich sortiert.
+    // Slots first (A1…B6), then tracks without a slot; '~' sorted before letters in 'uk'.
+    // DE: Zuerst Slots (A1…B6), dann Tracks ohne Slot.
     .sort((a, b) => {
-      const slotA = a.identity ?? '~'
-      const slotB = b.identity ?? '~'
-      if (slotA !== slotB) {
-        return slotA.localeCompare(slotB, 'uk', { numeric: true })
+      if ((a.identity == null) !== (b.identity == null)) {
+        return a.identity == null ? 1 : -1
+      }
+      if (a.identity && b.identity && a.identity !== b.identity) {
+        return a.identity.localeCompare(b.identity, 'uk', { numeric: true })
       }
       return a.frame_from - b.frame_from
     })
@@ -147,8 +161,8 @@ export default function TrackEditorPage() {
         ))}
       </div>
 
-      <div className="mt-4 grid gap-4 lg:grid-cols-[1fr_240px]">
-        <div className="space-y-1">
+      <div className="mt-4 grid gap-4 md:grid-cols-[1fr_260px]">
+        <div className="space-y-1 md:order-first">
           {filtered.map((track) => (
             <div
               key={track.id}
@@ -162,7 +176,9 @@ export default function TrackEditorPage() {
               <img
                 src={`/api/tracks/${track.id}/thumb`}
                 alt=""
-                className="h-12 w-16 shrink-0 rounded object-cover"
+                loading="lazy"
+                decoding="async"
+                className="h-12 w-16 shrink-0 rounded bg-muted object-cover"
               />
               <span className="w-12 font-medium tabular-nums">{track.identity ?? '—'}</span>
               <span className="w-12 text-xs text-muted-foreground tabular-nums">#{track.track_no}</span>
@@ -173,13 +189,32 @@ export default function TrackEditorPage() {
               {track.number != null ? (
                 <Badge>№{track.number}</Badge>
               ) : (
-                <Badge variant="muted">{t('editor.unassigned')}</Badge>
+                <Badge variant="muted">
+                  {track.identity ? t('editor.noNumber') : t('editor.unassigned')}
+                </Badge>
               )}
             </div>
           ))}
+          {filter !== 'hidden' && shortCount > 0 && (
+            <Button variant="ghost" size="sm" onClick={() => setShowShort((value) => !value)}>
+              {showShort
+                ? t('editor.hideShort')
+                : t('editor.showShort', { count: shortCount })}
+            </Button>
+          )}
         </div>
 
-        <div className="space-y-3">
+        {/* Beside the list and sticky on tablet/desktop; above the list on phones, so the
+            actions are never thousands of pixels below. */}
+        <div className="order-first space-y-3 self-start rounded-md border border-border bg-card p-3 md:sticky md:top-4 md:order-last md:max-h-[calc(100vh-2rem)] md:overflow-y-auto">
+          <div className="text-sm font-medium">
+            {selectedTrack
+              ? t('editor.selected', {
+                  label: selectedTrack.identity ?? '—',
+                  no: selectedTrack.track_no,
+                })
+              : t('editor.selectHint')}
+          </div>
           <div className="space-y-2">
             <Label>{t('editor.team')}</Label>
             <Select value={teamId} onChange={(event) => setTeamId(event.target.value)}>

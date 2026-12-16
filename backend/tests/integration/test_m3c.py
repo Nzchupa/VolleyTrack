@@ -13,7 +13,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, delete, select
 from sqlalchemy.orm import sessionmaker
 
 from volleytrack.core.config import Settings
@@ -197,6 +197,12 @@ def test_tracks_list_and_thumb(api, sample_video) -> None:
     thumb = client.get(f"/api/tracks/{track_id}/thumb")
     assert thumb.status_code == 200
     assert thumb.headers["content-type"] == "image/jpeg"
+    # Second request is served from the on-disk cache, byte-identical.
+    # DE: Die zweite Anfrage kommt aus dem Plattencache, byte-identisch.
+    cached = list(api.storage.path_for("").rglob("thumbs/*.jpg"))
+    assert len(cached) == 1
+    again = client.get(f"/api/tracks/{track_id}/thumb")
+    assert again.content == thumb.content
 
 
 def test_rallies_and_track_edits_and_settings(api, sample_video) -> None:
@@ -770,3 +776,33 @@ def test_overlay_and_minimap_show_only_players_unless_all_people(api, sample_vid
     assert get("overlay", all_people=True)["tracks"]["1"]["player"] is False
     if "frames" in get("positions"):
         assert all(rows == [] for _, rows in get("positions")["frames"])
+
+
+def test_quick_edits_share_one_refresh(api, sample_video) -> None:
+    """An edit and its undo (or several quick edits) queue one postprocess + stats.
+
+    DE: Ein Edit und sein Undo (oder mehrere schnelle Edits) erzeugen einen Durchlauf.
+    """
+    client, session = api.client, api.session
+    _, video_id = _seed(api, sample_video)
+    from volleytrack.db.models import Job
+
+    session.execute(delete(Job).where(Job.video_id == video_id))
+    session.commit()
+    edit = client.post(
+        f"/api/videos/{video_id}/track-edits",
+        json={"op": "delete", "payload": {"track_no": 1}},
+    ).json()
+    client.post(f"/api/track-edits/{edit['id']}/undo")
+    client.post(
+        f"/api/videos/{video_id}/track-edits",
+        json={"op": "delete", "payload": {"track_no": 2}},
+    )
+    session.expire_all()
+    kinds = [
+        job.kind
+        for job in session.scalars(
+            select(Job).where(Job.video_id == video_id, Job.status == "queued")
+        )
+    ]
+    assert sorted(kinds) == ["postprocess", "stats"]

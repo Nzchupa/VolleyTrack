@@ -5,6 +5,7 @@ DE: Fenster-Overlay/Positionen, Track-Liste und Thumbnails.
 
 from __future__ import annotations
 
+import threading
 from collections import defaultdict
 
 import cv2
@@ -192,10 +193,21 @@ def list_tracks(storage: Storage, video: Video) -> list[dict]:
     return tracks
 
 
+# The editor asks for one thumbnail per track (often 150+ at once). Each decode seeks the
+# proxy; without a limit they filled the API thread pool and every other request waited.
+# DE: Der Editor fragt je Track ein Vorschaubild an (oft 150+ gleichzeitig). Ohne Grenze
+# füllten die Decodes den Thread-Pool der API und alle anderen Anfragen warteten.
+_THUMB_DECODES = threading.BoundedSemaphore(2)
+
+
 def track_thumb(
     storage: Storage, video: Video, *, track_no: int, frame_idx: int | None = None
 ) -> bytes | None:
-    """Return a JPEG thumbnail of one tracked box cropped from the proxy frame."""
+    """Return a JPEG thumbnail of one tracked box cropped from the proxy frame.
+
+    Thumbnails are cached on disk next to the derived data; raw files stay untouched.
+    DE: Vorschaubilder werden neben den abgeleiteten Daten zwischengespeichert.
+    """
     proxy = storage.path_for(proxy_key(video))
     if not proxy.exists():
         return None
@@ -203,17 +215,28 @@ def track_thumb(
     if not track_path.exists():
         return None
 
-    rows = [r for r in pq.read_table(track_path).to_pylist() if int(r["track_no"]) == track_no]
+    stamp = track_path.stat().st_mtime_ns
+    cache = storage.path_for(
+        f"{video.storage_dir}/thumbs/{track_no}_{frame_idx if frame_idx is not None else 'm'}_"
+        f"{stamp}.jpg"
+    )
+    if cache.exists():
+        return cache.read_bytes()
+
+    # Read only this track's rows instead of the whole table.
+    # DE: Nur die Zeilen dieses Tracks lesen statt der ganzen Tabelle.
+    rows = pq.read_table(track_path, filters=[("track_no", "=", track_no)]).to_pylist()
     if not rows:
         return None
     if frame_idx is None:
         frame_idx = int(rows[len(rows) // 2]["frame_idx"])
     target = next((r for r in rows if int(r["frame_idx"]) == frame_idx), rows[len(rows) // 2])
 
-    cap = cv2.VideoCapture(str(proxy))
-    cap.set(cv2.CAP_PROP_POS_FRAMES, int(target["frame_idx"]))
-    ok, frame = cap.read()
-    cap.release()
+    with _THUMB_DECODES:
+        cap = cv2.VideoCapture(str(proxy))
+        cap.set(cv2.CAP_PROP_POS_FRAMES, int(target["frame_idx"]))
+        ok, frame = cap.read()
+        cap.release()
     if not ok:
         return None
 
@@ -227,4 +250,12 @@ def track_thumb(
     ok, encoded = cv2.imencode(".jpg", crop)
     if not ok:
         return None
-    return encoded.tobytes()
+    data = encoded.tobytes()
+    try:
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        tmp = cache.with_suffix(".tmp")
+        tmp.write_bytes(data)
+        tmp.replace(cache)
+    except OSError:
+        pass  # a missing cache only costs speed / DE: fehlender Cache kostet nur Zeit
+    return data

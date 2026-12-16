@@ -147,4 +147,6 @@ def track_thumb(track_id: str, db: Db, user: CurrentUser, storage: StorageDep):
     )
     if data is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "thumbnail not available")
-    return Response(content=data, media_type="image/jpeg")
+    return Response(
+        content=data, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"}
+    )

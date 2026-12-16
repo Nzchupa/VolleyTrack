@@ -438,6 +438,35 @@ def test_postprocess_reports_stages_and_finishes(factory, tmp_path, sample_video
     identities = json.loads((base / "identities.json").read_text())
     assert identities
     assert all(label[0] in "AB?" and label[1:].isdigit() for label in identities.values())
+    # The event has no teams: slots split by side of the net; both feet are at y = 5 m.
+    # DE: Das Event hat keine Teams: Slots nach Netzseite; beide Füße bei y = 5 m.
+    assert {label[0] for label in identities.values()} == {"A"}
+
+    # A second postprocess (e.g. after a track edit) reuses the cached camera motion and
+    # jersey colours instead of reading the video again.
+    # DE: Ein zweites Postprocessing (z. B. nach einem Edit) nutzt Kamerabewegung und
+    # Trikotfarben aus dem Cache, statt das Video erneut zu lesen.
+    import volleytrack.worker.processor as processor_module
+
+    def fail(*args, **kwargs):
+        raise AssertionError("video must not be read again")
+
+    original_motion = processor_module.detect_camera_motion
+    original_colors = processor_module.sample_jersey_colors
+    processor_module.detect_camera_motion = fail
+    processor_module.sample_jersey_colors = fail
+    try:
+        session = factory()
+        again = Job(owner_id=user.id, video_id=video.id, kind="postprocess", status="running")
+        session.add(again)
+        session.commit()
+        processor.process(session, again)
+        session.close()
+    finally:
+        processor_module.detect_camera_motion = original_motion
+        processor_module.sample_jersey_colors = original_colors
+    session = factory()
+    assert session.get(Job, again.id).status == "done", session.get(Job, again.id).error
     session.close()
 
 
