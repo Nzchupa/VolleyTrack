@@ -167,6 +167,13 @@ class BallTrackParams:
     min_detections: int = 4  # shorter tracklets are noise
     min_extent_frac: float = 0.01  # tracklets that do not move are static objects
     max_interp_s: float = 0.4  # bridge gaps between tracklets up to this long
+    # A flight (no hit in between) may be bridged longer when one parabola fits the
+    # samples on both sides of the gap within ``parabola_tol_frac`` of the width.
+    # DE: Ein Flug (ohne Schlag dazwischen) darf länger überbrückt werden, wenn eine
+    # Parabel die Punkte beidseits der Lücke innerhalb der Toleranz trifft.
+    max_parabola_s: float = 1.0
+    parabola_samples: int = 6
+    parabola_tol_frac: float = 0.004
     smooth_window: int = 5
 
 
@@ -462,10 +469,24 @@ def build_ball_track(
     max_interp = max(1, int(round(params.max_interp_s * fps)))
     gate_new = params.gate_new_frac * width_px
     gate_pred = params.gate_pred_frac * width_px
+    max_parabola = max(1, int(round(params.max_parabola_s * fps)))
     known = np.flatnonzero(detected)
     for a, b in zip(known[:-1], known[1:], strict=True):
         gap = b - a
         if gap <= 1:
+            continue
+        # A ball in free flight follows a parabola (in the image too, closely enough for
+        # a second): fill along it when it fits both sides; a hit inside the gap breaks
+        # the fit and the gap is left to the linear rules below.
+        # DE: Ein Ball im freien Flug folgt einer Parabel: entlang dieser füllen, wenn sie
+        # beide Seiten trifft; ein Schlag in der Lücke bricht die Passung.
+        curve = (
+            _parabola_fill(xs, ys, detected, a, b, params.parabola_samples)
+            if gap - 1 <= max_parabola
+            else None
+        )
+        if curve is not None and _fits(curve[2], params.parabola_tol_frac * width_px):
+            xs[a + 1 : b], ys[a + 1 : b] = curve[0], curve[1]
             continue
         same = owner[a] == owner[b]
         jump = float(np.hypot(xs[b] - xs[a], ys[b] - ys[a]))
@@ -505,6 +526,68 @@ def build_ball_track(
             }
         )
     return rows
+
+
+def _parabola_fill(
+    xs: np.ndarray, ys: np.ndarray, detected: np.ndarray, a: int, b: int, samples: int
+) -> tuple[np.ndarray, np.ndarray, float] | None:
+    """Fit x(t), y(t) as quadratics to the detections around the gap ``(a, b)``.
+
+    Uses up to ``samples`` detected frames on each side (at least 3 each, within
+    ``2 × samples`` frames). Returns the curve on the missing frames and the largest
+    residual in pixels, or None without enough samples.
+    DE: x(t), y(t) als Quadratiken an die Erkennungen um die Lücke anpassen; liefert die
+    Kurve auf den fehlenden Frames und das größte Residuum, oder None.
+    """
+    lo = max(0, a - 2 * samples + 1)
+    hi = min(len(xs), b + 2 * samples)
+    left = [k for k in range(a, lo - 1, -1) if detected[k]][:samples]
+    right = [k for k in range(b, hi) if detected[k]][:samples]
+    if len(left) < 3 or len(right) < 3:
+        return None
+    if not _free_flight(xs, ys, sorted(left), sorted(right)):
+        return None
+    ks = np.array(sorted(left + right), dtype=np.float64)
+    cx = np.polyfit(ks, xs[ks.astype(int)], 2)
+    cy = np.polyfit(ks, ys[ks.astype(int)], 2)
+    residual = float(
+        np.max(
+            np.hypot(
+                np.polyval(cx, ks) - xs[ks.astype(int)], np.polyval(cy, ks) - ys[ks.astype(int)]
+            )
+        )
+    )
+    missing = np.arange(a + 1, b, dtype=np.float64)
+    return np.polyval(cx, missing), np.polyval(cy, missing), residual
+
+
+def _free_flight(xs: np.ndarray, ys: np.ndarray, left: list[int], right: list[int]) -> bool:
+    """True when the motion before and after a gap can be one flight without a touch.
+
+    In free flight the ball keeps its horizontal direction, and gravity can only make the
+    image velocity point further down (y grows downwards). A bounce, a dig or a block turns
+    it upwards or sideways, which a smooth parabola could still fit over a gap, so this is
+    checked on the end velocities first.
+    DE: True, wenn die Bewegung vor und nach der Lücke ein Flug ohne Berührung sein kann:
+    die horizontale Richtung bleibt, die Schwerkraft dreht die Bildgeschwindigkeit nur nach
+    unten. Ein Aufprall oder Schlag dreht sie nach oben/zur Seite.
+    """
+
+    def velocity(ks: list[int]) -> tuple[float, float]:
+        t = np.asarray(ks, dtype=np.float64)
+        return float(np.polyfit(t, xs[ks], 1)[0]), float(np.polyfit(t, ys[ks], 1)[0])
+
+    vx0, vy0 = velocity(left[-3:])
+    vx1, vy1 = velocity(right[:3])
+    speed = max(float(np.hypot(vx0, vy0)), float(np.hypot(vx1, vy1)), 1.0)
+    slack = 0.15 * speed + 1.0  # px/frame of detection jitter
+    if abs(vx0) > slack and abs(vx1) > slack and np.sign(vx0) != np.sign(vx1):
+        return False
+    return vy1 >= vy0 - slack
+
+
+def _fits(residual: float, tolerance_px: float) -> bool:
+    return residual <= tolerance_px
 
 
 def _runs(mask: np.ndarray) -> list[tuple[int, int]]:

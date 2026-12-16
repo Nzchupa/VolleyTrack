@@ -278,3 +278,32 @@ class Lineup(Base, TimestampMixin):
     from_frame: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     zones: Mapped[dict] = mapped_column(JSON, nullable=False)
     libero: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+
+class PlayerAnchor(Base, TimestampMixin):
+    """A player clicked on a calibration/set-start frame (SPEC §5.6c).
+
+    The click is the player's feet in proxy pixels. ``side`` ("near"/"far" of the net) and
+    ``team_id`` are resolved from the calibration when saved; ``number`` is optional.
+    Anchors seed tracking, player slots and the starting lineup; they are user input,
+    never derived, so a re-processing keeps them.
+    DE: Ein auf dem Kalibrier-/Satzbeginn-Frame angeklickter Spieler (Füße, Proxy-Pixel).
+    Seite und Team werden beim Speichern aus der Kalibrierung bestimmt; Nummer optional.
+    """
+
+    __tablename__ = "player_anchors"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    owner_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id"), nullable=False, index=True
+    )
+    video_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("videos.id"), nullable=False, index=True
+    )
+    frame_idx: Mapped[int] = mapped_column(Integer, nullable=False)
+    x_px: Mapped[float] = mapped_column(Float, nullable=False)
+    y_px: Mapped[float] = mapped_column(Float, nullable=False)
+    side: Mapped[str] = mapped_column(String(8), nullable=False)
+    team_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("teams.id"), nullable=True)
+    number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    libero: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)

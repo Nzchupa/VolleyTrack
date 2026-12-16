@@ -157,3 +157,36 @@ def test_filter_tracks_drops_seated_people() -> None:
     result = filter_tracks(standing + seated, homography=np.eye(3), fps=25.0)
     assert {r["track_no"] for r in result.kept_rows} == {1}
     assert result.seated_track_nos == [2]
+
+
+def test_fill_identity_gaps_bridges_one_slot_and_keeps_others() -> None:
+    from volleytrack.cv.postprocess import fill_identity_gaps
+
+    def rows(track_id: str, frames, x0: float) -> list[dict]:
+        return [
+            {
+                "frame_idx": f,
+                "t_s": f / 10.0,
+                "track_id": track_id,
+                "x_m": x0 + 0.1 * f,
+                "y_m": 4.0,
+                "speed_mps": 1.0,
+                "visible": True,
+                "interpolated": False,
+                "estimated": False,
+            }
+            for f in frames
+        ]
+
+    positions = rows("1", range(0, 10), 1.0) + rows("5", range(30, 40), 1.0)
+    positions += rows("2", range(0, 10), 5.0) + rows("6", range(80, 90), 5.0)  # gap 7 s
+    polygon = np.array([[0, 0], [9, 0], [9, 18], [0, 18]], dtype=np.float32)
+    group = {"1": "slot:A1", "5": "slot:A1", "2": "slot:A2", "6": "slot:A2"}
+    est = fill_identity_gaps(positions, group, fps=10.0, visible_polygon=polygon, max_gap_s=4.0)
+    assert sorted(e["frame_idx"] for e in est) == list(range(10, 30))
+    assert all(e["estimated"] and e["track_id"] == "1" for e in est)
+    # Constant 1 m/s on both sides → the bridge continues the straight line.
+    # DE: Konstant 1 m/s auf beiden Seiten → die Brücke setzt die Gerade fort.
+    for e in est:
+        assert abs(e["x_m"] - (1.0 + 0.1 * e["frame_idx"])) < 0.05
+        assert abs(e["speed_mps"] - 1.0) < 0.1

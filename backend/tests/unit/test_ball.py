@@ -229,3 +229,26 @@ def test_tracklets_are_not_bridged_against_their_flight() -> None:
     track = build_ball_track(rows, fps=FPS, width_px=WIDTH)
     frames = {r["frame_idx"] for r in track}
     assert not any(20 <= f < 25 for f in frames)  # no line drawn across the gap
+
+
+def test_flight_gap_is_bridged_along_the_parabola() -> None:
+    # 15 missing frames (0.5 s, longer than the linear bridge): the fill follows the
+    # falling curve, not a straight line.
+    # DE: 15 fehlende Frames (0,5 s): die Füllung folgt der Fallkurve, keiner Geraden.
+    rows = [_box(f, *_flight(f)) for f in range(0, 21)]
+    rows += [_box(f, *_flight(f)) for f in range(36, 52)]
+    track = {r["frame_idx"]: r for r in build_ball_track(rows, fps=FPS, width_px=WIDTH)}
+    assert set(range(21, 36)) <= set(track)
+    for f in range(21, 36):
+        x, y = _flight(f)
+        assert abs(track[f]["x_px"] - x) < 3 and abs(track[f]["y_px"] - y) < 3
+        assert track[f]["interpolated"]
+
+
+def test_no_parabola_across_a_hit() -> None:
+    # The bounce at frame 60 lies in the 0.5 s gap: one parabola cannot fit both sides.
+    # DE: Der Aufprall bei Frame 60 liegt in der Lücke: keine Parabel passt beidseits.
+    rows = [_box(f, *_flight(f)) for f in range(38, 53)]
+    rows += [_box(f, *_flight(f)) for f in range(68, 85)]
+    frames = {r["frame_idx"] for r in build_ball_track(rows, fps=FPS, width_px=WIDTH)}
+    assert not frames & set(range(53, 68))

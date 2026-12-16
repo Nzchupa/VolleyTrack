@@ -14,6 +14,8 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from volleytrack.cv.anchors import BOOST_WINDOW_S, Anchor, boost_confidences, clicks_by_frame
+
 _SCHEMA = pa.schema(
     [
         ("frame_idx", pa.int32()),
@@ -77,7 +79,12 @@ def make_tracker(frame_rate: float):
 
 
 def track_video(
-    detections_dir: Path, tracks_path: Path, *, frame_rate: float, stride: int = 1
+    detections_dir: Path,
+    tracks_path: Path,
+    *,
+    frame_rate: float,
+    stride: int = 1,
+    anchors: list[Anchor] | None = None,
 ) -> TrackSummary:
     """Run ByteTrack over detection parts and write ``tracks_raw.parquet``.
 
@@ -86,10 +93,20 @@ def track_video(
     otherwise lost tracks would not age and Kalman predictions would skip time.
     DE: ByteTrack über die Detektions-Parts laufen lassen und ``tracks_raw.parquet``
     schreiben. Verarbeitete Frames ohne Erkennung werden als leere Frames eingespeist.
+
+    ``anchors`` (players clicked by the owner) raise the confidence of the box under each
+    click for about a second, so ByteTrack starts a track there even for a weak far
+    player. The stored ``conf`` stays the detector's own value.
+    DE: ``anchors`` (angeklickte Spieler) heben die Konfidenz der Box unter dem Klick
+    für etwa eine Sekunde an, damit ByteTrack dort einen Track startet. Gespeichert
+    wird die Konfidenz des Detektors.
     """
     from supervision import Detections as SVDetections
 
     tracker = make_tracker(frame_rate)
+    clicks = clicks_by_frame(
+        anchors or [], window_frames=max(1, round(BOOST_WINDOW_S * frame_rate * stride))
+    )
     empty = SVDetections(
         xyxy=np.empty((0, 4), dtype=np.float32),
         confidence=np.empty(0, dtype=np.float32),
@@ -131,10 +148,14 @@ def track_video(
                     frames += 1
             prev_frame = int(fidx[i])
             xyxy = np.stack([x1[i:j], y1[i:j], x2[i:j], y2[i:j]], axis=1).astype(np.float32)
+            frame_conf = conf[i:j].astype(np.float32)
+            frame_clicks = clicks.get(int(fidx[i]))
+            if frame_clicks:
+                frame_conf = boost_confidences(xyxy, frame_conf, frame_clicks)
             tracked = tracker.update_with_detections(
                 SVDetections(
                     xyxy=xyxy,
-                    confidence=conf[i:j].astype(np.float32),
+                    confidence=frame_conf,
                     class_id=np.zeros(j - i, dtype=int),
                     # Carries the input row through ByteTrack's filtering and reordering.
                     # DE: Trägt die Eingabezeile durch ByteTracks Filterung/Umordnung.
@@ -148,14 +169,8 @@ def track_video(
             # daher Boxen aus ``tracked`` lesen, nie die Eingabe-Arrays damit indizieren.
             frame_ts = float(t_s[i])
             if tracked.tracker_id is not None and len(tracked) > 0:
-                tracked_conf = (
-                    tracked.confidence
-                    if tracked.confidence is not None
-                    else np.zeros(len(tracked), dtype=np.float32)
-                )
-                for box, box_conf, tracker_id, src_row in zip(
+                for box, tracker_id, src_row in zip(
                     tracked.xyxy,
-                    tracked_conf,
                     tracked.tracker_id,
                     tracked.data["row"],
                     strict=True,
@@ -171,7 +186,9 @@ def track_video(
                             "y1": float(box[1]),
                             "x2": float(box[2]),
                             "y2": float(box[3]),
-                            "conf": float(box_conf),
+                            # The detector's score, not the anchor boost.
+                            # DE: Die Konfidenz des Detektors, nicht die Anker-Anhebung.
+                            "conf": float(conf[int(src_row)]),
                             "kp": kp[int(src_row)],
                         }
                     )

@@ -806,3 +806,85 @@ def test_quick_edits_share_one_refresh(api, sample_video) -> None:
         )
     ]
     assert sorted(kinds) == ["postprocess", "stats"]
+
+
+def test_anchors_resolve_team_by_side_and_derive_lineup(api, sample_video) -> None:
+    # Players clicked on the calibration frame: team from the side of the net, zones
+    # from the clicked positions, lineup row written, processed video refreshed.
+    # DE: Angeklickte Spieler: Team nach Netzseite, Zonen aus den Positionen,
+    # Aufstellung geschrieben, verarbeitetes Video neu berechnet.
+    from volleytrack.cv.lineup import zone_centres
+    from volleytrack.db.models import Job
+
+    event_id, video_id = _seed(api, sample_video)
+    client, session = api.client, api.session
+    mine = client.post("/api/teams", json={"name": "Mine"}).json()["id"]
+    them = client.post("/api/teams", json={"name": "Them"}).json()["id"]
+    client.patch(f"/api/events/{event_id}", json={"team_a_id": mine, "team_b_id": them})
+    # 320×240 frame = whole court: x_px = x_m · 320/9, y_px = 240 − y_m · 240/18.
+    points = {
+        "corner_bl": [0, 240],
+        "corner_br": [320, 240],
+        "corner_tl": [0, 0],
+        "corner_tr": [320, 0],
+    }
+    response = client.put(
+        f"/api/videos/{video_id}/calibration",
+        json={
+            "frame_idx": 0,
+            "points": points,
+            "width": 320,
+            "height": 240,
+            "near_side_team_id": mine,
+        },
+    )
+    assert response.status_code == 200, response.text
+
+    def px(x_m: float, y_m: float) -> dict:
+        return {"x_px": x_m * 320 / 9, "y_px": 240 - y_m * 240 / 18}
+
+    anchors = [{**px(*zone_centres(True)[zone]), "number": 10 + zone} for zone in range(1, 7)]
+    anchors.append({**px(4.5, 1.0), "number": 99, "libero": True})
+    anchors.append({**px(4.5, 15.0), "number": 7})  # one far player
+    session.query(Job).delete()
+    session.commit()
+    response = client.put(f"/api/videos/{video_id}/anchors/0", json={"anchors": anchors})
+    assert response.status_code == 200, response.text
+    saved = response.json()
+    near = [a for a in saved if a["side"] == "near"]
+    far = [a for a in saved if a["side"] == "far"]
+    assert len(near) == 7 and all(a["team_id"] == mine for a in near)
+    assert len(far) == 1 and far[0]["team_id"] == them
+    assert {a["number"]: a["zone"] for a in near if not a["libero"]} == {
+        10 + zone: zone for zone in range(1, 7)
+    }
+
+    lineups = {lu["team_id"]: lu for lu in client.get(f"/api/videos/{video_id}/lineups").json()}
+    assert lineups[mine]["zones"] == {str(z): 10 + z for z in range(1, 7)}
+    assert lineups[mine]["libero"] == 99
+    # The video has tracks already, so a postprocess refresh was queued.
+    # DE: Das Video hat schon Tracks, daher wurde ein Postprocessing eingereiht.
+    kinds = {job.kind for job in session.scalars(select(Job).where(Job.video_id == video_id))}
+    assert "postprocess" in kinds
+
+    listed = client.get(f"/api/videos/{video_id}/anchors").json()
+    assert len(listed) == 8 and listed[0]["x_m"] is not None
+
+    # Same number twice for one team is refused.
+    # DE: Dieselbe Nummer zweimal für ein Team wird abgelehnt.
+    dup = client.put(
+        f"/api/videos/{video_id}/anchors/0",
+        json={"anchors": [{**px(2, 2), "number": 5}, {**px(6, 2), "number": 5}]},
+    )
+    assert dup.status_code == 409
+
+    assert client.delete(f"/api/videos/{video_id}/anchors/0").status_code == 204
+    assert client.get(f"/api/videos/{video_id}/anchors").json() == []
+
+
+def test_anchors_need_calibration(api, sample_video) -> None:
+    _, video_id = _seed(api, sample_video)
+    response = api.client.put(
+        f"/api/videos/{video_id}/anchors/0", json={"anchors": [{"x_px": 1, "y_px": 1}]}
+    )
+    assert response.status_code == 409

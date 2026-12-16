@@ -74,12 +74,18 @@ class Tracklet:
     # Seconds with the foot point on the court itself (± 0.5 m), to rank overflow slots.
     # DE: Sekunden mit Fußpunkt auf dem Feld selbst (± 0,5 m), um überzählige Slots zu ordnen.
     court_s: float = 0.0
+    # Anchor ("frame:key") when the owner clicked this player on an anchor frame.
+    # DE: Anker ("Frame:Schlüssel"), wenn der Besitzer diesen Spieler angeklickt hat.
+    pin: str | None = None
 
 
 @dataclass
 class _Identity:
     group: str
     members: list[Tracklet] = field(default_factory=list)
+
+    def pins(self) -> set[str]:
+        return {m.pin for m in self.members if m.pin}
 
     def intervals(self) -> list[tuple[float, float]]:
         return sorted((m.t_start, m.t_end) for m in self.members)
@@ -154,6 +160,8 @@ def _link_cost(a: Tracklet, b: Tracklet, max_gap_s: float) -> float | None:
     """
     if a.group != b.group:
         return None
+    if a.pin and b.pin and a.pin != b.pin and a.pin.split(":", 1)[0] == b.pin.split(":", 1)[0]:
+        return None  # two players clicked on the same frame
     gap = b.t_start - a.t_end
     if gap < -OVERLAP_TOLERANCE_S or gap > max_gap_s:
         return None
@@ -252,8 +260,28 @@ def _junction_cost(a: _Identity, b: _Identity) -> float:
     return float(np.mean(jumps)) if jumps else 0.0
 
 
+def _pins_conflict(a: _Identity, b: _Identity) -> bool:
+    """True when ``a`` and ``b`` hold two different clicks of the same anchor frame.
+
+    Two players clicked on one frame are two people, however well their tracks would fit.
+    Clicks on different frames (set 1 and set 2) may well be the same player.
+    DE: True, wenn a und b zwei verschiedene Klicks desselben Anker-Frames tragen: zwei
+    auf einem Frame angeklickte Spieler sind zwei Personen.
+    """
+    frames_a: dict[str, set[str]] = defaultdict(set)
+    for pin in a.pins():
+        frames_a[pin.split(":", 1)[0]].add(pin)
+    for pin in b.pins():
+        same_frame = frames_a.get(pin.split(":", 1)[0])
+        if same_frame and pin not in same_frame:
+            return True
+    return False
+
+
 def _pair_cost(a: _Identity, b: _Identity) -> float:
-    return np.inf if _overlaps(a, b) else _junction_cost(a, b)
+    if _overlaps(a, b) or _pins_conflict(a, b):
+        return np.inf
+    return _junction_cost(a, b)
 
 
 def _merge_to_capacity(identities: list[_Identity], capacity: int) -> list[_Identity]:
@@ -305,7 +333,13 @@ def _keep_most_on_court(identities: list[_Identity], capacity: int) -> list[_Ide
     """
     if len(identities) <= capacity:
         return identities
-    ranked = sorted(identities, key=lambda i: sum(m.court_s for m in i.members), reverse=True)
+    # Clicked players always keep their slot.
+    # DE: Angeklickte Spieler behalten immer ihren Slot.
+    ranked = sorted(
+        identities,
+        key=lambda i: (bool(i.pins()), sum(m.court_s for m in i.members)),
+        reverse=True,
+    )
     return ranked[:capacity]
 
 
@@ -314,16 +348,22 @@ def stitch_identities(
     *,
     group_labels: dict[str, str],
     capacity: dict[str, int] | None = None,
+    pins: dict[int, str] | None = None,
 ) -> dict[int, str]:
     """Return ``track_no → identity label`` such as ``"A3"`` (team prefix + slot number).
 
     ``group_labels`` maps a team id to its prefix ("A", "B"); unknown teams use "?".
-    Slots are numbered by first appearance within each team.
-    DE: ``track_no → Label`` wie ``"A3"`` (Team-Präfix + Slot-Nummer) liefern.
+    Slots are numbered by first appearance within each team. ``pins`` maps a track to
+    the anchor click ("frame:key") it was matched to: pinned tracks of one anchor frame
+    never share a slot and are never dropped as overflow.
+    DE: ``track_no → Label`` wie ``"A3"`` (Team-Präfix + Slot-Nummer) liefern. ``pins``:
+    Track → Anker-Klick; angeklickte Tracks eines Frames teilen nie einen Slot.
     """
     caps = capacity or {}
+    pin_map = pins or {}
     by_group: dict[str, list[Tracklet]] = defaultdict(list)
     for tracklet in tracklets:
+        tracklet.pin = pin_map.get(tracklet.track_no)
         by_group[tracklet.group].append(tracklet)
 
     result: dict[int, str] = {}

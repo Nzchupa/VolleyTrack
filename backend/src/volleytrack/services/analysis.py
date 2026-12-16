@@ -13,7 +13,7 @@ import pyarrow.parquet as pq
 
 from volleytrack.core.storage import Storage
 from volleytrack.cv.keypoints import compact as compact_keypoints
-from volleytrack.cv.postprocess import fill_box_gaps
+from volleytrack.cv.postprocess import fill_box_gaps, merge_estimated, read_estimated_boxes
 from volleytrack.db.models import Video
 from volleytrack.services.identities import resolve_track_no
 from volleytrack.services.videos import proxy_key
@@ -35,7 +35,8 @@ def overlay(
 ) -> dict | None:
     """Pixel boxes for a time window (≤ 20 s), compact arrays (SPEC §6).
 
-    Each box is ``[track_id, x1, y1, x2, y2, interpolated]`` plus, with ``keypoints``, a
+    Each box is ``[track_id, x1, y1, x2, y2, interpolated]`` (0 seen, 1 filled short
+    gap, 2 estimated: player hidden for longer, last pose moved along) plus, with ``keypoints``, a
     7th element: 34 ints ``[x0, y0, …]`` (-1 = not visible) or null. Short gaps in a track
     are filled on read (``interpolated`` = 1) so boxes do not flicker when the detector
     misses a player for a few frames. The window is read with a margin so gaps that
@@ -61,6 +62,14 @@ def overlay(
     if not all_people:
         rows = [r for r in rows if is_player(info, int(r["track_no"]))]
     rows = fill_box_gaps(rows, max_gap_frames=max(1, round(OVERLAY_MAX_GAP_S * fps)))
+    # Longer gaps of one player: last seen box and pose moved along the estimated path.
+    # DE: Längere Lücken: letzte Box und Pose entlang des geschätzten Wegs verschoben.
+    estimated = read_estimated_boxes(
+        storage.path_for(f"{video.storage_dir}/estimated_boxes.parquet"), from_s=from_s, to_s=to_s
+    )
+    if not all_people:
+        estimated = [r for r in estimated if is_player(info, int(r["track_no"]))]
+    rows = merge_estimated(rows, estimated)
     frames: dict[int, list] = defaultdict(list)
     seen: set[int] = set()
     for row in rows:
@@ -72,7 +81,7 @@ def overlay(
                 float(row["y1"]),
                 float(row["x2"]),
                 float(row["y2"]),
-                1 if row["interpolated"] else 0,
+                2 if row.get("estimated") else 1 if row["interpolated"] else 0,
             ]
             if keypoints:
                 box.append(compact_keypoints(row.get("kp")))

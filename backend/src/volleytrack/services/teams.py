@@ -8,7 +8,7 @@ from __future__ import annotations
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from volleytrack.db.models import Event, Lineup, Player, Rally, Team, Track, User
+from volleytrack.db.models import Event, Lineup, Player, PlayerAnchor, Rally, Team, Track, User
 from volleytrack.db.repositories import players as players_repo
 from volleytrack.db.repositories import teams as teams_repo
 
@@ -56,6 +56,13 @@ def delete_team(db: Session, user: User, team_id: str) -> bool:
         )
     db.execute(
         Lineup.__table__.delete().where(Lineup.team_id == team.id, Lineup.owner_id == user.id)
+    )
+    # Anchors keep their click and number; they just lose the team.
+    # DE: Anker behalten Klick und Nummer, verlieren nur das Team.
+    db.execute(
+        update(PlayerAnchor)
+        .where(PlayerAnchor.team_id == team.id, PlayerAnchor.owner_id == user.id)
+        .values(team_id=None)
     )
     db.execute(
         Player.__table__.delete().where(Player.team_id == team.id, Player.owner_id == user.id)

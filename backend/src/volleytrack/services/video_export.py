@@ -27,7 +27,7 @@ from volleytrack.cv.export_video import (
     TrackStyle,
 )
 from volleytrack.cv.keypoints import compact as compact_keypoints
-from volleytrack.cv.postprocess import fill_box_gaps
+from volleytrack.cv.postprocess import fill_box_gaps, merge_estimated, read_estimated_boxes
 from volleytrack.db.models import Job, Rally, Team, User, Video
 from volleytrack.db.repositories import videos as videos_repo
 from volleytrack.services import identities as identities_service
@@ -237,6 +237,14 @@ def build_render_inputs(
         if not options.get("all_people"):
             rows = [r for r in rows if is_player(info, int(r["track_no"]))]
         rows = fill_box_gaps(rows, max_gap_frames=max(1, round(OVERLAY_MAX_GAP_S * fps)))
+        estimated = read_estimated_boxes(
+            storage.path_for(f"{video.storage_dir}/estimated_boxes.parquet"),
+            from_s=start / fps,
+            to_s=(end / fps) if end is not None else float("inf"),
+        )
+        if not options.get("all_people"):
+            estimated = [r for r in estimated if is_player(info, int(r["track_no"]))]
+        rows = merge_estimated(rows, estimated)
         for row in rows:
             frame = int(row["frame_idx"])
             if frame < start or (end is not None and frame >= end):
