@@ -34,6 +34,17 @@ uv run vt ball data/users/<user>/events/<event>/videos/<video>/proxy.mp4 /tmp/ba
      NC or ND is not usable with this AGPL project.
    - Better for your hall: 300–1000 frames from your own GoPro videos, labelled in Roboflow or
      CVAT (one tight box per visible ball, also blurred ones). Mix with a public set.
+     `scripts/ball-frames.py` exports frames of a processed video as a YOLO dataset, with the
+     balls the stock model already found as pre-labels, so you mostly fix and add boxes:
+
+     ```
+     cd backend
+     uv run python ../scripts/ball-frames.py data/users/<user>/events/<event>/videos/<video> \
+         ~/ball-dataset --count 400 --prefix gx011869-
+     ```
+
+     Run it for 2–3 videos into the same folder (different `--prefix`). The frames stay on your
+     computer unless you upload them (Roboflow is a web service; CVAT can also run locally).
 2. Train on the laptop (RTX 4050, 6 GB; roughly 1–3 h for a few thousand images):
 
    ```

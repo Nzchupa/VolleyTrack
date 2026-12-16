@@ -30,6 +30,7 @@ class ExportCreate(BaseModel):
     labels: bool = True
     minimap: bool = False
     all_people: bool = False
+    ball: bool = True
     resolution: Literal["source", "720", "480"] = "source"
     rally_id: str | None = None
     from_s: float | None = None

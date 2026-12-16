@@ -52,6 +52,12 @@ COURT_LINES_M: tuple[tuple[float, float, float, float], ...] = (
     (0, 12, 9, 12),
 )
 DEFAULT_COLOR = "#22C55E"
+# Same as the --ball token in the browser (yellow, readable on any picture).
+# DE: Wie das --ball-Token im Browser (gelb, auf jedem Bild lesbar).
+BALL_COLOR = "#FACC15"
+# Frames of trail behind the ball, as in the player (~0.3 s at 30 fps).
+# DE: Frames Spur hinter dem Ball, wie im Player.
+BALL_TRAIL_FRAMES = 10
 
 
 class ExportCancelled(Exception):
@@ -103,6 +109,7 @@ class ExportOptions:
     overlay: str = "boxes"
     labels: bool = True
     minimap: bool = False
+    ball: bool = True
     resolution: str = "source"
     frame_start: int = 0
     # Exclusive; None = until the end of the video.
@@ -291,6 +298,54 @@ def draw_overlay(
             _draw_label(frame, style.label, p1, color, font_scale)
 
 
+@dataclass(frozen=True)
+class BallPoint:
+    x: float  # proxy pixels
+    y: float
+    interpolated: bool = False
+
+
+def draw_ball(
+    frame: np.ndarray, ball: dict[int, BallPoint], frame_idx: int, *, scale: float
+) -> None:
+    """Ball marker with a short trail, like the browser player.
+
+    Filled = detected on this frame, ring = interpolated between detections; the trail
+    gets thinner towards its old end (the browser fades it, which costs a blend here).
+    DE: Ballmarke mit kurzer Spur wie im Player; gefüllt = erkannt, Ring = interpoliert;
+    die Spur wird nach hinten dünner (statt Ausblenden, das hier eine Überblendung kostet).
+    """
+    current = ball.get(frame_idx)
+    if current is None:
+        return
+    trail = [current]
+    for back in range(1, BALL_TRAIL_FRAMES + 1):
+        point = ball.get(frame_idx - back)
+        if point is None:
+            break
+        trail.append(point)
+    color = hex_to_bgr(BALL_COLOR)
+    unit = frame.shape[0] / 720
+    for i in range(1, len(trail)):
+        thickness = max(1, round(3 * unit * (1 - i / (len(trail) + 1))))
+        a, b = trail[i - 1], trail[i]
+        cv2.line(
+            frame,
+            (round(a.x * scale), round(a.y * scale)),
+            (round(b.x * scale), round(b.y * scale)),
+            color,
+            thickness,
+            cv2.LINE_AA,
+        )
+    center = (round(current.x * scale), round(current.y * scale))
+    radius = max(3, round(7 * unit))
+    if current.interpolated:
+        cv2.circle(frame, center, radius, color, max(1, round(2 * unit)), cv2.LINE_AA)
+    else:
+        cv2.circle(frame, center, radius, color, -1, cv2.LINE_AA)
+        cv2.circle(frame, center, radius, (0, 0, 0), 1, cv2.LINE_AA)
+
+
 def _draw_label(
     frame: np.ndarray,
     text: str,
@@ -395,6 +450,7 @@ def render_export(
     styles: dict[int, TrackStyle],
     options: ExportOptions,
     dots_by_frame: dict[int, list[MapDot]] | None = None,
+    ball_by_frame: dict[int, BallPoint] | None = None,
     audio_src: Path | None = None,
     encoder: str | None = None,
     progress_callback: Callable[[int, int], None] | None = None,
@@ -462,6 +518,8 @@ def render_export(
                 labels=options.labels,
                 scale=scale,
             )
+            if options.ball and ball_by_frame:
+                draw_ball(frame, ball_by_frame, frame_idx, scale=scale)
             if layout is not None:
                 draw_minimap(frame, layout, held_at(dots_by_frame or {}, frame_idx))
             try:
@@ -499,6 +557,7 @@ def render_export(
                 styles=styles,
                 options=options,
                 dots_by_frame=dots_by_frame,
+                ball_by_frame=ball_by_frame,
                 audio_src=audio_src,
                 encoder="libx264",
                 progress_callback=progress_callback,

@@ -18,8 +18,10 @@ from sqlalchemy.orm import Session
 
 from volleytrack.core.storage import Storage
 from volleytrack.cv.export_video import (
+    BALL_TRAIL_FRAMES,
     OVERLAY_MODES,
     RESOLUTIONS,
+    BallPoint,
     MapDot,
     OverlayBox,
     TrackStyle,
@@ -57,6 +59,7 @@ def create_export(
     labels: bool = True,
     minimap: bool = False,
     all_people: bool = False,
+    ball: bool = True,
     resolution: str = "source",
     rally_id: str | None = None,
     from_s: float | None = None,
@@ -111,6 +114,7 @@ def create_export(
         "labels": labels,
         "minimap": minimap,
         "all_people": all_people,
+        "ball": ball,
         "resolution": resolution,
         "frame_start": frame_start,
         "frame_end": frame_end,
@@ -150,6 +154,7 @@ def export_info(storage: Storage, video: Video, job: Job) -> dict:
         "labels": options.get("labels"),
         "minimap": options.get("minimap"),
         "all_people": bool(options.get("all_people")),
+        "ball": bool(options.get("ball", True)),
         "resolution": options.get("resolution"),
         "rally_id": options.get("rally_id"),
         "from_s": (options.get("frame_start") or 0) / fps,
@@ -274,6 +279,31 @@ def build_render_inputs(
                 )
             )
     return dict(boxes), styles, dots
+
+
+def ball_points(storage: Storage, video: Video, options: dict) -> dict[int, BallPoint] | None:
+    """Ball positions for the export's frame range (None if off or no ball pass).
+
+    DE: Ballpositionen für den Exportbereich (None, wenn aus oder kein Ball-Durchlauf).
+    """
+    if not options.get("ball", True):
+        return None
+    path = storage.path_for(f"{video.storage_dir}/ball_track.parquet")
+    if not path.exists():
+        return None
+    start = int(options.get("frame_start") or 0)
+    end = options.get("frame_end")
+    points: dict[int, BallPoint] = {}
+    for row in pq.read_table(path).to_pylist():
+        frame = int(row["frame_idx"])
+        # A trail reaches back a few frames before the range start.
+        # DE: Die Spur reicht ein paar Frames vor den Bereichsanfang zurück.
+        if frame < start - BALL_TRAIL_FRAMES or (end is not None and frame >= end):
+            continue
+        points[frame] = BallPoint(
+            x=float(row["x_px"]), y=float(row["y_px"]), interpolated=bool(row["interpolated"])
+        )
+    return points
 
 
 def audio_source(storage: Storage, video: Video) -> Path | None:

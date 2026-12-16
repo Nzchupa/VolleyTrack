@@ -96,3 +96,28 @@ def test_far_court_crop_none_when_far_half_fills_the_frame() -> None:
     image = [(0, 1080), (1920, 1080), (1920, 0), (0, 0)]
     h = estimate_homography(image, [(0, 9), (9, 9), (9, 18), (0, 18)])
     assert far_court_crop(h, 1920, 1080) is None
+
+
+def test_court_volume_polygon_reaches_above_the_court() -> None:
+    import cv2
+
+    from volleytrack.cv.geometry import court_volume_polygon, estimate_homography
+
+    # Distant camera from the stands: the court is small in the middle of the frame.
+    # DE: Entfernte Kamera von der Tribüne: das Feld ist klein in der Bildmitte.
+    image = [(700, 800), (1220, 800), (1100, 500), (820, 500)]
+    h = estimate_homography(image, [(0, 0), (9, 0), (9, 18), (0, 18)])
+    polygon = court_volume_polygon(h, 1920, 1080)
+    assert polygon is not None
+    contour = polygon.reshape(-1, 1, 2)
+    assert cv2.pointPolygonTest(contour, (960.0, 350.0), False) >= 0  # high over the net
+    assert cv2.pointPolygonTest(contour, (960.0, 700.0), False) >= 0  # on the court
+    assert cv2.pointPolygonTest(contour, (100.0, 1000.0), False) < 0  # far beside it
+
+
+def test_far_court_crop_ignores_the_homography_sign() -> None:
+    from volleytrack.cv.geometry import estimate_homography, far_court_crop
+
+    image = [(300, 1000), (1620, 1000), (1320, 520), (600, 520)]
+    h = estimate_homography(image, [(0, 0), (9, 0), (9, 18), (0, 18)])
+    assert far_court_crop(-h, 1920, 1080) == far_court_crop(h, 1920, 1080) is not None

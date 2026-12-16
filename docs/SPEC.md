@@ -185,11 +185,14 @@ A video goes through jobs in order: `proxy → (user calibrates) → detect → 
 - Log measured processing fps to job `stage` text and to the milestone report.
 
 ### 5.4b Ball (GPU, resumable, D34)
-- Same loop as §5.4 with `UltralyticsBallDetector`: stride 1, up to 5 candidates per frame, conf ≥ 0.05.
+- Same loop as §5.4 with `UltralyticsBallDetector`: stride 1, up to 10 candidates per frame (spare
+  balls must not crowd out the ball in play), conf ≥ 0.05.
   Presets: fast = nano @ 1280, balanced = small @ 1920, accurate = medium @ 1920.
   `.env`: `BALL_MODEL` (own weights; empty = stock COCO class 32), `BALL_CLASS_ID`, `BALL_IMGSZ`,
   `BALL_ENABLED`.
-- Trajectory (`build_ball_track`, CPU, seconds): drop boxes > 4 % of the frame width or aspect > 2.5;
+- Trajectory (`build_ball_track`, CPU, seconds): drop boxes > 4 % of the frame width or aspect > 3.5
+  (motion blur); if the video is calibrated, drop candidates outside the **court volume** (court
+  + 3 m on every side, raised by 7 m, convex hull in the image — cart, bench, lamps beside it);
   drop spots that hold a candidate ≥ 4 s within an 8 s window (lamps, spare balls); link frame to
   frame with a constant-velocity gate (Hungarian), gaps ≤ 0.2 s; keep tracklets with ≥ 4 detections
   that move ≥ 1 % of the width, best total confidence first, one ball per frame; bridge gaps ≤ 0.4 s
@@ -354,7 +357,9 @@ Sheets (Ukrainian headers, bold, frozen first row, number formats, column widths
 A worker job (`jobs.kind = "export"`) renders one video with the overlay burned in.
 - Options: overlay `boxes | skeletons | both | none`, labels on/off (number → slot → `#raw`, tag in
   the team's primary colour, accent green when the team is unknown), mini court map on/off
-  (top-right, same orientation as the app minimap, dots in team colours), resolution
+  (top-right, same orientation as the app minimap, dots in team colours), ball on/off (default
+  on: yellow marker + 10-frame trail, ring when interpolated, as in the player; nothing without a
+  ball pass), people off the court on/off (default off, §5.6a), resolution
   `source | 720 | 480` (never upscaled), range = whole video, one rally, or `from_s`–`to_s`.
 - Data = what the browser player shows: raw tracks with gaps ≤ 1 s filled on read (interpolated boxes
   drawn thinner instead of dashed), boxes held for 2 frames like the player, positions for the map.

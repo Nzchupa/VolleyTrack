@@ -205,6 +205,7 @@ export interface ExportRequest {
   labels: boolean
   minimap: boolean
   all_people?: boolean
+  ball?: boolean
   resolution: ExportResolution
   rally_id?: string | null
   from_s?: number | null

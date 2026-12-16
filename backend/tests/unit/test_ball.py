@@ -179,3 +179,26 @@ def test_ball_pass_with_fake_detector_end_to_end(sample_video, tmp_path) -> None
     path = tmp_path / "ball_track.parquet"
     write_ball_track(track, path)
     assert read_ball_track(path)[0]["frame_idx"] == track[0]["frame_idx"]
+
+
+def test_ball_outside_the_court_volume_is_ignored() -> None:
+    # A second "ball" rolls along the floor beside the court (cart, bench). With the
+    # court volume as ROI only the ball in play is left.
+    # DE: Ein zweiter „Ball“ rollt neben dem Feld; mit dem Feldvolumen bleibt nur der Spielball.
+    rows = []
+    for frame in range(60):
+        rows.append(_box(frame, *_flight(frame)))
+        rows.append(_box(frame, 1700.0 + 2.0 * frame, 1000.0, conf=0.9))
+    roi = np.array([[100, 0], [1650, 0], [1650, 1080], [100, 1080]], dtype=np.float32)
+    track = build_ball_track(rows, fps=FPS, width_px=WIDTH, roi=roi)
+    assert track and all(r["x_px"] < 1650 for r in track)
+
+
+def test_blurred_ball_is_kept() -> None:
+    # Fast spike: motion blur makes the box three times longer than wide.
+    # DE: Schneller Angriff: Unschärfe macht die Box dreimal so lang wie breit.
+    rows = []
+    for frame in range(20):
+        x, y = _flight(frame)
+        rows.append({**_box(frame, x, y), "x1": x - 15, "x2": x + 15})
+    assert len(build_ball_track(rows, fps=FPS, width_px=WIDTH)) == 20

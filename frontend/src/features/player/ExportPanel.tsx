@@ -40,6 +40,7 @@ export function ExportPanel({ videoId, fps, currentTime, durationS }: ExportPane
   const [labels, setLabels] = useState(true)
   const [minimap, setMinimap] = useState(true)
   const [allPeople, setAllPeople] = useState(false)
+  const [ball, setBall] = useState(true)
   const [resolution, setResolution] = useState<ExportResolution>('source')
   const [range, setRange] = useState<RangeKind>('all')
   const [rallyId, setRallyId] = useState('')
@@ -75,6 +76,7 @@ export function ExportPanel({ videoId, fps, currentTime, durationS }: ExportPane
           labels,
           minimap,
           allPeople,
+          ball,
           resolution,
           range,
           rallyId,
@@ -160,6 +162,10 @@ export function ExportPanel({ videoId, fps, currentTime, durationS }: ExportPane
               onChange={(e) => setAllPeople(e.target.checked)}
             />
             {t('export.allPeople')}
+          </label>
+          <label className="flex items-center gap-2">
+            <input type="checkbox" checked={ball} onChange={(e) => setBall(e.target.checked)} />
+            {t('export.ball')}
           </label>
           <label className="block space-y-1">
             <span>{t('export.resolution')}</span>

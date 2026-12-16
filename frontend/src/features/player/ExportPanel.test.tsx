@@ -31,6 +31,7 @@ describe('buildExportRequest', () => {
   it('asks for people off the court only when chosen', () => {
     expect(buildExportRequest({ ...base, range: 'all', allPeople: true }).all_people).toBe(true)
     expect(buildExportRequest({ ...base, range: 'all' })).not.toHaveProperty('all_people')
+    expect(buildExportRequest({ ...base, range: 'all', ball: false }).ball).toBe(false)
   })
 
   it('formats m:ss', () => {

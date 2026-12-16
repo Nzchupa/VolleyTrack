@@ -32,7 +32,7 @@ from volleytrack.cv.detect import (
     far_crop_imgsz,
 )
 from volleytrack.cv.export_video import ExportOptions, render_export
-from volleytrack.cv.geometry import NET_Y_M, far_court_crop
+from volleytrack.cv.geometry import NET_Y_M, court_volume_polygon, far_court_crop
 from volleytrack.cv.ingest import extract_thumb, ffprobe, transcode_proxy
 from volleytrack.cv.postprocess import (
     apply_edits,
@@ -305,10 +305,18 @@ class LocalGPUProcessor:
         if summary.frames_done == 0:
             raise ValueError("ball pass decoded no frames from the proxy video")
         self._stage_progress(db, job, "ball trajectory", 0.95, 1.0)
+        # Only the space above the court counts, when the video is calibrated.
+        # DE: Nur der Raum über dem Feld zählt, wenn das Video kalibriert ist.
+        calibration = db.scalar(select(Calibration).where(Calibration.video_id == video.id))
+        roi = None
+        if calibration is not None:
+            meta = ffprobe(self._path(video, "proxy.mp4"))
+            roi = court_volume_polygon(np.array(calibration.homography), meta.width, meta.height)
         track = ball_cv.build_ball_track(
             ball_cv.read_candidates(candidates_dir),
             fps=video.fps or 25.0,
             width_px=float(video.width or 1920),
+            roi=roi,
         )
         ball_cv.write_ball_track(track, self._path(video, "ball_track.parquet"))
         seen = sum(1 for row in track if not row["interpolated"])
@@ -471,10 +479,14 @@ class LocalGPUProcessor:
             boxes_by_frame=boxes,
             styles=styles,
             dots_by_frame=dots,
+            ball_by_frame=video_export_service.ball_points(self.storage, video, options),
             options=ExportOptions(
                 overlay=options["overlay"],
                 labels=bool(options["labels"]),
                 minimap=bool(options["minimap"]),
+                # Older sidecars have no "ball" key: draw it, as the player does.
+                # DE: Ältere Sidecars ohne "ball": zeichnen, wie der Player.
+                ball=bool(options.get("ball", True)),
                 resolution=options["resolution"],
                 frame_start=int(options["frame_start"] or 0),
                 frame_end=options["frame_end"],

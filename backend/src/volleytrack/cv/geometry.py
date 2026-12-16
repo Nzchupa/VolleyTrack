@@ -147,6 +147,22 @@ def render_court_lines(
     return image
 
 
+def _project_floor_in_front(inv: np.ndarray, floor: np.ndarray) -> np.ndarray | None:
+    """Project court points (metres) into the image; None if any lies behind the camera.
+
+    A homography is defined only up to scale, so its sign is arbitrary: "in front" means
+    the same sign of w as the court centre, which the calibration shows.
+    DE: Feldpunkte ins Bild projizieren; None, wenn einer hinter der Kamera liegt. Das
+    Vorzeichen einer Homographie ist beliebig: „vorn“ = gleiches w-Vorzeichen wie die
+    Feldmitte.
+    """
+    homogeneous = np.column_stack([floor, np.ones(len(floor))]) @ inv.T
+    centre_w = (inv @ np.array([COURT_WIDTH_M / 2, NET_Y_M, 1.0]))[2]
+    if centre_w == 0 or np.any(homogeneous[:, 2] * np.sign(centre_w) <= 0):
+        return None
+    return homogeneous[:, :2] / homogeneous[:, 2:3]
+
+
 def far_court_crop(
     homography: np.ndarray,
     image_width: int,
@@ -173,10 +189,9 @@ def far_court_crop(
     xs = np.linspace(-side_m, COURT_WIDTH_M + side_m, 5)
     ys = np.linspace(NET_Y_M, COURT_LENGTH_M + behind_m, 5)
     floor = np.array([(x, y) for x in xs for y in ys], dtype=np.float64)
-    homogeneous = np.column_stack([floor, np.ones(len(floor))]) @ inv.T
-    if np.any(homogeneous[:, 2] <= 0):
+    feet = _project_floor_in_front(inv, floor)
+    if feet is None:
         return None  # part of the far half lies behind the camera
-    feet = homogeneous[:, :2] / homogeneous[:, 2:3]
     # Pixels per metre at each point, from a 1 m step along the court width.
     # DE: Pixel pro Meter je Punkt, aus einem 1-m-Schritt entlang der Feldbreite.
     step = project_points(inv, floor + np.array([1.0, 0.0])) - feet
@@ -191,3 +206,41 @@ def far_court_crop(
     if (x2 - x1) * (y2 - y1) > max_area_share * image_width * image_height:
         return None
     return x1, y1, x2, y2
+
+
+def court_volume_polygon(
+    homography: np.ndarray,
+    image_width: int,
+    image_height: int,
+    *,
+    margin_m: float = 3.0,
+    height_m: float = 7.0,
+) -> np.ndarray | None:
+    """Image polygon (N, 2) of the space above the court where the ball in play can be.
+
+    The court plus ``margin_m`` on every side is projected into the image and every floor
+    point is also raised by ``height_m`` (horizontal metre scale used vertically); the
+    polygon is the convex hull of both, clipped to the frame. None if part of that floor
+    lies behind the camera.
+    DE: Bildpolygon des Raums über dem Feld, in dem der Ball im Spiel sein kann: Feld
+    + ``margin_m`` projiziert, jeder Bodenpunkt zusätzlich um ``height_m`` angehoben;
+    konvexe Hülle, auf das Bild beschnitten.
+    """
+    inv = np.linalg.inv(homography)
+    xs = np.linspace(-margin_m, COURT_WIDTH_M + margin_m, 7)
+    ys = np.linspace(-margin_m, COURT_LENGTH_M + margin_m, 9)
+    floor = np.array([(x, y) for x in xs for y in ys], dtype=np.float64)
+    feet = _project_floor_in_front(inv, floor)
+    if feet is None:
+        return None
+    scale = np.linalg.norm(project_points(inv, floor + np.array([1.0, 0.0])) - feet, axis=1)
+    raised = feet - np.column_stack([np.zeros(len(feet)), height_m * scale])
+    hull = cv2.convexHull(np.vstack([feet, raised]).astype(np.float32)).reshape(-1, 2)
+    frame = np.array(
+        [[0, 0], [image_width, 0], [image_width, image_height], [0, image_height]],
+        dtype=np.float32,
+    )
+    _, clipped = cv2.intersectConvexConvex(hull, frame)
+    if clipped is None or len(clipped) < 3:
+        return None
+    return np.asarray(clipped, dtype=np.float32).reshape(-1, 2)

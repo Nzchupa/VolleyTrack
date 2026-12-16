@@ -217,6 +217,18 @@ all raw tracks (bench, spectators), every player landed in one team (A1…A13), 
 - Not changed: ByteTrack still needs conf ≥ 0.35 to start a track; the enlarged crop should raise
   far players' confidence. If they still flicker, lowering the start threshold is the next step.
 
+## Ball (owner's GoPro test, 16.12)
+
+- MP4 export now draws the ball (option "М'яч", on by default); before it never did.
+- Up to 10 candidates per frame (was 5): spare balls could crowd out the ball in play.
+- Blurred balls kept up to aspect 3.5 (was 2.5).
+- Calibrated videos: candidates outside the court volume are dropped. For a camera close to the
+  court (owner's corner GoPro) that volume covers almost the whole frame, so this helps little
+  there; it matters for cameras in the stands.
+- `scripts/ball-frames.py`: frames + pre-labels for fine-tuning (docs/BALL.md §2). Fine-tuning on
+  own frames is still the main lever; not done here (needs labelling by the owner).
+- Re-run "Знайти м'яч" to use the new candidate count; the trajectory filters apply then too.
+
 ## Assumptions
 
 - Item 5 keys players by `player:<team_id>:<number>` internally; the frontend renders the `label`
