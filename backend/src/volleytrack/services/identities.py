@@ -18,6 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from volleytrack.core.storage import Storage
+from volleytrack.cv.geometry import NET_Y_M
 from volleytrack.cv.identity import (
     TEAM_CAPACITY,
     apply_identity_edits,
@@ -34,6 +35,10 @@ IDENTITIES_FILE = "identities.json"
 
 def _path(storage: Storage, video: Video):
     return storage.path_for(f"{video.storage_dir}/{IDENTITIES_FILE}")
+
+
+SIDE_NEAR = "side:near"
+SIDE_FAR = "side:far"
 
 
 def team_prefixes(db: Session, team_ids: set[str]) -> dict[str, str]:
@@ -65,9 +70,7 @@ def compute_identities(
         track_rows.sort(key=lambda r: int(r["frame_idx"]))
 
     xy = {no: foot_points(track_rows, homography) for no, track_rows in by_track.items()}
-    groups = {no: tracks[no].team_id for no in by_track}
-    tracklets = make_tracklets(by_track, xy, groups)
-
+    groups: dict[int, str | None] = {no: tracks[no].team_id for no in by_track}
     team_ids = {g for g in groups.values() if g}
     teams = {t.id: t for t in db.scalars(select(Team).where(Team.id.in_(team_ids)))}
     # 6 on court, +1 when the team has a separate libero colour.
@@ -76,9 +79,18 @@ def compute_identities(
         team_id: (TEAM_CAPACITY if team.color_libero else TEAM_CAPACITY - 1)
         for team_id, team in teams.items()
     }
-    identities = stitch_identities(
-        tracklets, group_labels=team_prefixes(db, team_ids), capacity=capacity
-    )
+    group_labels = team_prefixes(db, team_ids)
+    if not team_ids:
+        # No teams known (event without teams): split by side of the net, so there are
+        # two groups of 6 (A near, B far) instead of one long "?" or A1–A14 list.
+        # DE: Keine Teams bekannt: nach Netzseite trennen, zwei Gruppen à 6 (A nah, B fern).
+        groups = {
+            no: SIDE_NEAR if float(np.median(xy[no][1])) < NET_Y_M else SIDE_FAR for no in by_track
+        }
+        group_labels = {SIDE_NEAR: "A", SIDE_FAR: "B"}
+        capacity = {SIDE_NEAR: TEAM_CAPACITY - 1, SIDE_FAR: TEAM_CAPACITY - 1}
+    tracklets = make_tracklets(by_track, xy, groups)
+    identities = stitch_identities(tracklets, group_labels=group_labels, capacity=capacity)
     _path(storage, video).write_text(
         json.dumps({str(no): label for no, label in sorted(identities.items())}, indent=1)
     )

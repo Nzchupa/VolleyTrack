@@ -16,7 +16,25 @@ from volleytrack.db.repositories import videos as videos_repo
 
 
 def _enqueue_refresh(db: Session, user: User, *, video_id: str) -> None:
-    """Enqueue postprocess → stats so edits are reflected in the derived stats."""
+    """Enqueue postprocess → stats so edits are reflected in the derived stats.
+
+    A postprocess that is still queued reads the edit log when it starts, so it already
+    covers this edit: several quick edits (or an edit and its undo) share one refresh.
+    DE: Ein noch wartendes Postprocessing liest das Edit-Log erst beim Start und deckt
+    dieses Edit schon ab: mehrere schnelle Edits teilen sich einen Durchlauf.
+    """
+    db.flush()
+    pending = db.scalar(
+        select(Job.id)
+        .where(
+            Job.video_id == video_id,
+            Job.kind == "postprocess",
+            Job.status == "queued",
+        )
+        .limit(1)
+    )
+    if pending is not None:
+        return
     base = utcnow()
     db.add(
         Job(

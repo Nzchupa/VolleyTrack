@@ -5,6 +5,7 @@ DE: Processor-Schnittstelle und der lokale GPU-Prozessor.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import time
@@ -22,7 +23,7 @@ from sqlalchemy.orm.exc import StaleDataError
 from volleytrack.core.config import get_settings
 from volleytrack.core.storage import Storage
 from volleytrack.cv import ball as ball_cv
-from volleytrack.cv.camera_motion import detect_camera_motion
+from volleytrack.cv.camera_motion import CameraMotionSegment, detect_camera_motion
 from volleytrack.cv.detect import (
     PRESETS,
     CropDetector,
@@ -32,7 +33,12 @@ from volleytrack.cv.detect import (
     far_crop_imgsz,
 )
 from volleytrack.cv.export_video import ExportOptions, render_export
-from volleytrack.cv.geometry import NET_Y_M, court_volume_polygon, far_court_crop
+from volleytrack.cv.geometry import (
+    NET_Y_M,
+    court_volume_polygon,
+    far_court_crop,
+    visible_polygon,
+)
 from volleytrack.cv.ingest import extract_thumb, ffprobe, transcode_proxy
 from volleytrack.cv.postprocess import (
     apply_edits,
@@ -342,7 +348,15 @@ class LocalGPUProcessor:
         if calibration is None:
             raise ValueError("video is not calibrated")
         homography = np.array(calibration.homography)
-        polygon = np.array(calibration.visible_polygon, dtype=np.float32)
+        # Recompute from H rather than trust the stored polygon: calibrations saved before
+        # the horizon fix hold a polygon off the court (all stats zero).
+        # DE: Aus H neu berechnen statt dem gespeicherten Polygon zu trauen: vor dem
+        # Horizont-Fix gespeicherte Kalibrierungen haben ein Polygon neben dem Feld.
+        if video.width and video.height:
+            polygon = visible_polygon(homography, video.width, video.height)
+            calibration.visible_polygon = polygon.tolist()
+        else:
+            polygon = np.array(calibration.visible_polygon, dtype=np.float32)
         fps = video.fps or 25.0
         rows = pq.read_table(self._path(video, "tracks_raw.parquet")).to_pylist()
 
@@ -391,12 +405,28 @@ class LocalGPUProcessor:
         fps: float,
         progress: Callable[[int, int], None] | None = None,
     ):
+        # Camera motion depends only on the proxy and the calibration, not on track edits:
+        # reuse the last result so an edit does not rescan the whole video.
+        # DE: Kamerabewegung hängt nur von Proxy und Kalibrierung ab, nicht von Edits:
+        # letztes Ergebnis wiederverwenden, damit ein Edit nicht das ganze Video neu scannt.
+        key = _cache_key(calibration.frame_idx, calibration.homography, fps)
+        cached = self._cache_get(video, "camera_motion", key)
+        if cached is not None:
+            if progress:
+                progress(1, 1)
+            return [CameraMotionSegment(*segment) for segment in cached]
         segments = detect_camera_motion(
             self._path(video, "proxy.mp4"),
             fps=fps,
             calibration_frame_idx=calibration.frame_idx,
             homography=np.array(calibration.homography),
             progress_callback=progress,
+        )
+        self._cache_put(
+            video,
+            "camera_motion",
+            key,
+            [[s.frame_start, s.frame_end, s.shift_px] for s in segments],
         )
         db.execute(delete(CameraMotion).where(CameraMotion.video_id == video.id))
         for segment in segments:
@@ -409,6 +439,27 @@ class LocalGPUProcessor:
                 )
             )
         return segments
+
+    def _cache_get(self, video: Video, name: str, key: str):
+        path = self._path(video, "postprocess_cache.json")
+        try:
+            entry = json.loads(path.read_text()).get(name)
+        except (OSError, ValueError):
+            return None
+        if not isinstance(entry, dict) or entry.get("key") != key:
+            return None
+        return entry.get("value")
+
+    def _cache_put(self, video: Video, name: str, key: str, value) -> None:
+        path = self._path(video, "postprocess_cache.json")
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, ValueError):
+            data = {}
+        data[name] = {"key": key, "value": value}
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data))
+        tmp.replace(path)
 
     def _assign_teams(
         self,
@@ -430,6 +481,13 @@ class LocalGPUProcessor:
         team_ids = [t for t in (event.team_a_id, event.team_b_id) if t] if event else []
         teams = [db.get(Team, team_id) for team_id in dict.fromkeys(team_ids)]
         teams = [team for team in teams if team is not None]
+        # Drop automatic team guesses from earlier runs (e.g. before the event had teams, or
+        # from an old pipeline); manual assignments (with a player) stay.
+        # DE: Automatische Team-Zuordnungen früherer Läufe verwerfen; manuelle bleiben.
+        for track in db.scalars(select(Track).where(Track.video_id == video.id)):
+            if track.player_id is None:
+                track.team_id = None
+                track.team_confidence = None
         if len(teams) < 2:
             return
         by_track: dict[str, list[dict]] = defaultdict(list)
@@ -439,13 +497,37 @@ class LocalGPUProcessor:
             track_id: float(np.median(foot_points(track_rows, homography)[1])) < NET_Y_M
             for track_id, track_rows in by_track.items()
         }
-        sample_rows = [{**row, "track_id": str(row["track_no"])} for row in rows]
-        track_colors = sample_jersey_colors(
-            self._path(video, "proxy.mp4"),
-            sample_rows,
-            fps=video.fps or 25.0,
-            progress_callback=progress,
+        # Jersey colours depend on the raw tracks and the kept set, not on edits: cache them
+        # so an edit does not re-read hundreds of video frames.
+        # DE: Trikotfarben hängen von Roh-Tracks und behaltener Menge ab, nicht von Edits:
+        # cachen, damit ein Edit nicht Hunderte Videoframes neu liest.
+        raw_path = self._path(video, "tracks_raw.parquet")
+        raw_stat = raw_path.stat() if raw_path.exists() else None
+        key = _cache_key(
+            raw_stat.st_size if raw_stat else 0,
+            raw_stat.st_mtime_ns if raw_stat else 0,
+            sorted(by_track),
+            len(rows),
         )
+        cached = self._cache_get(video, "track_colors", key)
+        if cached is not None:
+            track_colors = {track_id: tuple(lab) for track_id, lab in cached.items()}
+            if progress:
+                progress(1, 1)
+        else:
+            sample_rows = [{**row, "track_id": str(row["track_no"])} for row in rows]
+            track_colors = sample_jersey_colors(
+                self._path(video, "proxy.mp4"),
+                sample_rows,
+                fps=video.fps or 25.0,
+                progress_callback=progress,
+            )
+            self._cache_put(
+                video,
+                "track_colors",
+                key,
+                {track_id: [float(v) for v in lab] for track_id, lab in track_colors.items()},
+            )
         team_a, team_b = (
             {
                 "name": team.id,
@@ -630,3 +712,11 @@ class LocalGPUProcessor:
                     "identity": identities[track.track_no],
                 }
         return meta
+
+
+def _cache_key(*parts) -> str:
+    """Stable key for derived intermediate results (JSON of the inputs, hashed).
+
+    DE: Stabiler Schlüssel für abgeleitete Zwischenergebnisse (Eingaben als JSON, gehasht).
+    """
+    return hashlib.sha1(json.dumps(parts, default=str).encode()).hexdigest()
