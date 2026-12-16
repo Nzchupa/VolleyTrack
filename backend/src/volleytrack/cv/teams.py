@@ -15,6 +15,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from volleytrack.cv.geometry import NET_Y_M
 from volleytrack.cv.keypoints import torso_rect
 
 
@@ -149,6 +150,62 @@ COLOUR_OVERRIDE_MIN_GAP = 10.0
 # Confidence reported when the team comes from the side of the net alone.
 # DE: Gemeldete Konfidenz, wenn das Team nur aus der Netzseite kommt.
 SIDE_CONFIDENCE = 0.5
+
+
+# Foot points this close to the net do not tell the side: a player at the net stands on
+# the centre line, and a few centimetres of foot-point error flip the side.
+# DE: So nah am Netz sagt der Fußpunkt die Seite nicht: wer am Netz steht, steht auf der
+# Mittellinie, wenige Zentimeter Fehler kippen die Seite.
+NET_UNSURE_M = 1.5
+# A track seen only at the net takes the side of a neighbouring track that ends or starts
+# this close in time and space (the same player before/after a lost box).
+# DE: Ein nur am Netz gesehener Track übernimmt die Seite eines Nachbar-Tracks, der so
+# nah in Zeit und Raum endet oder beginnt (derselbe Spieler vor/nach einem Box-Verlust).
+NEIGHBOUR_MAX_GAP_S = 3.0
+NEIGHBOUR_MAX_DIST_M = 2.5
+
+
+def net_sides(tracks: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]]) -> dict[str, bool]:
+    """Side of the net per track: True = near (y < 9 m).
+
+    ``tracks`` maps a track id to ``(t_s, x_m, y_m)`` arrays in time order. The side is the
+    median y of the foot points at least ``NET_UNSURE_M`` from the net. A track that never
+    gets that far (a blocker at the net) takes the side of the closest track ending before
+    it or starting after it (≤ 3 s, ≤ 2.5 m); without one, the median of all its points.
+    DE: Netzseite je Track (True = vorn). Median-y der Fußpunkte ≥ 1,5 m vom Netz; ein
+    Track nur am Netz übernimmt die Seite des nächsten Nachbar-Tracks, sonst Median aller.
+    """
+    sure: dict[str, bool] = {}
+    unsure: list[str] = []
+    for track_id, (_t, _x, ys) in tracks.items():
+        far = ys[np.abs(ys - NET_Y_M) >= NET_UNSURE_M]
+        if len(far):
+            sure[track_id] = float(np.median(far)) < NET_Y_M
+        else:
+            unsure.append(track_id)
+
+    result = dict(sure)
+    for track_id in unsure:
+        ts, xs, ys = tracks[track_id]
+        best: tuple[float, bool] | None = None
+        for other_id, near in sure.items():
+            ot, ox, oy = tracks[other_id]
+            # Other ends before this starts, or starts after this ends.
+            # DE: Der andere endet vorher oder beginnt nachher.
+            for gap, (ax, ay), (bx, by) in (
+                (ts[0] - ot[-1], (ox[-1], oy[-1]), (xs[0], ys[0])),
+                (ot[0] - ts[-1], (xs[-1], ys[-1]), (ox[0], oy[0])),
+            ):
+                if not 0 <= gap <= NEIGHBOUR_MAX_GAP_S:
+                    continue
+                dist = float(np.hypot(ax - bx, ay - by))
+                if dist > NEIGHBOUR_MAX_DIST_M:
+                    continue
+                score = dist + gap
+                if best is None or score < best[0]:
+                    best = (score, near)
+        result[track_id] = best[1] if best else float(np.median(ys)) < NET_Y_M
+    return result
 
 
 def assign_teams_by_side(

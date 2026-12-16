@@ -35,14 +35,20 @@ _SCHEMA = pa.schema(
 # DE: Der Detektor behält Boxen ab conf 0.1, damit ByteTracks zweite Zuordnungsstufe
 # einen Track über eine schwache Erkennung halten kann; neue Tracks brauchen weiter
 # ``TRACK_ACTIVATION_THRESHOLD + 0.1``.
-TRACK_ACTIVATION_THRESHOLD = 0.25
+# Lowered from 0.25 (new tracks from 0.35 → 0.28): the far back row behind the net got no
+# tracks in the owner's GoPro test, most likely because their scores stay below the old
+# start bar. Ghosts from the lower bar are caught by the longer confirmation below and by
+# the 1 s minimum in postprocess.
+# DE: Von 0,25 gesenkt (neue Tracks ab 0,28 statt 0,35): die hintere Reihe hinter dem
+# Netz bekam keine Tracks. Geister fängt die längere Bestätigung und das 1-s-Minimum ab.
+TRACK_ACTIVATION_THRESHOLD = 0.18
 # How long a lost track waits to be re-found (occlusion at the net, crossing players).
 # DE: Wie lange ein verlorener Track auf Wiederfindung wartet (Verdeckung am Netz).
 LOST_TRACK_BUFFER_S = 2.0
 MINIMUM_MATCHING_THRESHOLD = 0.8
 # A track must be seen this long before it gets an id — suppresses one-frame ghosts.
 # DE: So lange muss ein Track gesehen werden, bevor er eine ID bekommt (gegen Geister).
-MIN_CONFIRM_S = 0.1
+MIN_CONFIRM_S = 0.3
 
 
 @dataclass

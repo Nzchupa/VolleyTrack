@@ -32,7 +32,7 @@ from volleytrack.cv.detect import (
     far_crop_imgsz,
 )
 from volleytrack.cv.export_video import ExportOptions, render_export
-from volleytrack.cv.geometry import NET_Y_M, court_volume_polygon, far_court_crop
+from volleytrack.cv.geometry import court_volume_polygon, far_court_crop
 from volleytrack.cv.ingest import extract_thumb, ffprobe, transcode_proxy
 from volleytrack.cv.postprocess import (
     apply_edits,
@@ -43,7 +43,12 @@ from volleytrack.cv.postprocess import (
 )
 from volleytrack.cv.rallies import activity_signal, base_track_no, detect_rallies, serving_teams
 from volleytrack.cv.stats import compute_stats
-from volleytrack.cv.teams import assign_teams_by_side, hex_to_lab, sample_jersey_colors
+from volleytrack.cv.teams import (
+    assign_teams_by_side,
+    hex_to_lab,
+    net_sides,
+    sample_jersey_colors,
+)
 from volleytrack.cv.track import track_video
 from volleytrack.db.models import (
     Calibration,
@@ -305,8 +310,24 @@ class LocalGPUProcessor:
         if summary.frames_done == 0:
             raise ValueError("ball pass decoded no frames from the proxy video")
         self._stage_progress(db, job, "ball trajectory", 0.95, 1.0)
-        # Only the space above the court counts, when the video is calibrated.
-        # DE: Nur der Raum über dem Feld zählt, wenn das Video kalibriert ist.
+        track = self._build_ball_track(db, video)
+        seen = sum(1 for row in track if not row["interpolated"])
+        share = seen / summary.frames_done
+        job.stage = (
+            f"ball in {seen}/{summary.frames_done} frames ({share:.0%}) "
+            f"@ {summary.processing_fps:.1f} fps"
+        )
+
+    def _build_ball_track(self, db: Session, video: Video) -> list[dict]:
+        """Derive ``ball_track.parquet`` from the raw ball candidates (CPU, seconds).
+
+        Uses what is known at the time: the court volume if calibrated, and the boxes of
+        people judged off the court once postprocess has run (a ball they hold is not in
+        play). Postprocess calls this again, so the first processing gets both.
+        DE: ``ball_track.parquet`` aus den Rohkandidaten ableiten; nutzt Feldvolumen und
+        Boxen von Personen außerhalb des Feldes, sobald bekannt.
+        """
+        candidates_dir = self._path(video, "ball_detections")
         calibration = db.scalar(select(Calibration).where(Calibration.video_id == video.id))
         roi = None
         if calibration is not None:
@@ -317,14 +338,33 @@ class LocalGPUProcessor:
             fps=video.fps or 25.0,
             width_px=float(video.width or 1920),
             roi=roi,
+            blockers=self._off_court_boxes(db, video),
         )
         ball_cv.write_ball_track(track, self._path(video, "ball_track.parquet"))
-        seen = sum(1 for row in track if not row["interpolated"])
-        share = seen / summary.frames_done
-        job.stage = (
-            f"ball in {seen}/{summary.frames_done} frames ({share:.0%}) "
-            f"@ {summary.processing_fps:.1f} fps"
+        return track
+
+    def _off_court_boxes(self, db: Session, video: Video) -> dict[int, np.ndarray] | None:
+        """Frame → boxes (N, 4) of people judged off the court; None before postprocess.
+
+        DE: Frame → Boxen der Personen außerhalb des Feldes; None vor dem Postprocessing.
+        """
+        tracks_path = self._path(video, "tracks_raw.parquet")
+        if not tracks_path.exists():
+            return None
+        info = identities_service.track_info(db, self.storage, video)
+        off = {no for no, meta in info.items() if meta.get("player") is False}
+        if not off:
+            return None
+        boxes: dict[int, list[list[float]]] = defaultdict(list)
+        table = pq.read_table(
+            tracks_path, columns=["frame_idx", "track_no", "x1", "y1", "x2", "y2"]
         )
+        for row in table.to_pylist():
+            if int(row["track_no"]) in off:
+                boxes[int(row["frame_idx"])].append(
+                    [float(row["x1"]), float(row["y1"]), float(row["x2"]), float(row["y2"])]
+                )
+        return {frame: np.asarray(b, dtype=np.float32) for frame, b in boxes.items()}
 
     def _process_track(self, db: Session, job: Job, video: Video) -> None:
         job.stage = "tracking"
@@ -382,6 +422,10 @@ class LocalGPUProcessor:
         identities_service.compute_identities(
             db, video, self.storage, filtered.kept_rows, homography
         )
+        # Rebuild the ball now that people off the court are known (cheap, no detection).
+        # DE: Ball neu ableiten, jetzt da Personen außerhalb des Feldes bekannt sind.
+        if any(self._path(video, "ball_detections").glob("part-*.parquet")):
+            self._build_ball_track(db, video)
 
     def _detect_camera_motion(
         self,
@@ -435,10 +479,13 @@ class LocalGPUProcessor:
         by_track: dict[str, list[dict]] = defaultdict(list)
         for row in rows:
             by_track[str(row["track_no"])].append(row)
-        track_near = {
-            track_id: float(np.median(foot_points(track_rows, homography)[1])) < NET_Y_M
-            for track_id, track_rows in by_track.items()
-        }
+        court_paths = {}
+        for track_id, track_rows in by_track.items():
+            track_rows.sort(key=lambda r: int(r["frame_idx"]))
+            xs, ys = foot_points(track_rows, homography)
+            ts = np.array([float(r["t_s"]) for r in track_rows])
+            court_paths[track_id] = (ts, xs, ys)
+        track_near = net_sides(court_paths)
         sample_rows = [{**row, "track_id": str(row["track_no"])} for row in rows]
         track_colors = sample_jersey_colors(
             self._path(video, "proxy.mp4"),
