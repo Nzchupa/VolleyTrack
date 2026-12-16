@@ -121,3 +121,32 @@ def test_far_court_crop_ignores_the_homography_sign() -> None:
     image = [(300, 1000), (1620, 1000), (1320, 520), (600, 520)]
     h = estimate_homography(image, [(0, 0), (9, 0), (9, 18), (0, 18)])
     assert far_court_crop(-h, 1920, 1080) == far_court_crop(h, 1920, 1080) is not None
+
+
+def test_visible_polygon_with_horizon_inside_frame_covers_court() -> None:
+    """Corner camera that sees the far wall: the floor horizon lies inside the frame.
+
+    Regression: projecting the raw frame corners across the horizon gave a polygon off the
+    court, so every position was marked invisible and all stats were zero.
+    DE: Eckkamera mit sichtbarer Rückwand: der Boden-Horizont liegt im Bild. Regression:
+    die rohen Bildecken ergaben ein Polygon neben dem Feld, alle Statistiken waren null.
+    """
+    from volleytrack.cv.geometry import estimate_homography, project_points
+
+    image = [(181.1, 661.4), (838.6, 1005.5), (720.0, 538.8), (1378.0, 605.7)]
+    court = [(0, 0), (9, 0), (0, 6), (9, 6)]
+    h = estimate_homography(image, court)
+    # The horizon (w = 0) crosses the frame between top and bottom.
+    # DE: Der Horizont (w = 0) schneidet das Bild zwischen oben und unten.
+    w_top = h[2] @ np.array([960.0, 0.0, 1.0])
+    w_bottom = h[2] @ np.array([960.0, 1080.0, 1.0])
+    assert np.sign(w_top) != np.sign(w_bottom)
+
+    polygon = visible_polygon(h, 1920, 1080)
+    assert len(polygon) >= 3
+    for x_m, y_m in [(1.0, 1.0), (4.5, 4.5), (8.0, 8.5), (4.5, 12.0), (4.5, 16.0)]:
+        assert cv2.pointPolygonTest(polygon.astype(np.float32), (x_m, y_m), False) >= 0
+    # Frame bottom corners still project into the polygon.
+    # DE: Die unteren Bildecken liegen weiterhin im Polygon.
+    bottom = project_points(h, [[1200.0, 1050.0]])[0]
+    assert cv2.pointPolygonTest(polygon.astype(np.float32), tuple(map(float, bottom)), False) >= 0

@@ -81,6 +81,35 @@ def reprojection_error_px(homography: np.ndarray, image_points, court_points) ->
     return float(np.mean(np.linalg.norm(projected - image, axis=1)))
 
 
+def _clip_below_horizon(homography: np.ndarray, polygon: np.ndarray) -> np.ndarray:
+    """Clip an image polygon to the floor side of the homography's horizon line.
+
+    The floor side is where w = H[2] · (x, y, 1) has the sign it has at the court centre.
+    A small margin keeps points away from the horizon, where metres explode.
+    DE: Ein Bildpolygon auf die Bodenseite der Horizontlinie beschneiden. Bodenseite = w hat
+    dasselbe Vorzeichen wie in der Feldmitte; ein kleiner Abstand vermeidet riesige Meterwerte.
+    """
+    centre = project_points(np.linalg.inv(homography), [[COURT_WIDTH_M / 2, NET_Y_M]])[0]
+    row = homography[2]
+    sign = 1.0 if row @ np.array([centre[0], centre[1], 1.0]) >= 0 else -1.0
+
+    def w(point: np.ndarray) -> float:
+        return float(sign * (row @ np.array([point[0], point[1], 1.0])))
+
+    w_values = [w(p) for p in polygon]
+    eps = max(1e-9, 0.02 * max(w_values + [0.0]))
+    clipped: list[np.ndarray] = []
+    for i, current in enumerate(polygon):
+        nxt = polygon[(i + 1) % len(polygon)]
+        w_cur, w_nxt = w_values[i] - eps, w_values[(i + 1) % len(polygon)] - eps
+        if w_cur >= 0:
+            clipped.append(current)
+        if (w_cur >= 0) != (w_nxt >= 0):
+            t = w_cur / (w_cur - w_nxt)
+            clipped.append(current + t * (nxt - current))
+    return np.asarray(clipped, dtype=np.float64).reshape(-1, 2)
+
+
 def visible_polygon(
     homography: np.ndarray, image_width: int, image_height: int, margin: float = 0.02
 ) -> np.ndarray:
@@ -92,6 +121,14 @@ def visible_polygon(
     x0, y0 = margin * image_width, margin * image_height
     x1, y1 = (1 - margin) * image_width, (1 - margin) * image_height
     corners = np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], dtype=np.float64)
+    # A camera that sees the far wall or the ceiling has the floor's horizon inside the
+    # frame. Pixels above it have no floor point (w flips sign), so projecting the raw
+    # corners gave a garbage hull and every position ended up "not visible".
+    # DE: Sieht die Kamera Wand oder Decke, liegt der Boden-Horizont im Bild. Pixel darüber
+    # haben keinen Bodenpunkt (w wechselt das Vorzeichen); rohe Ecken ergaben Unsinn.
+    corners = _clip_below_horizon(homography, corners)
+    if len(corners) < 3:
+        return np.empty((0, 2), dtype=np.float32)
     court_corners = project_points(homography, corners).astype(np.float32)
     court_corners = cv2.convexHull(court_corners).reshape(-1, 2)
 
