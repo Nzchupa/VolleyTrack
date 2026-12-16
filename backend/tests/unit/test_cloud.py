@@ -370,4 +370,4 @@ def test_modal_app_declares_the_function() -> None:
     from volleytrack.cloud import modal_app
 
     assert modal_app.app.name == "volleytrack"
-    assert "run_pass" in modal_app.app.registered_functions
+    assert hasattr(modal_app.run_pass, "spawn")

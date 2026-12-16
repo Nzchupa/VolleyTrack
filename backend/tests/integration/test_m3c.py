@@ -915,6 +915,6 @@ def test_cloud_preset_checks_and_estimate(api, sample_video, monkeypatch) -> Non
 
     body = client.get(f"/api/videos/{video_id}/cloud-estimate").json()
     assert body["status"]["problem"] == "token_missing"
-    assert body["estimate"]["gpu"] == "L4"
+    assert body["estimate"]["gpu"] == "L40S"  # default MODAL_GPU
     assert body["estimate"]["passes"][0] == "person"
     assert client.get("/api/videos/nope/cloud-estimate").status_code == 404
