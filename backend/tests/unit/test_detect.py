@@ -182,3 +182,59 @@ def test_read_frames_reports_decode_error_and_sends_sentinel() -> None:
     _read_frames(_Container(), queue, 1, 0, 25.0, threading.Event(), errors)
     assert queue.get_nowait() is None
     assert isinstance(errors[0], ValueError)
+
+
+class _ListDetector:
+    """Returns the given Detections for every frame (box coords in the input's space)."""
+
+    def __init__(self, det) -> None:
+        self.det = det
+        self.shapes: list[tuple[int, ...]] = []
+
+    def detect(self, frames):
+        self.shapes += [f.shape for f in frames]
+        return [self.det for _ in frames]
+
+
+def test_crop_detector_merges_far_boxes_and_prefers_the_crop() -> None:
+    from volleytrack.cv.detect import CropDetector, Detections, fake_keypoints, far_crop_imgsz
+
+    near = np.array([100, 600, 160, 800, 0.9], dtype=np.float32)
+    far_full = np.array([1000, 300, 1030, 380, 0.2], dtype=np.float32)
+    full = Detections(
+        boxes=np.stack([near, far_full]),
+        keypoints=np.stack([fake_keypoints(near), fake_keypoints(far_full)]),
+    )
+    # In crop space (crop starts at 800, 200): same far player, a second one, and a box
+    # cut by the crop's left border.
+    # DE: Im Ausschnitt: derselbe hintere Spieler, ein zweiter und eine am Rand geschnittene Box.
+    crop_boxes = np.array(
+        [[201, 101, 229, 179, 0.6], [400, 100, 430, 180, 0.5], [0, 90, 20, 170, 0.4]],
+        dtype=np.float32,
+    )
+    crop = Detections(boxes=crop_boxes, keypoints=np.stack([fake_keypoints(b) for b in crop_boxes]))
+    full_det, crop_det = _ListDetector(full), _ListDetector(crop)
+    detector = CropDetector(full_det, crop_det, (800, 200, 1400, 500))
+    frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    [out] = detector.detect([frame])
+
+    assert crop_det.shapes == [(300, 600, 3)]
+    assert len(out.boxes) == 3  # near (full), far player (crop), second far player (crop)
+    assert out.keypoints is not None and out.keypoints.shape == (3, 17, 3)
+    xs = sorted(round(float(b[0])) for b in out.boxes)
+    assert xs == [100, 1001, 1200]
+    far = out.boxes[np.argmin(np.abs(out.boxes[:, 0] - 1001))]
+    assert float(far[4]) == pytest.approx(0.6)  # the crop version replaced the full one
+    assert float(out.keypoints[1:, :, 1].min()) >= 200  # keypoints moved to frame space
+    assert far_crop_imgsz((800, 200, 1400, 500)) == 960
+
+
+def test_crop_detector_keeps_crop_keypoints_when_full_frame_is_empty() -> None:
+    from volleytrack.cv.detect import CropDetector, Detections, fake_keypoints
+
+    empty = Detections(boxes=np.empty((0, 5), dtype=np.float32))
+    box = np.array([[50, 50, 80, 130, 0.5]], dtype=np.float32)
+    crop = Detections(boxes=box, keypoints=fake_keypoints(box[0])[None])
+    detector = CropDetector(_ListDetector(empty), _ListDetector(crop), (800, 200, 1400, 500))
+    [out] = detector.detect([np.zeros((1080, 1920, 3), dtype=np.uint8)])
+    assert out.keypoints is not None and out.keypoints.shape == (1, 17, 3)

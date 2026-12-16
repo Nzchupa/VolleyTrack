@@ -208,6 +208,15 @@ all raw tracks (bench, spectators), every player landed in one team (A1…A13), 
 - Assumption: near side = y < 9 m (SPEC §5.2); if the calibration points were placed with the
   far end line as y = 0, set the near team to the other team.
 
+## Far team behind the net (owner's GoPro test, 16.12)
+
+- Balanced/accurate run a second pass on the far half, cropped from the calibration and enlarged
+  ~1.6× (D37, SPEC §5.4). Queue shows `… boxes, far half WxH px` when it is used.
+- Calibrate **before** "Обробити": without a calibration the crop is skipped.
+- Cost not measured on the RTX 4050 (no GPU here); expected +50–80 % detection time.
+- Not changed: ByteTrack still needs conf ≥ 0.35 to start a track; the enlarged crop should raise
+  far players' confidence. If they still flicker, lowering the start threshold is the next step.
+
 ## Assumptions
 
 - Item 5 keys players by `player:<team_id>:<number>` internally; the frontend renders the `label`

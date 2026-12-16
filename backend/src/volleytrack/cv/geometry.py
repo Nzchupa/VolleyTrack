@@ -145,3 +145,49 @@ def render_court_lines(
             thickness,
         )
     return image
+
+
+def far_court_crop(
+    homography: np.ndarray,
+    image_width: int,
+    image_height: int,
+    *,
+    side_m: float = 1.0,
+    behind_m: float = 4.0,
+    person_m: float = 2.6,
+    margin_px: int = 16,
+    max_area_share: float = 0.5,
+) -> tuple[int, int, int, int] | None:
+    """Image rectangle (x1, y1, x2, y2) around the far half (y > 9 m) and the people on it.
+
+    The far half plus ``side_m`` at the sides and ``behind_m`` behind the far end line is
+    projected into the image; every floor point is raised by ``person_m`` (a jumping
+    player), using the local horizontal metre scale as the vertical one. Returns None when
+    the far half is not in front of the camera, too small, or takes more than
+    ``max_area_share`` of the frame (a crop then gains too little resolution).
+    DE: Bildrechteck um die hintere Hälfte (y > 9 m) samt Spielern. Bodenpunkte werden um
+    ``person_m`` angehoben (horizontaler Meter-Maßstab als vertikaler). None, wenn die
+    Hälfte nicht vor der Kamera liegt, zu klein ist oder zu viel vom Bild einnimmt.
+    """
+    inv = np.linalg.inv(homography)
+    xs = np.linspace(-side_m, COURT_WIDTH_M + side_m, 5)
+    ys = np.linspace(NET_Y_M, COURT_LENGTH_M + behind_m, 5)
+    floor = np.array([(x, y) for x in xs for y in ys], dtype=np.float64)
+    homogeneous = np.column_stack([floor, np.ones(len(floor))]) @ inv.T
+    if np.any(homogeneous[:, 2] <= 0):
+        return None  # part of the far half lies behind the camera
+    feet = homogeneous[:, :2] / homogeneous[:, 2:3]
+    # Pixels per metre at each point, from a 1 m step along the court width.
+    # DE: Pixel pro Meter je Punkt, aus einem 1-m-Schritt entlang der Feldbreite.
+    step = project_points(inv, floor + np.array([1.0, 0.0])) - feet
+    scale = np.linalg.norm(step, axis=1)
+    heads_y = feet[:, 1] - person_m * scale
+    x1 = max(0, int(np.floor(feet[:, 0].min())) - margin_px)
+    x2 = min(image_width, int(np.ceil(feet[:, 0].max())) + margin_px)
+    y1 = max(0, int(np.floor(heads_y.min())) - margin_px)
+    y2 = min(image_height, int(np.ceil(feet[:, 1].max())) + margin_px)
+    if x2 - x1 < 32 or y2 - y1 < 32:
+        return None
+    if (x2 - x1) * (y2 - y1) > max_area_share * image_width * image_height:
+        return None
+    return x1, y1, x2, y2

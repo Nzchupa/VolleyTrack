@@ -23,9 +23,16 @@ from volleytrack.core.config import get_settings
 from volleytrack.core.storage import Storage
 from volleytrack.cv import ball as ball_cv
 from volleytrack.cv.camera_motion import detect_camera_motion
-from volleytrack.cv.detect import PRESETS, UltralyticsDetector, detect_video
+from volleytrack.cv.detect import (
+    PRESETS,
+    CropDetector,
+    Detector,
+    UltralyticsDetector,
+    detect_video,
+    far_crop_imgsz,
+)
 from volleytrack.cv.export_video import ExportOptions, render_export
-from volleytrack.cv.geometry import NET_Y_M
+from volleytrack.cv.geometry import NET_Y_M, far_court_crop
 from volleytrack.cv.ingest import extract_thumb, ffprobe, transcode_proxy
 from volleytrack.cv.postprocess import (
     apply_edits,
@@ -204,6 +211,17 @@ class LocalGPUProcessor:
         video.duration_s = meta.duration_s
         video.status = "proxy_ready"
 
+    def _far_crop(self, db: Session, video: Video) -> tuple[int, int, int, int] | None:
+        """Far-half crop from the calibration, or None (not calibrated / not useful).
+
+        DE: Ausschnitt der hinteren Hälfte aus der Kalibrierung, sonst None.
+        """
+        calibration = db.scalar(select(Calibration).where(Calibration.video_id == video.id))
+        if calibration is None:
+            return None
+        meta = ffprobe(self._path(video, "proxy.mp4"))
+        return far_court_crop(np.array(calibration.homography), meta.width, meta.height)
+
     def _process_detect(self, db: Session, job: Job, video: Video) -> None:
         preset = job.preset or "balanced"
         cfg = PRESETS[preset]
@@ -217,14 +235,24 @@ class LocalGPUProcessor:
             job.stage = f"detecting {frames_done}/{total}"
             db.commit()
 
-        detector = UltralyticsDetector(model_name=cfg.model, imgsz=cfg.imgsz)
+        detector: Detector = UltralyticsDetector(model_name=cfg.model, imgsz=cfg.imgsz)
+        model_label = cfg.model
+        crop = self._far_crop(db, video) if cfg.far_crop else None
+        if crop is not None:
+            crop_imgsz = far_crop_imgsz(crop)
+            detector = CropDetector(
+                detector, UltralyticsDetector(model_name=cfg.model, imgsz=crop_imgsz), crop
+            )
+            # The crop is part of the config: a resume must not mix passes with and without it.
+            # DE: Der Ausschnitt gehört zur Konfiguration; kein Fortsetzen über Varianten hinweg.
+            model_label = f"{cfg.model}+far{list(crop)}@{crop_imgsz}"
         summary = detect_video(
             self._path(video, "proxy.mp4"),
             self._path(video, "detections"),
             detector,
             stride=cfg.stride,
             preset=preset,
-            model=cfg.model,
+            model=model_label,
             progress_callback=progress,
         )
         # Never report an empty pass as done: tracking would fail on it later.
@@ -236,9 +264,10 @@ class LocalGPUProcessor:
                 f"no people detected in {summary.frames_done} frames; check the video/preset"
             )
         resumed = f", {summary.frames_resumed} resumed" if summary.frames_resumed else ""
+        far = f", far half {crop[2] - crop[0]}x{crop[3] - crop[1]} px" if crop else ""
         job.stage = (
             f"{summary.frames_done} frames{resumed} @ {summary.processing_fps:.1f} fps, "
-            f"{summary.detections} boxes"
+            f"{summary.detections} boxes{far}"
         )
         job.progress = 1.0
         video.status = "processing"

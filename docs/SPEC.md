@@ -171,6 +171,14 @@ A video goes through jobs in order: `proxy → (user calibrates) → detect → 
 | `balanced` (default) | small pose (`yolo11s-pose`) | 1280 | every frame | normal use |
 | `accurate` | medium pose (`yolo11m-pose`) | 1280 | every frame | important matches |
 
+- **Far-half crop** (`balanced`, `accurate`; only if the video is calibrated before processing,
+  D37): the far half (y 9 … 22 m, x −1 … 10 m) is projected into the image, raised by 2.6 m for
+  standing/jumping players (horizontal metre scale used vertically), + 16 px. Skipped if it covers
+  > 50 % of the frame. Each frame is detected twice: full frame at the preset `imgsz`, and the crop
+  at 1.6 × its long side (multiple of 32, 640 … 1440). Crop boxes cut by an inner crop border are
+  dropped; a full-frame box with IoU ≥ 0.5 to a crop box gives way to it. The crop and its `imgsz`
+  are part of the checkpoint's model label (no resume across variants).
+
 - Batch frames (batch size 8, adjustable to VRAM 6 GB). Read frames with PyAV in a background thread.
 - Write a Parquet part every 1000 processed frames + `checkpoint.json {last_frame_idx, part_no}`.
   On restart continue from the checkpoint. Progress = frames done / total.
