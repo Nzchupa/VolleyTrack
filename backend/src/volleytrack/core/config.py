@@ -47,7 +47,7 @@ class Settings(BaseSettings):
     # Cloud preset on Modal (D39). The token is read by Modal from ~/.modal.toml
     # (`modal setup`), never from this file. GPU: T4, L4, A10, L40S, A100-40GB, A100-80GB.
     # DE: Cloud-Preset auf Modal. Das Token liest Modal aus ~/.modal.toml, nie von hier.
-    MODAL_GPU: str = "L4"
+    MODAL_GPU: str = "L40S"
 
     @property
     def is_local_mode(self) -> bool:

@@ -12,7 +12,7 @@ MODELS_VOLUME = "volleytrack-models"  # downloaded YOLO weights, kept between ru
 PROGRESS_DICT = "volleytrack-progress"
 DATA_MOUNT = "/data"
 MODELS_MOUNT = "/models"
-DEFAULT_GPU = "L4"
+DEFAULT_GPU = "L40S"
 # Longest single call; a longer video simply continues from its checkpoint in a new call.
 # DE: Längster einzelner Aufruf; ein längeres Video setzt in einem neuen Aufruf fort.
 TIMEOUT_S = 24 * 3600

@@ -2,7 +2,7 @@
 
     uv run modal deploy -m volleytrack.cloud.modal_app
 
-Set ``VT_MODAL_GPU`` at deploy time to change the default GPU (``L4``); the worker can
+Set ``VT_MODAL_GPU`` at deploy time to change the default GPU (``L40S``); the worker can
 also pick one per call with ``MODAL_GPU`` in ``.env``. Only this module imports Modal at
 import time; the worker imports it lazily through ``client``.
 DE: Modal-App für die Cloud-Erkennung (D39). Deploy aus ``backend/`` mit dem Befehl oben.

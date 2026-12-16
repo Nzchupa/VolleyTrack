@@ -82,7 +82,7 @@ volleytrack/
 
 Backend (from `backend/`):
 ```
-uv sync --extra gpu                       # install (core + dev + CUDA/CV)
+uv sync --extra gpu --extra cloud         # install (core + dev + CUDA/CV + Modal SDK)
 uv run alembic upgrade head               # migrate
 uv run uvicorn volleytrack.main:app --reload --host 127.0.0.1 --port 8000
 uv run python -m volleytrack.worker       # worker
@@ -90,6 +90,7 @@ uv run vt --help                          # CV CLI
 uv run ruff check . && uv run ruff format --check .
 uv run pytest                             # fast tests (no GPU)
 uv run pytest -m gpu                      # GPU/real-model tests, run manually
+uv run modal deploy -m volleytrack.cloud.modal_app   # cloud preset (docs/CLOUD.md)
 ```
 Frontend (from `frontend/`):
 ```
@@ -199,7 +200,8 @@ All parts of a milestone share one branch and one PR.
 ## 11. Never
 
 - Never store player names or any personal data beyond team name + jersey number.
-- Never send video or images to external services in v1.
+- Never send video or images to external services in v1, except the opt-in cloud preset (D39):
+  the proxy goes to the owner's own Modal account and is deleted there after processing.
 - Never expose the server beyond localhost in v1.
 - Never silently change SPEC/ROADMAP scope; propose changes in the milestone report.
 - Never rewrite raw detection/track files in place.

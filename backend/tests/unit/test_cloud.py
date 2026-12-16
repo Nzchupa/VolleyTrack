@@ -335,7 +335,7 @@ def test_modal_processor_runs_detect_and_ball_in_the_cloud(factory, tmp_path, sa
     # DE: Der Proxy wird nach dem letzten Lauf entfernt; Geschwindigkeiten gemerkt.
     assert any(key.endswith("/proxy.mp4") and key.startswith(owner) for key in backend.removed)
     measured = json.loads(storage.path_for("cloud_fps.json").read_text())
-    assert set(measured) == {"person:L4", "ball:L4"}
+    assert set(measured) == {"person:L40S", "ball:L40S"}
 
 
 def test_modal_processor_leaves_local_presets_alone(factory, tmp_path, monkeypatch) -> None:
