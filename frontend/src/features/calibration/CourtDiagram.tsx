@@ -3,16 +3,25 @@ import { useEffect, useRef } from 'react'
 import { useTheme } from '@/app/theme'
 import { COURT_LINES, COURT_POINTS, courtToCanvas } from '@/lib/court'
 
+export interface CourtPlayer {
+  x_m: number
+  y_m: number
+  label: string
+  far: boolean
+}
+
 interface CourtDiagramProps {
   placedNames: Set<string>
   selectedName: string | null
+  // Players clicked on the frame, projected onto the court (players mode).
+  players?: CourtPlayer[]
 }
 
 function cssVar(name: string): string {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim()
 }
 
-export function CourtDiagram({ placedNames, selectedName }: CourtDiagramProps) {
+export function CourtDiagram({ placedNames, selectedName, players }: CourtDiagramProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const { resolvedTheme } = useTheme()
 
@@ -84,7 +93,22 @@ export function CourtDiagram({ placedNames, selectedName }: CourtDiagramProps) {
         ctx.fill()
       }
     }
-  }, [placedNames, selectedName, resolvedTheme])
+
+    for (const player of players ?? []) {
+      const { x, y } = courtToCanvas(player.x_m, player.y_m, width, height)
+      ctx.fillStyle = cssVar(player.far ? '--warning' : '--accent')
+      ctx.beginPath()
+      ctx.arc(x, y, Math.max(7, scale * 0.45), 0, Math.PI * 2)
+      ctx.fill()
+      ctx.fillStyle = cssVar('--on-accent')
+      ctx.font = `bold ${Math.max(9, Math.round(scale * 0.5))}px system-ui, sans-serif`
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      ctx.fillText(player.label, x, y)
+      ctx.textAlign = 'start'
+      ctx.textBaseline = 'alphabetic'
+    }
+  }, [placedNames, selectedName, players, resolvedTheme])
 
   return <canvas ref={canvasRef} className="aspect-[9/18] w-full" />
 }

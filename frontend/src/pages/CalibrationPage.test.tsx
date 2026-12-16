@@ -1,6 +1,6 @@
-import { render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { Providers } from '@/app/providers'
 import CalibrationPage from './CalibrationPage'
@@ -10,6 +10,8 @@ function json(body: unknown, status = 200): Response {
 }
 
 describe('CalibrationPage', () => {
+  afterEach(cleanup)
+
   it('loads the saved points and near-side team instead of starting empty', async () => {
     vi.mocked(fetch).mockImplementation(async (input) => {
       const url = String(input)
@@ -59,5 +61,82 @@ describe('CalibrationPage', () => {
     expect(await screen.findByText(/З 4 точками похибка завжди 0/)).toBeInTheDocument()
     const select = (await screen.findByDisplayValue('Наші')) as HTMLSelectElement
     expect(select.value).toBe('t2')
+  })
+
+  it('shows the players clicked at the start with team, zone and saves them', async () => {
+    // Homography: 100 px = 1 m, so the click at (750, 300) is x 7.5 m, y 3 m = zone 1, near.
+    const calls: { url: string; body?: string; method?: string }[] = []
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const url = String(input)
+      calls.push({ url, body: init?.body as string | undefined, method: init?.method })
+      if (url.endsWith('/videos/v1/calibration')) {
+        return json({
+          video_id: 'v1',
+          frame_idx: 0,
+          points: {},
+          homography: [
+            [0.01, 0, 0],
+            [0, 0.01, 0],
+            [0, 0, 1],
+          ],
+          reprojection_error_px: 0,
+          visible_polygon: [],
+          near_side_team_id: 't2',
+        })
+      }
+      if (url.endsWith('/videos/v1/anchors') || url.endsWith('/videos/v1/anchors/0')) {
+        return json([
+          {
+            id: 'a1',
+            frame_idx: 0,
+            x_px: 750,
+            y_px: 300,
+            x_m: 7.5,
+            y_m: 3,
+            side: 'near',
+            team_id: null,
+            number: 7,
+            libero: false,
+            zone: 1,
+          },
+        ])
+      }
+      if (url.endsWith('/events/e1')) {
+        return json({ id: 'e1', team_a_id: 't1', team_b_id: 't2' })
+      }
+      if (url.endsWith('/teams')) {
+        return json([
+          { id: 't1', name: 'Гості', color_primary: '#000000', color_libero: null, is_mine: false },
+          { id: 't2', name: 'Наші', color_primary: '#ffffff', color_libero: null, is_mine: true },
+        ])
+      }
+      if (url.endsWith('/videos/v1')) {
+        return json({ id: 'v1', width: 1920, height: 1080, fps: 30, duration_s: 10 })
+      }
+      return json([])
+    })
+
+    render(
+      <Providers>
+        <MemoryRouter initialEntries={['/events/e1/videos/v1/calibrate']}>
+          <Routes>
+            <Route path="/events/:eventId/videos/:videoId/calibrate" element={<CalibrationPage />} />
+          </Routes>
+        </MemoryRouter>
+      </Providers>,
+    )
+
+    fireEvent.click(await screen.findByRole('tab', { name: 'Гравці на старті' }))
+    expect(await screen.findByDisplayValue('7')).toBeInTheDocument()
+    expect(await screen.findByText('Зона 1')).toBeInTheDocument()
+    expect(await screen.findByText('Авто: Наші')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Зберегти гравців' }))
+    await waitFor(() => expect(calls.some((c) => c.method === 'PUT')).toBe(true))
+    const put = calls.find((c) => c.method === 'PUT')!
+    expect(put.url).toMatch(/\/videos\/v1\/anchors\/0$/)
+    expect(JSON.parse(put.body!)).toEqual({
+      anchors: [{ x_px: 750, y_px: 300, team_id: null, number: 7, libero: false }],
+    })
   })
 })

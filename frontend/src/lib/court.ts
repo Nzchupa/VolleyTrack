@@ -62,3 +62,22 @@ export function courtToCanvas(
   const oy = (height - COURT_LENGTH_M * scale) / 2
   return { x: ox + x_m * scale, y: oy + (COURT_LENGTH_M - y_m) * scale, scale }
 }
+
+/** Project an image pixel to court metres with a 3×3 homography (image → court). */
+export function projectPoint(h: number[][], x: number, y: number): { x_m: number; y_m: number } {
+  const w = h[2][0] * x + h[2][1] * y + h[2][2]
+  return {
+    x_m: (h[0][0] * x + h[0][1] * y + h[0][2]) / w,
+    y_m: (h[1][0] * x + h[1][1] * y + h[1][2]) / w,
+  }
+}
+
+/** Volleyball zone 1–6 in the player's own half, facing the net (mirrors cv/stats.py). */
+export function courtZone(x_m: number, y_m: number): number {
+  const near = y_m < NET_Y_M
+  const x = near ? x_m : COURT_WIDTH_M - x_m
+  const front = Math.abs(y_m - NET_Y_M) <= 3
+  if (x > 6) return front ? 2 : 1
+  if (x < 3) return front ? 4 : 5
+  return front ? 3 : 6
+}

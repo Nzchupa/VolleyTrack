@@ -72,6 +72,8 @@ rallies        id, video_id, frame_start INT, frame_end INT, source ('auto'|'man
 camera_motion  id, video_id, frame_start INT, frame_end INT, shift_px REAL
 lineups        id, owner_id, video_id, team_id, from_frame INT (set start, 0 = video start),
                zones JSON {"1".."6": number}, libero INT NULL   (D32, §5.6b)
+player_anchors id, owner_id, video_id, frame_idx INT, x_px REAL, y_px REAL (feet),
+               side ('near'|'far'), team_id NULL, number INT NULL, libero BOOL   (D38, §5.6c)
 settings       owner_id, key, value JSON, PK(owner_id, key)
 ```
 
@@ -121,7 +123,10 @@ statistics remain.
 - `ball_track.parquet`: `frame_idx i32, t_s f64, x_px f32, y_px f32, conf f32, interpolated bool`
   (proxy pixels; the ball is in the air, so no court metres except at the landing point).
 - `positions.parquet`: `frame_idx i32, t_s f64, track_id str, x_m f32, y_m f32, speed_mps f32,
-  visible bool, interpolated bool` — after edits applied, filtering, interpolation, smoothing.
+  visible bool, interpolated bool, estimated bool` — after edits applied, filtering, interpolation,
+  smoothing; `estimated` rows bridge longer gaps of one slot (§5.7a).
+- `estimated_boxes.parquet` (derived): `frame_idx, t_s, track_no, x1, y1, x2, y2, kp` — last seen
+  box + pose moved along the estimated path; overlay flag 2 (§5.7a).
 
 ## 5. Processing pipeline
 
@@ -269,6 +274,38 @@ The owner enters a lineup per team (and per set: `from_frame` = set start): jers
 4. Each matched slot gets its zone's number via `assign_slot`, limited to tracks starting in
    `[from_frame, next lineup's from_frame)`. Zones with no slot are reported back.
 The libero number is stored; the libero slot is not detected automatically (assign it on the map).
+
+### 5.6c Players clicked at the start (anchors)
+Optional calibration step "Гравці на старті": on the calibration frame (and on the first frame of
+each later set) the owner clicks each player's feet and may type the number and tick the libero.
+Needs a saved calibration. On save: court position = click through the homography; side = y < 9 m
+near; team = the owner's choice, else near side → calibration's near-side team, far side → the
+other event team. A number may appear once per team per frame. For each team the numbered,
+non-libero clicks are matched to zones 1–6 (as §5.6b step 3) and written as that team's lineup at
+`from_frame` = the anchor frame (same row as the zone grid, which stays a manual override). A
+processed video gets a postprocess + stats refresh.
+In processing:
+1. Tracking: for ±1 s around the anchor frame the box under each click (inside the box grown 15 %,
+   closest foot point, one box per click) gets confidence ≥ 0.6, so ByteTrack starts a track even
+   for a weak far player. Stored `conf` stays the detector's.
+2. Postprocess: each click is matched one-to-one to the raw track at it (±0.5 s); that track's team
+   becomes the clicked team. Stitching (§5.6a) never puts two clicks of one frame into one slot and
+   never drops a clicked slot as overflow; capacity grows to the number of clicks.
+3. Numbers: per track, the last non-undone manual `assign` wins; else the click's number for the
+   slot, for tracks starting before the next anchor frame (first anchor frame covers the video
+   start); else no player.
+
+### 5.7a Bridging longer gaps (estimates)
+After stitching, gaps of one slot (between its tracks, or inside one track) up to 4 s get positions
+on a cubic Hermite curve between the last sample before and the first after (end velocities
+from 0.4 s, capped at 6 m/s), clamped to the play area, flagged `interpolated` + `estimated`.
+A player lost and never found again gets nothing. Estimated rows count for distance, time,
+heatmap and zones, never for max speed or sprints. For display the last seen box and keypoints of
+the track before the gap are moved to the estimated foot point and scaled by the perspective;
+the browser draws them faint and dashed (flag 2), the MP4 export thin.
+Ball (§5.4b): a gap up to 1 s is filled along one parabola x(t), y(t) fitted to ≤ 6 detections on
+each side, when the fit error ≤ 0.4 % of the width and the end velocities fit a free flight (same
+horizontal direction, vertical velocity not turned upwards); otherwise the linear rules apply.
 
 ### 5.7 Post-processing (positions in metres)
 Applied on read of raw tracks + `track_edits`:

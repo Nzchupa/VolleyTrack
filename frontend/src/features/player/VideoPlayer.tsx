@@ -203,6 +203,10 @@ export function VideoPlayer({
       // Dashed = filled in between detections, not seen by the detector on this frame.
       // DE: Gestrichelt = zwischen Erkennungen ergänzt, in diesem Frame nicht erkannt.
       ctx.setLineDash(interpolated ? [6, 4] : [])
+      // 2 = estimated: the player is hidden, the last seen pose is moved along the
+      // estimated path; drawn faint so it is not taken for a detection.
+      // DE: 2 = geschätzt: Spieler verdeckt, letzte Pose entlang des geschätzten Wegs.
+      ctx.globalAlpha = interpolated === 2 ? 0.45 : 1
       if (showBoxes) {
         ctx.strokeRect(ox + x1 * scale, oy + y1 * scale, (x2 - x1) * scale, (y2 - y1) * scale)
       }
@@ -223,6 +227,7 @@ export function VideoPlayer({
         ctx.setLineDash([])
         ctx.fillText(label, ox + x1 * scale, oy + y1 * scale - 4)
       }
+      ctx.globalAlpha = 1
     }
 
     if (trail.length > 0) {
