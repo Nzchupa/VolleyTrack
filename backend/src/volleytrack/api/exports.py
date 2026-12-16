@@ -29,6 +29,7 @@ class ExportCreate(BaseModel):
     overlay: Literal["boxes", "skeletons", "both", "none"] = "boxes"
     labels: bool = True
     minimap: bool = False
+    all_people: bool = False
     resolution: Literal["source", "720", "480"] = "source"
     rally_id: str | None = None
     from_s: float | None = None

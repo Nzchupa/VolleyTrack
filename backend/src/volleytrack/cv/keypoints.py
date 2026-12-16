@@ -19,6 +19,7 @@ KP_MIN_CONF = 0.3
 
 L_SHOULDER, R_SHOULDER = 5, 6
 L_HIP, R_HIP = 11, 12
+L_KNEE, R_KNEE = 13, 14
 L_ANKLE, R_ANKLE = 15, 16
 
 
@@ -87,6 +88,35 @@ def torso_rect(row: dict) -> tuple[int, int, int, int] | None:
         int(x2 - 0.2 * w),
         int(y2 - 0.15 * h),
     )
+
+
+# Thigh height below this share of the torso height = thighs roughly horizontal (sitting).
+# A ready/receive stance bends the knees too, but the thighs stay clearly sloped.
+# DE: Oberschenkelhöhe unter diesem Anteil der Rumpfhöhe = Oberschenkel etwa waagrecht
+# (sitzend). In Annahme-Stellung sind die Oberschenkel deutlich schräg.
+SEATED_THIGH_RATIO = 0.35
+
+
+def is_seated(row: dict) -> bool | None:
+    """True if the pose looks seated, False if not, None if shoulders/hips/knees are hidden.
+
+    DE: True bei sitzender Haltung, False sonst, None wenn Schultern/Hüften/Knie verdeckt.
+    """
+    arr = as_array(row.get("kp"))
+    if arr is None:
+        return None
+    shoulders = _visible(arr, (L_SHOULDER, R_SHOULDER))
+    hips = _visible(arr, (L_HIP, R_HIP))
+    knees = _visible(arr, (L_KNEE, R_KNEE))
+    if not (len(shoulders) and len(hips) and len(knees)):
+        return None
+    shoulder_y = float(shoulders[:, 1].mean())
+    hip_y = float(hips[:, 1].mean())
+    knee_y = float(knees[:, 1].mean())
+    torso_h = hip_y - shoulder_y
+    if torso_h < 4:
+        return None  # lying, bent over or too small to judge
+    return (knee_y - hip_y) < SEATED_THIGH_RATIO * torso_h
 
 
 def compact(kp) -> list[int] | None:

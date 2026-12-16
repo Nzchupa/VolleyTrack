@@ -197,18 +197,24 @@ A video goes through jobs in order: `proxy → (user calibrates) → detect → 
 ### 5.6 Track filtering and team assignment
 - Foot point = middle of the visible ankles (keypoint conf ≥ 0.3), else bottom-centre of the box
   → court metres via H.
-- Keep a track if ≥ 70 % of its foot points lie inside the "play area": court extended by 1.5 m at
-  the sides and 6 m behind each end line (servers). Drop tracks shorter than 1.0 s.
+- Keep a track if ≥ 70 % of its foot points lie inside the "play area": court extended by 1 m at
+  the sides (benches and spectators sit along the side walls) and 4 m behind each end line
+  (servers). Drop tracks shorter than 1.0 s. Drop tracks whose pose is seated (knees at about hip
+  height: thigh height < 0.35 × torso height) in ≥ 60 % of the frames where it can be judged (D36).
 - Tracks whose median position is outside the sidelines within ±2 m of the net line are marked
   `hidden` (likely referees) — the user can restore them.
 - Jersey colour: for up to 30 sampled frames per track, crop the torso (shoulder–hip rectangle
   from keypoints, shrunk 20 % / 15 %; fallback: box height 20–50 %, width
   25–75 %), take the median colour in CIELAB, store samples. Track colour = median of samples.
-- Assignment: compare to `color_primary` / `color_libero` of team A and B (ΔE2000). Nearest wins;
-  `team_confidence = 1 − d_best / d_second`. If team colours are missing, k-means (k=2) on track colours,
-  libero = outlier closest to a cluster with side consistency.
-- Side consistency: during each rally all players of one team are on one side. Use it to fix
-  low-confidence assignments (< 0.3). Teams switch sides between sets — never assign by side alone.
+- Candidates are only the event's two teams (`team_a_id`, `team_b_id`); colours are sampled only
+  for kept tracks.
+- Assignment (D36): the side of the net first — a track is near if its median foot point has
+  y < 9. The near team is the calibration's `near_side_team_id`, else the way of putting the two
+  teams on the halves with the smaller total colour distance (ΔE2000 to `color_primary` /
+  `color_libero`). A track goes to the other team only when its colour clearly says so:
+  `1 − d_best / d_second ≥ 0.4` **and** `d_side_team − d_other ≥ 10`, which follows a side
+  switch inside a video when the kits differ. `team_confidence` = max(0.5, colour confidence)
+  when colour and side agree, else 0.5. Without both event teams no team is assigned.
 
 ### 5.6a Player slots (stable identities)
 ByteTrack starts a new `track_no` after every loss longer than its buffer, so one player becomes
@@ -221,12 +227,17 @@ unknown), numbered by first appearance:
    starting a new slot costs 6.
 2. While a team has more slots than its capacity (6, or 7 with a libero colour), merge the two
    slots with the smallest mean jump at their junctions that never overlap in time.
+3. If slots still overlap beyond capacity (more people of one team at once than can play), keep
+   the ones with the most time on the court (± 0.5 m); the others get no slot (D36).
 Result: `identities.json` (derived, rewritten every postprocess). Manual `identity` edits
 (`{track_no, identity}`) move a track to another or a new slot and are applied on read.
 No appearance re-ID in v1. Substitutions are not detected automatically: the owner gives a slot a
 new number from a frame on (`assign_slot` with `from_frame`).
 Display label everywhere (overlay, minimap, editor): jersey number if assigned, else the slot,
-else `#<track_no>`. Stats group unassigned tracks of one slot into one per-video player `slot:A3`.
+else `#<track_no>`. A track counts as a **player** if it is not hidden and has a slot or a number
+(videos processed before slots existed: every visible track). Overlay, minimap and MP4 export
+show players only; the player toggle "Усі люди" (`all_people=true`; export option `all_people`)
+shows everyone. Stats group unassigned tracks of one slot into one per-video player `slot:A3`.
 
 ### 5.6b Starting lineup → slot numbers
 The owner enters a lineup per team (and per set: `from_frame` = set start): jersey number for zones
@@ -253,7 +264,8 @@ Applied on read of raw tracks + `track_edits`:
 Result: `positions.parquet`.
 
 ### 5.8 Rally detection
-- Activity signal: median speed of all on-court players per frame, smoothed over 1 s.
+- Activity signal: median speed of all on-court players per frame (visible positions inside the
+  court ± 1 m), smoothed over 1 s.
 - Hysteresis: start when activity > 1.2 m/s for ≥ 1.0 s; end when < 0.6 m/s for ≥ 2.0 s.
   Rally start is moved back to the last frame where a player stood behind an end line (serve), if
   within 3 s. Min rally 3 s; merge gaps < 1.5 s.

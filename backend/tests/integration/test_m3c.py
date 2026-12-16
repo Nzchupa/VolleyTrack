@@ -487,6 +487,7 @@ def test_slots_label_overlay_positions_and_assign_whole_slot(api, sample_video) 
         "identity": "A1",
         "number": 7,
         "team_id": team_id,
+        "player": True,
     }
 
     moved = client.post(
@@ -749,3 +750,23 @@ def test_ball_in_overlay_rally_hints_and_ball_endpoint(api, sample_video) -> Non
     assert client.post(f"/api/videos/{video_id}/ball", json={"preset": "fast"}).status_code == 202
     kinds = [job["kind"] for job in client.get("/api/jobs").json()]
     assert kinds[-2:] == ["ball", "stats"]
+
+
+def test_overlay_and_minimap_show_only_players_unless_all_people(api, sample_video) -> None:
+    _, video_id = _seed(api, sample_video)
+    client = api.client
+    video = api.session.scalar(select(Video).where(Video.id == video_id))
+    # Slots computed, but track 1 got none: it was judged off the court.
+    # DE: Slots berechnet, Track 1 bekam keinen: außerhalb des Feldes.
+    api.storage.save(f"{video.storage_dir}/identities.json", b"{}")
+
+    def get(kind: str, **params):
+        return client.get(
+            f"/api/videos/{video_id}/{kind}", params={"from_s": 0, "to_s": 1.0, **params}
+        ).json()
+
+    assert get("overlay")["frames"] == []
+    assert get("overlay", all_people=True)["frames"] != []
+    assert get("overlay", all_people=True)["tracks"]["1"]["player"] is False
+    if "frames" in get("positions"):
+        assert all(rows == [] for _, rows in get("positions")["frames"])

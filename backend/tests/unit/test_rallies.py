@@ -5,7 +5,7 @@ DE: Tests für cv/rallies.py.
 
 from __future__ import annotations
 
-from volleytrack.cv.rallies import detect_rallies
+from volleytrack.cv.rallies import activity_signal, detect_rallies
 
 
 def _activity(frames_spec: list[tuple[int, int, float]]) -> dict[int, float]:
@@ -51,3 +51,22 @@ def test_serving_teams_picks_team_behind_end_line() -> None:
     assert teams == ["A", "B", None]
     assert base_track_no("12a") == 12
     assert base_track_no("m3") is None
+
+
+def test_activity_ignores_people_beside_the_court() -> None:
+    # Two players moving at 2 m/s, three people standing still by the side wall:
+    # with them the median would be 0.
+    positions = []
+    for frame in range(10):
+        for track, x, speed in [("1", 3.0, 2.0), ("2", 6.0, 2.0)]:
+            positions.append(
+                {"frame_idx": frame, "track_id": track, "x_m": x, "y_m": 4.0,
+                 "speed_mps": speed, "visible": True}
+            )  # fmt: skip
+        for track in ("7", "8", "9"):
+            positions.append(
+                {"frame_idx": frame, "track_id": track, "x_m": 11.5, "y_m": 4.0,
+                 "speed_mps": 0.0, "visible": True}
+            )  # fmt: skip
+    activity = activity_signal(positions, fps=10.0, smooth_s=0.0)
+    assert all(value == 2.0 for value in activity.values())

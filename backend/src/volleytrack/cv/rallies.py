@@ -25,10 +25,16 @@ class Rally:
 def activity_signal(
     positions: list[dict], *, fps: float, smooth_s: float = 1.0
 ) -> dict[int, float]:
-    """Median speed of visible players per frame, smoothed over ``smooth_s``."""
+    """Median speed of visible players on the court per frame, smoothed over ``smooth_s``.
+
+    Only foot points on the court (± 1 m) count: people standing beside it (coach, subs)
+    would pull the median towards zero and hide the rally.
+    DE: Median-Geschwindigkeit der sichtbaren Spieler auf dem Feld (± 1 m); Personen
+    daneben (Trainer, Auswechsler) würden den Median gegen null ziehen.
+    """
     by_frame: dict[int, list[float]] = defaultdict(list)
     for position in positions:
-        if position["visible"]:
+        if position["visible"] and _on_court(position):
             by_frame[int(position["frame_idx"])].append(float(position["speed_mps"]))
 
     frames = sorted(by_frame)
@@ -38,6 +44,17 @@ def activity_signal(
         kernel = np.ones(window) / window
         signal = np.convolve(signal, kernel, mode="same")
     return dict(zip(frames, signal, strict=True))
+
+
+ACTIVITY_COURT_MARGIN_M = 1.0
+
+
+def _on_court(position: dict) -> bool:
+    x, y = position.get("x_m"), position.get("y_m")
+    if x is None or y is None:
+        return True  # older callers without coordinates
+    m = ACTIVITY_COURT_MARGIN_M
+    return -m <= float(x) <= 9.0 + m and -m <= float(y) <= 18.0 + m
 
 
 def detect_rallies(

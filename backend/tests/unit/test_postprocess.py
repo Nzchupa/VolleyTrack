@@ -126,3 +126,34 @@ def test_fill_box_gaps_interpolates_keypoints() -> None:
     assert mid["kp"][:3] == pytest.approx([5.0, 10.0, 0.2])  # conf = min of both ends
     out = fill_box_gaps([row(0, kp_a), row(2, None)], max_gap_frames=5)
     assert next(r for r in out if r["frame_idx"] == 1)["kp"] is None
+
+
+def _seated_kp(x: float) -> list[float]:
+    """Flat COCO-17 keypoints of a person sitting: knees at hip height, ankles at y = 7.
+
+    Identity homography, so the ankles (foot point) land on the court at (x, 7).
+    DE: Sitzende Person: Knie auf Hüfthöhe, Knöchel bei y = 7.
+    """
+    head = [(x, -60.0)] * 5
+    shoulders = [(x - 1, -50.0), (x + 1, -50.0)]
+    arms = [(x, -35.0)] * 4
+    hips = [(x - 1, -20.0), (x + 1, -20.0)]
+    knees = [(x - 1, -17.0), (x + 1, -17.0)]
+    ankles = [(x - 1, 7.0), (x + 1, 7.0)]
+    pts = head + shoulders + arms + hips + knees + ankles
+    return [v for px, py in pts for v in (px, py, 0.9)]
+
+
+def test_play_area_is_tight_at_the_sides() -> None:
+    # Bench along a side wall, 1.5 m from the sideline, is outside; a server 3 m behind
+    # the end line is inside.
+    assert not in_play_area(10.5, 4.0)
+    assert in_play_area(4.5, -3.0)
+
+
+def test_filter_tracks_drops_seated_people() -> None:
+    standing = [_row(1, i, 3, 0, 5, 4) for i in range(30)]
+    seated = [{**_row(2, i, 5, 0, 7, 7), "kp": _seated_kp(6.0)} for i in range(30)]
+    result = filter_tracks(standing + seated, homography=np.eye(3), fps=25.0)
+    assert {r["track_no"] for r in result.kept_rows} == {1}
+    assert result.seated_track_nos == [2]

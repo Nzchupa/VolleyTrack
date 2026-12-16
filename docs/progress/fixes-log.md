@@ -193,6 +193,21 @@ with "Перенести в слот" in the editor; substitutions are not detec
 - Limits: the libero slot is not found automatically; a slot whose track starts before a set
   start keeps the earlier set's number for that track; after re-processing press "Застосувати".
 
+## People off the court, teams in the same colour (owner's GoPro test, 16.12)
+
+Seen on the test clip (corner camera, both teams in black): the player and the MP4 export drew
+all raw tracks (bench, spectators), every player landed in one team (A1…A13), no auto rallies.
+- Play area tighter (sides 1 m, ends 4 m); tracks seated in ≥ 60 % of judgeable frames dropped.
+- Teams by side of the net; near team from calibration ("Команда ближче до камери"), else from
+  colours; a clearly different colour still wins (side switch). Only the event's two teams.
+  Colours are sampled for kept tracks only (shorter "team colours" stage).
+- More overlapping slots than capacity → keep those with the most time on the court.
+- Overlay, minimap and MP4 export show players only; toggle "Усі люди" / export option.
+- Rally activity uses only positions on the court ± 1 m.
+- Needs re-processing ("Обробити"; the whole pipeline runs again, detection included).
+- Assumption: near side = y < 9 m (SPEC §5.2); if the calibration points were placed with the
+  far end line as y = 0, set the near team to the other team.
+
 ## Assumptions
 
 - Item 5 keys players by `player:<team_id>:<number>` internally; the frontend renders the `label`

@@ -13,6 +13,7 @@ import { VideoPlayer } from './VideoPlayer'
 export function PlayerView({ videoId }: { videoId: string }) {
   const [currentTime, setCurrentTime] = useState(0)
   const [seekTo, setSeekTo] = useState<{ t: number; n: number } | null>(null)
+  const [allPeople, setAllPeople] = useState(false)
 
   const video = useQuery({ queryKey: ['video', videoId], queryFn: () => videosApi.get(videoId) })
   const fps = video.data?.fps ?? 25
@@ -21,7 +22,14 @@ export function PlayerView({ videoId }: { videoId: string }) {
   return (
     <div className="mt-4 grid gap-4 lg:grid-cols-[1fr_220px]">
       <div className="space-y-2">
-        <VideoPlayer videoId={videoId} fps={fps} onTimeChange={setCurrentTime} seekTo={seekTo} />
+        <VideoPlayer
+          videoId={videoId}
+          fps={fps}
+          onTimeChange={setCurrentTime}
+          seekTo={seekTo}
+          allPeople={allPeople}
+          onAllPeopleChange={setAllPeople}
+        />
         <Timeline
           videoId={videoId}
           fps={fps}
@@ -40,7 +48,7 @@ export function PlayerView({ videoId }: { videoId: string }) {
             currentTime={currentTime}
           />
         )}
-        <Minimap videoId={videoId} fps={fps} currentTime={currentTime} />
+        <Minimap videoId={videoId} fps={fps} currentTime={currentTime} allPeople={allPeople} />
         <LineupPanel videoId={videoId} fps={fps} currentTime={currentTime} />
       </div>
     </div>

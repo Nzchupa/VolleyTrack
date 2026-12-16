@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from collections import defaultdict
 from collections.abc import Callable
 from pathlib import Path
 from typing import Protocol
@@ -24,16 +25,18 @@ from volleytrack.cv import ball as ball_cv
 from volleytrack.cv.camera_motion import detect_camera_motion
 from volleytrack.cv.detect import PRESETS, UltralyticsDetector, detect_video
 from volleytrack.cv.export_video import ExportOptions, render_export
+from volleytrack.cv.geometry import NET_Y_M
 from volleytrack.cv.ingest import extract_thumb, ffprobe, transcode_proxy
 from volleytrack.cv.postprocess import (
     apply_edits,
     compute_positions,
     filter_tracks,
+    foot_points,
     write_positions,
 )
 from volleytrack.cv.rallies import activity_signal, base_track_no, detect_rallies, serving_teams
 from volleytrack.cv.stats import compute_stats
-from volleytrack.cv.teams import assign_teams, hex_to_lab, sample_jersey_colors
+from volleytrack.cv.teams import assign_teams_by_side, hex_to_lab, sample_jersey_colors
 from volleytrack.cv.track import track_video
 from volleytrack.db.models import (
     Calibration,
@@ -327,7 +330,14 @@ class LocalGPUProcessor:
         tracks_service.populate_tracks(
             db, video, self.storage, hidden_track_nos=set(filtered.hidden_track_nos)
         )
-        self._assign_teams(db, video, self._stage_progress(db, job, "team colours", 0.55, 0.98))
+        self._assign_teams(
+            db,
+            video,
+            filtered.kept_rows,
+            homography,
+            calibration.near_side_team_id,
+            self._stage_progress(db, job, "team colours", 0.55, 0.98),
+        )
         # Stitch tracklets into stable player slots (needs the team of each track).
         # DE: Tracklets zu stabilen Spieler-Slots verbinden (braucht das Team je Track).
         self._stage_progress(db, job, "player identities", 0.98, 1.0)
@@ -364,25 +374,52 @@ class LocalGPUProcessor:
         return segments
 
     def _assign_teams(
-        self, db: Session, video: Video, progress: Callable[[int, int], None] | None = None
+        self,
+        db: Session,
+        video: Video,
+        rows: list[dict],
+        homography: np.ndarray,
+        near_team_id: str | None,
+        progress: Callable[[int, int], None] | None = None,
     ) -> None:
-        teams = db.scalars(select(Team).where(Team.owner_id == video.owner_id)).all()
+        """Team per kept track: side of the net, checked by jersey colour (SPEC §5.6).
+
+        Only the event's two teams are candidates, and only kept (on-court) tracks are
+        sampled for colour, which skips the bench and the stands.
+        DE: Team je behaltenem Track: Netzseite, mit Trikotfarbe geprüft. Nur die zwei
+        Teams des Events; Farbe nur für behaltene Tracks (ohne Bank und Publikum).
+        """
+        event = db.get(Event, video.event_id)
+        team_ids = [t for t in (event.team_a_id, event.team_b_id) if t] if event else []
+        teams = [db.get(Team, team_id) for team_id in dict.fromkeys(team_ids)]
+        teams = [team for team in teams if team is not None]
         if len(teams) < 2:
             return
-        track_rows = pq.read_table(self._path(video, "tracks_raw.parquet")).to_pylist()
-        rows = [{**row, "track_id": str(row["track_no"])} for row in track_rows]
+        by_track: dict[str, list[dict]] = defaultdict(list)
+        for row in rows:
+            by_track[str(row["track_no"])].append(row)
+        track_near = {
+            track_id: float(np.median(foot_points(track_rows, homography)[1])) < NET_Y_M
+            for track_id, track_rows in by_track.items()
+        }
+        sample_rows = [{**row, "track_id": str(row["track_no"])} for row in rows]
         track_colors = sample_jersey_colors(
-            self._path(video, "proxy.mp4"), rows, fps=video.fps or 25.0, progress_callback=progress
+            self._path(video, "proxy.mp4"),
+            sample_rows,
+            fps=video.fps or 25.0,
+            progress_callback=progress,
         )
-        team_colors = [
+        team_a, team_b = (
             {
                 "name": team.id,
                 "primary": hex_to_lab(team.color_primary),
                 "libero": hex_to_lab(team.color_libero) if team.color_libero else None,
             }
-            for team in teams
-        ]
-        assignment = assign_teams(track_colors, team_colors)
+            for team in teams[:2]
+        )
+        assignment = assign_teams_by_side(
+            track_near, track_colors, team_a, team_b, near_team=near_team_id
+        )
         for track in db.scalars(select(Track).where(Track.video_id == video.id)):
             result = assignment.get(str(track.track_no))
             if result:

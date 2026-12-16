@@ -39,6 +39,7 @@ export function ExportPanel({ videoId, fps, currentTime, durationS }: ExportPane
   const [overlay, setOverlay] = useState<ExportOverlay>('boxes')
   const [labels, setLabels] = useState(true)
   const [minimap, setMinimap] = useState(true)
+  const [allPeople, setAllPeople] = useState(false)
   const [resolution, setResolution] = useState<ExportResolution>('source')
   const [range, setRange] = useState<RangeKind>('all')
   const [rallyId, setRallyId] = useState('')
@@ -69,7 +70,17 @@ export function ExportPanel({ videoId, fps, currentTime, durationS }: ExportPane
     mutationFn: () =>
       exportsApi.create(
         videoId,
-        buildExportRequest({ overlay, labels, minimap, resolution, range, rallyId, fromS, toS }),
+        buildExportRequest({
+          overlay,
+          labels,
+          minimap,
+          allPeople,
+          resolution,
+          range,
+          rallyId,
+          fromS,
+          toS,
+        }),
       ),
     onSuccess: () => {
       setOpen(false)
@@ -141,6 +152,14 @@ export function ExportPanel({ videoId, fps, currentTime, durationS }: ExportPane
               onChange={(e) => setMinimap(e.target.checked)}
             />
             {t('export.minimap')}
+          </label>
+          <label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              checked={allPeople}
+              onChange={(e) => setAllPeople(e.target.checked)}
+            />
+            {t('export.allPeople')}
           </label>
           <label className="block space-y-1">
             <span>{t('export.resolution')}</span>

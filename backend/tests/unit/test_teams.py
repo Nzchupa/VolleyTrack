@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import pytest
 
-from volleytrack.cv.teams import assign_teams, delta_e_2000, hex_to_lab
+from volleytrack.cv.teams import assign_teams, assign_teams_by_side, delta_e_2000, hex_to_lab
 
 
 def test_delta_e_2000_known_reference() -> None:
@@ -68,3 +68,36 @@ def test_sample_jersey_colors_single_pass(tmp_path) -> None:
     assert delta_e_2000(colours["b"], hex_to_lab("#0000FF")) < 10
     assert calls[-1] == (34, 34)  # 30 samples per track → last planned frame 34
     assert all(done <= total for done, total in calls)
+
+
+def _team(name: str, hex_color: str) -> dict:
+    return {"name": name, "primary": hex_to_lab(hex_color), "libero": None}
+
+
+def test_teams_by_side_when_kits_look_alike() -> None:
+    # Both teams in black: colour cannot split them, the side of the net does.
+    black = hex_to_lab("#111111")
+    near = {"1": True, "2": True, "3": False, "4": False}
+    colours = {k: black for k in near}
+    result = assign_teams_by_side(
+        near, colours, _team("A", "#101010"), _team("B", "#121212"), near_team="B"
+    )
+    assert {k: v["team"] for k, v in result.items()} == {"1": "B", "2": "B", "3": "A", "4": "A"}
+
+
+def test_teams_by_side_uses_colours_to_find_the_near_team() -> None:
+    red, blue = hex_to_lab("#d02020"), hex_to_lab("#2030d0")
+    near = {"1": True, "2": False}
+    result = assign_teams_by_side(
+        near, {"1": blue, "2": red}, _team("R", "#d02020"), _team("B", "#2030d0")
+    )
+    assert result["1"]["team"] == "B" and result["2"]["team"] == "R"
+
+
+def test_clear_colour_overrules_the_side() -> None:
+    # After a side switch the calibration's near team is wrong; distinct kits fix it.
+    blue = hex_to_lab("#2030d0")
+    result = assign_teams_by_side(
+        {"1": True}, {"1": blue}, _team("R", "#d02020"), _team("B", "#2030d0"), near_team="R"
+    )
+    assert result["1"]["team"] == "B"

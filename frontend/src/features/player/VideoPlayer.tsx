@@ -38,13 +38,23 @@ interface VideoPlayerProps {
   fps: number
   onTimeChange: (time: number) => void
   seekTo?: { t: number; n: number } | null
+  /** Also draw people judged off the court (bench, spectators, referee). */
+  allPeople?: boolean
+  onAllPeopleChange?: (value: boolean) => void
 }
 
 function cssVar(name: string): string {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim()
 }
 
-export function VideoPlayer({ videoId, fps, onTimeChange, seekTo }: VideoPlayerProps) {
+export function VideoPlayer({
+  videoId,
+  fps,
+  onTimeChange,
+  seekTo,
+  allPeople = false,
+  onAllPeopleChange,
+}: VideoPlayerProps) {
   const { t } = useTranslation()
   const videoRef = useRef<HTMLVideoElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
@@ -62,8 +72,8 @@ export function VideoPlayer({ videoId, fps, onTimeChange, seekTo }: VideoPlayerP
   // skeletons are switched on.
   // DE: Punkte vergrößern die Antwort stark, daher nur bei eingeschalteten Skeletten laden.
   const overlayQuery = (start: number) => ({
-    queryKey: ['overlay', videoId, start, showSkeletons],
-    queryFn: () => overlayApi.get(videoId, start, start + WINDOW_S, showSkeletons),
+    queryKey: ['overlay', videoId, start, showSkeletons, allPeople],
+    queryFn: () => overlayApi.get(videoId, start, start + WINDOW_S, showSkeletons, allPeople),
   })
   const overlay = useQuery(overlayQuery(windowStart))
 
@@ -328,6 +338,16 @@ export function VideoPlayer({ videoId, fps, onTimeChange, seekTo }: VideoPlayerP
           <input type="checkbox" checked={showBall} onChange={(event) => setShowBall(event.target.checked)} />
           {t('player.ball')}
         </label>
+        {onAllPeopleChange && (
+          <label className="flex items-center gap-1 text-sm" title={t('player.allPeopleHint')}>
+            <input
+              type="checkbox"
+              checked={allPeople}
+              onChange={(event) => onAllPeopleChange(event.target.checked)}
+            />
+            {t('player.allPeople')}
+          </label>
+        )}
       </div>
     </div>
   )

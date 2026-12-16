@@ -28,6 +28,11 @@ describe('buildExportRequest', () => {
     expect([custom.from_s, custom.to_s, custom.rally_id]).toEqual([10, 40, undefined])
   })
 
+  it('asks for people off the court only when chosen', () => {
+    expect(buildExportRequest({ ...base, range: 'all', allPeople: true }).all_people).toBe(true)
+    expect(buildExportRequest({ ...base, range: 'all' })).not.toHaveProperty('all_people')
+  })
+
   it('formats m:ss', () => {
     expect(formatClock(75.9)).toBe('1:15')
     expect(formatClock(-3)).toBe('0:00')

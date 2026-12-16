@@ -30,6 +30,7 @@ def overlay(
     to_s: float,
     keypoints: bool = False,
     track_info: dict[int, dict] | None = None,
+    all_people: bool = False,
 ) -> dict | None:
     """Pixel boxes for a time window (≤ 20 s), compact arrays (SPEC §6).
 
@@ -38,7 +39,8 @@ def overlay(
     are filled on read (``interpolated`` = 1) so boxes do not flicker when the detector
     misses a player for a few frames. The window is read with a margin so gaps that
     cross its edges are filled too. ``tracks`` maps each track id in the window to its
-    display info (label = number, else slot, else raw number).
+    display info (label = number, else slot, else raw number). Unless ``all_people``,
+    tracks that ``track_info`` marks as not a player (off the court) are left out.
     DE: Kurze Lücken eines Tracks werden beim Lesen gefüllt (``interpolated`` = 1),
     damit Boxen nicht flackern; das Fenster wird mit Rand gelesen.
     """
@@ -53,7 +55,11 @@ def overlay(
             ("t_s", "<=", to_s + OVERLAY_MAX_GAP_S),
         ],
     )
-    rows = fill_box_gaps(table.to_pylist(), max_gap_frames=max(1, round(OVERLAY_MAX_GAP_S * fps)))
+    info = track_info or {}
+    rows = table.to_pylist()
+    if not all_people:
+        rows = [r for r in rows if is_player(info, int(r["track_no"]))]
+    rows = fill_box_gaps(rows, max_gap_frames=max(1, round(OVERLAY_MAX_GAP_S * fps)))
     frames: dict[int, list] = defaultdict(list)
     seen: set[int] = set()
     for row in rows:
@@ -71,13 +77,20 @@ def overlay(
                 box.append(compact_keypoints(row.get("kp")))
             frames[int(row["frame_idx"])].append(box)
             seen.add(int(row["track_no"]))
-    info = track_info or {}
     return {
         "fps": fps,
         "frames": [[frame, frames[frame]] for frame in sorted(frames)],
         "tracks": {str(no): info.get(no, {"label": f"#{no}"}) for no in sorted(seen)},
         "ball": ball_window(storage, video, from_s=from_s, to_s=to_s),
     }
+
+
+def is_player(track_info: dict[int, dict], track_no: int) -> bool:
+    """True unless the track is known and marked as off the court (see ``track_info``).
+
+    DE: True, außer der Track ist bekannt und als außerhalb des Feldes markiert.
+    """
+    return bool(track_info.get(track_no, {}).get("player", True))
 
 
 def ball_window(storage: Storage, video: Video, *, from_s: float, to_s: float) -> list[list]:
@@ -108,8 +121,13 @@ def positions_window(
     to_s: float,
     track_info: dict[int, dict] | None = None,
     edits: list[dict] | None = None,
+    all_people: bool = False,
 ) -> dict | None:
-    """Court-metre positions for a time window (for the minimap)."""
+    """Court-metre positions for a time window (for the minimap).
+
+    Unless ``all_people``, tracks marked as not a player are left out (as in ``overlay``).
+    DE: Ohne ``all_people`` fehlen Tracks, die nicht als Spieler gelten (wie ``overlay``).
+    """
     path = storage.path_for(f"{video.storage_dir}/positions.parquet")
     if not path.exists():
         return None
@@ -136,6 +154,12 @@ def positions_window(
                 **(info.get(no, {}) if no is not None else {}),
             }
             tracks[track_id].setdefault("label", f"#{track_id}")
+    if not all_people:
+        off = {tid for tid, meta in tracks.items() if meta.get("player") is False}
+        if off:
+            for frame in list(frames):
+                frames[frame] = [r for r in frames[frame] if r[0] not in off]
+            tracks = {tid: meta for tid, meta in tracks.items() if tid not in off}
     return {
         "fps": video.fps or 25.0,
         "frames": [[frame, frames[frame]] for frame in sorted(frames)],
