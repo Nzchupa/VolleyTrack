@@ -33,6 +33,11 @@ gpu = [
     "torchvision",
     "ultralytics>=8.3",
 ]
+# Cloud processing on Modal (D39) — installed with `uv sync --extra cloud`. Only the client
+# SDK; the GPU models run in Modal's container, not here.
+cloud = [
+    "modal>=1.0",
+]
 
 [dependency-groups]
 dev = [

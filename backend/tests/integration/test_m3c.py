@@ -888,3 +888,33 @@ def test_anchors_need_calibration(api, sample_video) -> None:
         f"/api/videos/{video_id}/anchors/0", json={"anchors": [{"x_px": 1, "y_px": 1}]}
     )
     assert response.status_code == 409
+
+
+def test_cloud_preset_checks_and_estimate(api, sample_video, monkeypatch) -> None:
+    """Unknown presets are rejected; the cloud one needs Modal; the estimate is owner-scoped.
+
+    DE: Unbekannte Presets abgelehnt; Cloud braucht Modal; Schätzung nur für Besitzer.
+    """
+    from volleytrack.services import cloud as cloud_service
+
+    client = api.client
+    _, video_id = _seed(api, sample_video)
+
+    bad = client.post(f"/api/videos/{video_id}/process", json={"preset": "turbo"})
+    assert bad.status_code == 422
+
+    monkeypatch.setattr(
+        cloud_service,
+        "cloud_status",
+        lambda: {"installed": True, "configured": False, "ready": False,
+                 "problem": "token_missing", "gpu": "L4"},
+    )  # fmt: skip
+    blocked = client.post(f"/api/videos/{video_id}/process", json={"preset": "cloud"})
+    assert blocked.status_code == 409
+    assert "token_missing" in blocked.json()["detail"]
+
+    body = client.get(f"/api/videos/{video_id}/cloud-estimate").json()
+    assert body["status"]["problem"] == "token_missing"
+    assert body["estimate"]["gpu"] == "L4"
+    assert body["estimate"]["passes"][0] == "person"
+    assert client.get("/api/videos/nope/cloud-estimate").status_code == 404

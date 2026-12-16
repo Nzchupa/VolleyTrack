@@ -71,6 +71,13 @@ class DetectionPreset:
     # Second pass on an enlarged crop of the far half (needs a calibration, SPEC §5.4).
     # DE: Zweiter Durchlauf auf einem vergrößerten Ausschnitt der hinteren Hälfte.
     far_crop: bool = False
+    # Enlargement and size cap of the far-half crop (cloud GPUs afford more pixels).
+    # DE: Vergrößerung und Obergrenze des Ausschnitts (Cloud-GPUs schaffen mehr Pixel).
+    far_crop_zoom: float = 1.6
+    far_crop_max: int = 1440
+    # Runs on a rented GPU through Modal instead of the local one (D39).
+    # DE: Läuft auf einer gemieteten GPU über Modal statt lokal (D39).
+    cloud: bool = False
 
 
 # YOLO11 pose models: one pass gives the person box and 17 body keypoints (D30).
@@ -79,6 +86,19 @@ PRESETS: dict[str, DetectionPreset] = {
     "fast": DetectionPreset(model="yolo11n-pose.pt", imgsz=960, stride=2),
     "balanced": DetectionPreset(model="yolo11s-pose.pt", imgsz=1280, stride=1, far_crop=True),
     "accurate": DetectionPreset(model="yolo11m-pose.pt", imgsz=1280, stride=1, far_crop=True),
+    # Largest pose model at full proxy width plus a stronger far-half zoom; too heavy for
+    # the 6 GB laptop GPU, so it only runs in the cloud.
+    # DE: Größtes Pose-Modell in voller Proxy-Breite plus stärkerer Zoom der hinteren
+    # Hälfte; zu schwer für die 6-GB-GPU, daher nur in der Cloud.
+    "cloud": DetectionPreset(
+        model="yolo11x-pose.pt",
+        imgsz=1920,
+        stride=1,
+        far_crop=True,
+        far_crop_zoom=2.0,
+        far_crop_max=1920,
+        cloud=True,
+    ),
 }
 
 # The far-half crop is enlarged about this much by the model's input size, within limits.
@@ -87,11 +107,16 @@ FAR_CROP_ZOOM = 1.6
 FAR_CROP_IMGSZ_RANGE = (640, 1440)
 
 
-def far_crop_imgsz(crop: tuple[int, int, int, int]) -> int:
-    """Model input size for a crop: ``FAR_CROP_ZOOM`` × its long side, multiple of 32."""
+def far_crop_imgsz(
+    crop: tuple[int, int, int, int],
+    *,
+    zoom: float = FAR_CROP_ZOOM,
+    max_size: int = FAR_CROP_IMGSZ_RANGE[1],
+) -> int:
+    """Model input size for a crop: ``zoom`` × its long side, multiple of 32."""
     long_side = max(crop[2] - crop[0], crop[3] - crop[1])
-    size = int(round(FAR_CROP_ZOOM * long_side / 32.0)) * 32
-    return max(FAR_CROP_IMGSZ_RANGE[0], min(FAR_CROP_IMGSZ_RANGE[1], size))
+    size = int(round(zoom * long_side / 32.0)) * 32
+    return max(FAR_CROP_IMGSZ_RANGE[0], min(max_size, size))
 
 
 def _iou(a: np.ndarray, b: np.ndarray) -> np.ndarray:

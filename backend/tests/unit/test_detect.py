@@ -23,7 +23,9 @@ from volleytrack.cv.detect import (
 
 
 def test_presets_table() -> None:
-    assert set(PRESETS) == {"fast", "balanced", "accurate"}
+    assert set(PRESETS) == {"fast", "balanced", "accurate", "cloud"}
+    assert [name for name, cfg in PRESETS.items() if cfg.cloud] == ["cloud"]
+    assert PRESETS["cloud"].model == "yolo11x-pose.pt"
     assert DEFAULT_PRESET == "balanced"
     assert PRESETS["balanced"].model == "yolo11s-pose.pt"
     assert PRESETS["fast"].stride == 2
@@ -227,6 +229,7 @@ def test_crop_detector_merges_far_boxes_and_prefers_the_crop() -> None:
     assert float(far[4]) == pytest.approx(0.6)  # the crop version replaced the full one
     assert float(out.keypoints[1:, :, 1].min()) >= 200  # keypoints moved to frame space
     assert far_crop_imgsz((800, 200, 1400, 500)) == 960
+    assert far_crop_imgsz((800, 200, 1400, 500), zoom=2.0, max_size=1920) == 1216
 
 
 def test_crop_detector_keeps_crop_keypoints_when_full_frame_is_empty() -> None:

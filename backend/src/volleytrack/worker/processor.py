@@ -11,6 +11,7 @@ import logging
 import time
 from collections import defaultdict
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
@@ -28,6 +29,7 @@ from volleytrack.cv.camera_motion import CameraMotionSegment, detect_camera_moti
 from volleytrack.cv.detect import (
     PRESETS,
     CropDetector,
+    DetectionSummary,
     Detector,
     UltralyticsDetector,
     detect_video,
@@ -77,6 +79,30 @@ from volleytrack.services import video_export as video_export_service
 from volleytrack.services.videos import original_key
 
 logger = logging.getLogger("volleytrack.worker")
+
+
+@dataclass(frozen=True)
+class DetectPlan:
+    """What a person pass runs with (DE: Womit ein Personen-Durchlauf läuft)."""
+
+    preset: str
+    model: str
+    imgsz: int
+    stride: int
+    crop: tuple[int, int, int, int] | None
+    crop_imgsz: int | None
+    model_label: str  # stored in the checkpoint; a resume needs the same label
+
+
+@dataclass(frozen=True)
+class BallPlan:
+    """What a ball pass runs with (DE: Womit ein Ball-Durchlauf läuft)."""
+
+    model: str
+    own_weights: bool
+    class_id: int | None
+    imgsz: int
+    preset_label: str
 
 
 class JobCancelled(Exception):
@@ -233,9 +259,35 @@ class LocalGPUProcessor:
         meta = ffprobe(self._path(video, "proxy.mp4"))
         return far_court_crop(np.array(calibration.homography), meta.width, meta.height)
 
-    def _process_detect(self, db: Session, job: Job, video: Video) -> None:
-        preset = job.preset or "balanced"
+    def _detect_plan(self, db: Session, video: Video, preset: str) -> DetectPlan:
+        """Model, sizes and far-half crop of a person pass (shared by local and cloud).
+
+        DE: Modell, Größen und Ausschnitt eines Personen-Durchlaufs (lokal und Cloud).
+        """
         cfg = PRESETS[preset]
+        crop = self._far_crop(db, video) if cfg.far_crop else None
+        crop_imgsz = (
+            far_crop_imgsz(crop, zoom=cfg.far_crop_zoom, max_size=cfg.far_crop_max)
+            if crop is not None
+            else None
+        )
+        model_label = cfg.model
+        if crop is not None:
+            # The crop is part of the config: a resume must not mix passes with and without it.
+            # DE: Der Ausschnitt gehört zur Konfiguration; kein Fortsetzen über Varianten hinweg.
+            model_label = f"{cfg.model}+far{list(crop)}@{crop_imgsz}"
+        return DetectPlan(
+            preset=preset,
+            model=cfg.model,
+            imgsz=cfg.imgsz,
+            stride=cfg.stride,
+            crop=crop,
+            crop_imgsz=crop_imgsz,
+            model_label=model_label,
+        )
+
+    def _process_detect(self, db: Session, job: Job, video: Video) -> None:
+        plan = self._detect_plan(db, video, job.preset or "balanced")
         job.stage = "detecting"
 
         def progress(frames_done: int, total: int) -> None:
@@ -246,26 +298,32 @@ class LocalGPUProcessor:
             job.stage = f"detecting {frames_done}/{total}"
             db.commit()
 
-        detector: Detector = UltralyticsDetector(model_name=cfg.model, imgsz=cfg.imgsz)
-        model_label = cfg.model
-        crop = self._far_crop(db, video) if cfg.far_crop else None
-        if crop is not None:
-            crop_imgsz = far_crop_imgsz(crop)
+        detector: Detector = UltralyticsDetector(model_name=plan.model, imgsz=plan.imgsz)
+        if plan.crop is not None and plan.crop_imgsz is not None:
             detector = CropDetector(
-                detector, UltralyticsDetector(model_name=cfg.model, imgsz=crop_imgsz), crop
+                detector,
+                UltralyticsDetector(model_name=plan.model, imgsz=plan.crop_imgsz),
+                plan.crop,
             )
-            # The crop is part of the config: a resume must not mix passes with and without it.
-            # DE: Der Ausschnitt gehört zur Konfiguration; kein Fortsetzen über Varianten hinweg.
-            model_label = f"{cfg.model}+far{list(crop)}@{crop_imgsz}"
         summary = detect_video(
             self._path(video, "proxy.mp4"),
             self._path(video, "detections"),
             detector,
-            stride=cfg.stride,
-            preset=preset,
-            model=model_label,
+            stride=plan.stride,
+            preset=plan.preset,
+            model=plan.model_label,
             progress_callback=progress,
         )
+        self._finish_detect(job, video, summary, plan.crop)
+
+    @staticmethod
+    def _finish_detect(
+        job: Job,
+        video: Video,
+        summary: DetectionSummary,
+        crop: tuple[int, int, int, int] | None,
+        where: str = "",
+    ) -> None:
         # Never report an empty pass as done: tracking would fail on it later.
         # DE: Einen leeren Lauf nie als fertig melden, sonst scheitert das Tracking.
         if summary.frames_done == 0:
@@ -277,11 +335,32 @@ class LocalGPUProcessor:
         resumed = f", {summary.frames_resumed} resumed" if summary.frames_resumed else ""
         far = f", far half {crop[2] - crop[0]}x{crop[3] - crop[1]} px" if crop else ""
         job.stage = (
-            f"{summary.frames_done} frames{resumed} @ {summary.processing_fps:.1f} fps, "
+            f"{where}{summary.frames_done} frames{resumed} @ {summary.processing_fps:.1f} fps, "
             f"{summary.detections} boxes{far}"
         )
         job.progress = 1.0
         video.status = "processing"
+
+    @staticmethod
+    def _ball_plan(preset: str) -> BallPlan:
+        """Weights, class and size of a ball pass; own fine-tuned weights win (SPEC §5.4b).
+
+        DE: Gewichte, Klasse und Größe eines Ball-Durchlaufs; eigene Gewichte haben Vorrang.
+        """
+        settings = get_settings()
+        cfg = ball_cv.BALL_PRESETS[preset]
+        own_weights = bool(settings.BALL_MODEL)
+        class_id = settings.BALL_CLASS_ID if own_weights else ball_cv.COCO_SPORTS_BALL
+        imgsz = settings.BALL_IMGSZ or cfg.imgsz
+        return BallPlan(
+            model=settings.BALL_MODEL if own_weights else cfg.model,
+            own_weights=own_weights,
+            class_id=class_id,
+            imgsz=imgsz,
+            # Resume only with the same weights, class and size.
+            # DE: Nur mit gleichen Gewichten, Klasse und Größe fortsetzen.
+            preset_label=f"ball-{preset}-{class_id}-{imgsz}",
+        )
 
     def _process_ball(self, db: Session, job: Job, video: Video) -> None:
         """Ball pass: raw candidates (resumable, immutable) → derived ball_track.parquet.
@@ -290,29 +369,27 @@ class LocalGPUProcessor:
         DE: Ball-Durchlauf: Rohkandidaten (fortsetzbar, unveränderlich) → abgeleitete
         ball_track.parquet. Kein Ball gefunden ist kein Fehler.
         """
-        settings = get_settings()
-        if not settings.BALL_ENABLED:
+        if not get_settings().BALL_ENABLED:
             job.stage = "skipped (BALL_ENABLED=false)"
             return
-        preset = job.preset or "balanced"
-        cfg = ball_cv.BALL_PRESETS[preset]
-        own_weights = bool(settings.BALL_MODEL)
-        model = settings.BALL_MODEL if own_weights else cfg.model
-        class_id = settings.BALL_CLASS_ID if own_weights else ball_cv.COCO_SPORTS_BALL
-        imgsz = settings.BALL_IMGSZ or cfg.imgsz
-        detector = ball_cv.UltralyticsBallDetector(model_name=model, imgsz=imgsz, class_id=class_id)
-        candidates_dir = self._path(video, "ball_detections")
+        plan = self._ball_plan(job.preset or "balanced")
+        detector = ball_cv.UltralyticsBallDetector(
+            model_name=plan.model, imgsz=plan.imgsz, class_id=plan.class_id
+        )
         summary = detect_video(
             self._path(video, "proxy.mp4"),
-            candidates_dir,
+            self._path(video, "ball_detections"),
             detector,
             stride=1,
-            # Resume only with the same weights, class and size.
-            # DE: Nur mit gleichen Gewichten, Klasse und Größe fortsetzen.
-            preset=f"ball-{preset}-{class_id}-{imgsz}",
-            model=model,
+            preset=plan.preset_label,
+            model=plan.model,
             progress_callback=self._stage_progress(db, job, "ball", 0.0, 0.95),
         )
+        self._finish_ball(db, job, video, summary)
+
+    def _finish_ball(
+        self, db: Session, job: Job, video: Video, summary: DetectionSummary, where: str = ""
+    ) -> None:
         if summary.frames_done == 0:
             raise ValueError("ball pass decoded no frames from the proxy video")
         self._stage_progress(db, job, "ball trajectory", 0.95, 1.0)
@@ -320,7 +397,7 @@ class LocalGPUProcessor:
         seen = sum(1 for row in track if not row["interpolated"])
         share = seen / summary.frames_done
         job.stage = (
-            f"ball in {seen}/{summary.frames_done} frames ({share:.0%}) "
+            f"{where}ball in {seen}/{summary.frames_done} frames ({share:.0%}) "
             f"@ {summary.processing_fps:.1f} fps"
         )
 

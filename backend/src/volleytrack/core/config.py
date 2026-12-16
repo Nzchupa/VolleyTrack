@@ -44,6 +44,11 @@ class Settings(BaseSettings):
     BALL_CLASS_ID: int = 0
     BALL_IMGSZ: int = 0  # 0 = size of the preset
 
+    # Cloud preset on Modal (D39). The token is read by Modal from ~/.modal.toml
+    # (`modal setup`), never from this file. GPU: T4, L4, A10, L40S, A100-40GB, A100-80GB.
+    # DE: Cloud-Preset auf Modal. Das Token liest Modal aus ~/.modal.toml, nie von hier.
+    MODAL_GPU: str = "L4"
+
     @property
     def is_local_mode(self) -> bool:
         """True when running as the single-user local app.
