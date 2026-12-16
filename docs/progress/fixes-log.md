@@ -198,7 +198,7 @@ with "Перенести в слот" in the editor; substitutions are not detec
 Seen on the test clip (corner camera, both teams in black): the player and the MP4 export drew
 all raw tracks (bench, spectators), every player landed in one team (A1…A13), no auto rallies.
 - Play area tighter (sides 1 m, ends 4 m); tracks seated in ≥ 60 % of judgeable frames dropped.
-- Teams by side of the net; near team from calibration ("Команда ближче до камери"), else from
+- Teams by side of the net; near team from calibration ("Команда на ближньому боці"), else from
   colours; a clearly different colour still wins (side switch). Only the event's two teams.
   Colours are sampled for kept tracks only (shorter "team colours" stage).
 - More overlapping slots than capacity → keep those with the most time on the court.
