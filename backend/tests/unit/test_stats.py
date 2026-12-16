@@ -105,3 +105,27 @@ def test_compute_stats_groups_unassigned_tracks_by_slot() -> None:
     assert list(result["players"]) == ["slot:A3"]
     player = result["players"]["slot:A3"]
     assert player["label"] == "A3" and player["track_ids"] == ["1", "2"]
+
+
+def test_estimated_positions_count_for_distance_but_not_top_speed() -> None:
+    from volleytrack.cv.stats import player_stats
+
+    base = [
+        {"frame_idx": f, "x_m": 0.04 * f, "y_m": 0.0, "speed_mps": 1.0, "visible": True}
+        for f in range(50)
+    ]
+    guessed = [
+        {
+            "frame_idx": f,
+            "x_m": 2.0 + 0.3 * (f - 50),
+            "y_m": 0.0,
+            "speed_mps": 7.5,
+            "visible": True,
+            "estimated": True,
+        }
+        for f in range(50, 75)
+    ]
+    stats = player_stats(base + guessed, fps=25.0)
+    assert stats["max_speed_mps"] < 1.5
+    assert stats["sprints"] == 0
+    assert stats["distance_m"] > 7.0  # the estimated stretch is still walked

@@ -20,6 +20,7 @@ export default {
           DEFAULT: 'var(--surface-2)',
           foreground: 'var(--text)',
         },
+        warning: 'var(--warning)',
         destructive: {
           DEFAULT: 'var(--danger)',
           foreground: '#ffffff',

@@ -87,7 +87,11 @@ def player_stats(positions: list[dict], *, fps: float) -> dict:
     avg_speed_mps = distance_m / visible_s if visible_s > 0 else 0.0
     distance_per_min = distance_m / (visible_s / 60.0) if visible_s > 0 else 0.0
 
-    speeds = np.array([p["speed_mps"] for p in valid], dtype=np.float64)
+    # Estimated stretches (player hidden, path guessed) count for distance and time, but
+    # never for top speed or sprints: a guess must not set a record.
+    # DE: Geschätzte Abschnitte zählen für Distanz und Zeit, nie für Höchsttempo/Sprints.
+    observed = [p for p in valid if not p.get("estimated")]
+    speeds = np.array([p["speed_mps"] for p in observed], dtype=np.float64)
     window = max(1, int(round(MAX_SPEED_WINDOW_S * fps)))
     if len(speeds) == 0:
         max_speed_mps = 0.0
@@ -103,7 +107,7 @@ def player_stats(positions: list[dict], *, fps: float) -> dict:
         "distance_per_min": distance_per_min,
         "avg_speed_mps": avg_speed_mps,
         "max_speed_mps": max_speed_mps,
-        "sprints": _count_sprints(valid, fps),
+        "sprints": _count_sprints(observed, fps),
         "zones_pct": zone_pct(valid),
     }
 

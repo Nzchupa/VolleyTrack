@@ -5,11 +5,23 @@ interface PlacedPoint {
   y_px: number
 }
 
+export interface FrameMarker {
+  x_px: number
+  y_px: number
+  label: string
+  // Far side of the net: drawn in the second colour.
+  far: boolean
+}
+
 interface FrameCanvasProps {
   src: string
   placedPoints: Record<string, PlacedPoint>
   selectedName: string | null
   lines?: number[][][]
+  // Players clicked on this frame (feet).
+  markers?: FrameMarker[]
+  // Any click places (players mode), not only when a court point is selected.
+  clickable?: boolean
   onPlace: (x_px: number, y_px: number) => void
 }
 
@@ -23,7 +35,15 @@ function cssVar(name: string): string {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim()
 }
 
-export function FrameCanvas({ src, placedPoints, selectedName, lines, onPlace }: FrameCanvasProps) {
+export function FrameCanvas({
+  src,
+  placedPoints,
+  selectedName,
+  lines,
+  markers,
+  clickable = false,
+  onPlace,
+}: FrameCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [image, setImage] = useState<HTMLImageElement | null>(null)
   const [transform, setTransform] = useState<Transform>({ scale: 1, ox: 0, oy: 0 })
@@ -87,8 +107,27 @@ export function FrameCanvas({ src, placedPoints, selectedName, lines, onPlace }:
       ctx.lineTo(b[0], b[1])
       ctx.stroke()
     }
+    for (const marker of markers ?? []) {
+      // Ring at the feet and the label above it, readable at any zoom.
+      const colour = cssVar(marker.far ? '--warning' : '--accent')
+      const r = 9 / transform.scale
+      const labelY = marker.y_px - r - 4 / transform.scale
+      ctx.strokeStyle = colour
+      ctx.lineWidth = 3 / transform.scale
+      ctx.beginPath()
+      ctx.arc(marker.x_px, marker.y_px, r, 0, Math.PI * 2)
+      ctx.stroke()
+      ctx.font = `bold ${14 / transform.scale}px system-ui, sans-serif`
+      ctx.textAlign = 'center'
+      ctx.lineWidth = 4 / transform.scale
+      ctx.strokeStyle = cssVar('--bg')
+      ctx.strokeText(marker.label, marker.x_px, labelY)
+      ctx.fillStyle = colour
+      ctx.fillText(marker.label, marker.x_px, labelY)
+      ctx.textAlign = 'start'
+    }
     ctx.restore()
-  }, [image, transform, placedPoints, lines])
+  }, [image, transform, placedPoints, lines, markers])
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -142,7 +181,7 @@ export function FrameCanvas({ src, placedPoints, selectedName, lines, onPlace }:
     if (!dragRef.current) {
       return
     }
-    if (!dragRef.current.moved && selectedName) {
+    if (!dragRef.current.moved && (selectedName || clickable)) {
       const rect = canvasRef.current!.getBoundingClientRect()
       const mx = event.clientX - rect.left
       const my = event.clientY - rect.top

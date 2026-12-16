@@ -23,6 +23,7 @@ from sqlalchemy.orm.exc import StaleDataError
 from volleytrack.core.config import get_settings
 from volleytrack.core.storage import Storage
 from volleytrack.cv import ball as ball_cv
+from volleytrack.cv.anchors import MATCH_WINDOW_S, Anchor, match_anchors_to_tracks
 from volleytrack.cv.camera_motion import CameraMotionSegment, detect_camera_motion
 from volleytrack.cv.detect import (
     PRESETS,
@@ -38,8 +39,11 @@ from volleytrack.cv.ingest import extract_thumb, ffprobe, transcode_proxy
 from volleytrack.cv.postprocess import (
     apply_edits,
     compute_positions,
+    estimated_boxes,
+    fill_identity_gaps,
     filter_tracks,
     foot_points,
+    write_estimated_boxes,
     write_positions,
 )
 from volleytrack.cv.rallies import activity_signal, base_track_no, detect_rallies, serving_teams
@@ -63,6 +67,7 @@ from volleytrack.db.models import (
     Video,
     utcnow,
 )
+from volleytrack.services import anchors as anchors_service
 from volleytrack.services import identities as identities_service
 from volleytrack.services import jobs as jobs_service
 from volleytrack.services import rallies as rallies_service
@@ -371,11 +376,18 @@ class LocalGPUProcessor:
         job.stage = "tracking"
         stride = PRESETS[job.preset or "balanced"].stride
         frame_rate = (video.fps or 25.0) / stride
+        # Players clicked at calibration / set start help their tracks start (SPEC §5.6c).
+        # DE: Angeklickte Spieler helfen ihren Tracks beim Start.
+        anchors = [
+            Anchor(key=a.id, frame_idx=a.frame_idx, x_px=a.x_px, y_px=a.y_px)
+            for a in anchors_service.video_anchors(db, video)
+        ]
         track_video(
             self._path(video, "detections"),
             self._path(video, "tracks_raw.parquet"),
             frame_rate=frame_rate,
             stride=stride,
+            anchors=anchors,
         )
 
     def _process_postprocess(self, db: Session, job: Job, video: Video) -> None:
@@ -412,7 +424,6 @@ class LocalGPUProcessor:
             fps=fps,
             camera_motion_segments=segments,
         )
-        write_positions(positions, self._path(video, "positions.parquet"))
         tracks_service.populate_tracks(
             db, video, self.storage, hidden_track_nos=set(filtered.hidden_track_nos)
         )
@@ -427,9 +438,55 @@ class LocalGPUProcessor:
         # Stitch tracklets into stable player slots (needs the team of each track).
         # DE: Tracklets zu stabilen Spieler-Slots verbinden (braucht das Team je Track).
         self._stage_progress(db, job, "player identities", 0.98, 1.0)
+        anchors = anchors_service.video_anchors(db, video)
+        matches = match_anchors_to_tracks(
+            filtered.kept_rows,
+            [Anchor(key=a.id, frame_idx=a.frame_idx, x_px=a.x_px, y_px=a.y_px) for a in anchors],
+            window_frames=max(1, round(MATCH_WINDOW_S * fps)),
+        )
+        anchor_by_id = {a.id: a for a in anchors}
+        # A clicked player's team is the one clicked, whatever the jersey colour says.
+        # DE: Das Team eines angeklickten Spielers ist das angeklickte, egal welche Farbe.
+        clicked_team = {
+            no: anchor_by_id[key].team_id
+            for key, no in matches.items()
+            if anchor_by_id[key].team_id
+        }
+        for track in db.scalars(select(Track).where(Track.video_id == video.id)):
+            if track.track_no in clicked_team:
+                track.team_id = clicked_team[track.track_no]
+                track.team_confidence = 1.0
         db.flush()
         identities_service.compute_identities(
-            db, video, self.storage, filtered.kept_rows, homography
+            db,
+            video,
+            self.storage,
+            filtered.kept_rows,
+            homography,
+            pins={no: f"{anchor_by_id[key].frame_idx}:{key}" for key, no in matches.items()},
+            pin_sides={no: anchor_by_id[key].side for key, no in matches.items()},
+        )
+        # With the owner's slot edits on top (the numbers follow the edited slots).
+        # DE: Mit den Slot-Edits des Besitzers (Nummern folgen den bearbeiteten Slots).
+        identities = identities_service.load_identities(db, self.storage, video)
+        anchors_service.resolve_player_numbers(db, video, anchors, matches, identities)
+
+        # Bridge longer gaps of one player with an estimate (flagged, not in top speed).
+        # DE: Längere Lücken eines Spielers geschätzt überbrücken (markiert).
+        group_of: dict[str, str] = {}
+        for track_id in {p["track_id"] for p in positions}:
+            raw_no = identities_service.resolve_track_no(track_id, edits)
+            slot = identities.get(raw_no) if raw_no is not None else None
+            if slot:
+                group_of[track_id] = f"slot:{slot}"
+        estimates = fill_identity_gaps(positions, group_of, fps=fps, visible_polygon=polygon)
+        write_positions(positions + estimates, self._path(video, "positions.parquet"))
+        boxes = estimated_boxes(estimates, edited, homography)
+        for box in boxes:
+            box["track_no"] = identities_service.resolve_track_no(box.pop("track_id"), edits)
+        write_estimated_boxes(
+            [b for b in boxes if b["track_no"] is not None],
+            self._path(video, "estimated_boxes.parquet"),
         )
         # Rebuild the ball now that people off the court are known (cheap, no detection).
         # DE: Ball neu ableiten, jetzt da Personen außerhalb des Feldes bekannt sind.

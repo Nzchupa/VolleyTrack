@@ -49,8 +49,23 @@ POSITIONS_SCHEMA = pa.schema(
         ("speed_mps", pa.float32()),
         ("visible", pa.bool_()),
         ("interpolated", pa.bool_()),
+        # Bridged across a longer gap (player hidden or out of the picture): an estimate,
+        # left out of max speed and sprints.
+        # DE: Über eine längere Lücke überbrückt (Spieler verdeckt/außerhalb): eine
+        # Schätzung, zählt nicht für Höchstgeschwindigkeit und Sprints.
+        ("estimated", pa.bool_()),
     ]
 )
+
+# Gaps of one player (same slot, or same track) up to this long are bridged by an
+# estimate; longer ones stay empty.
+# DE: Lücken eines Spielers (gleicher Slot oder Track) bis zu dieser Länge werden
+# geschätzt überbrückt; längere bleiben leer.
+ESTIMATE_GAP_S = 4.0
+# The end velocities of a bridge are fitted over this window and capped (foot jitter).
+# DE: Endgeschwindigkeiten einer Brücke über dieses Fenster geschätzt und begrenzt.
+ESTIMATE_VELOCITY_WINDOW_S = 0.4
+ESTIMATE_MAX_SPEED_MPS = 6.0
 
 
 def foot_points(rows, homography: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -322,13 +337,227 @@ def compute_positions(
                         "speed_mps": speed,
                         "visible": visible,
                         "interpolated": full_interp[i],
+                        "estimated": False,
                     }
                 )
     return positions
 
 
+def _end_velocity(rows: list[dict], fps: float, *, at_end: bool) -> np.ndarray:
+    """Velocity (m/s) over the last/first ``ESTIMATE_VELOCITY_WINDOW_S`` of ``rows``.
+
+    DE: Geschwindigkeit (m/s) über das letzte/erste Zeitfenster von ``rows``.
+    """
+    window = max(2, int(round(ESTIMATE_VELOCITY_WINDOW_S * fps)))
+    part = rows[-window:] if at_end else rows[:window]
+    if len(part) < 2:
+        return np.zeros(2)
+    dt = (int(part[-1]["frame_idx"]) - int(part[0]["frame_idx"])) / fps
+    if dt <= 0:
+        return np.zeros(2)
+    v = np.array(
+        [
+            (float(part[-1]["x_m"]) - float(part[0]["x_m"])) / dt,
+            (float(part[-1]["y_m"]) - float(part[0]["y_m"])) / dt,
+        ]
+    )
+    speed = float(np.hypot(*v))
+    if speed > ESTIMATE_MAX_SPEED_MPS:
+        v *= ESTIMATE_MAX_SPEED_MPS / speed
+    return v
+
+
+def fill_identity_gaps(
+    positions: list[dict],
+    group_of: dict[str, str],
+    *,
+    fps: float,
+    visible_polygon: np.ndarray,
+    max_gap_s: float = ESTIMATE_GAP_S,
+) -> list[dict]:
+    """Estimate positions where one player was lost for up to ``max_gap_s``.
+
+    ``group_of`` maps a track id to its player slot (tracks without a slot are their own
+    group). Between the last sample before a gap and the first after it, a cubic Hermite
+    curve keeps the speed and direction the player had at both ends (constant velocity
+    that bends to where the player is found again), clamped to the play area. Returns only
+    the new rows (``interpolated`` and ``estimated`` True, ``track_id`` of the track
+    before the gap); the input is not modified. A player lost and never found again gets
+    nothing: where he went is unknown.
+    DE: Positionen schätzen, wo ein Spieler bis zu ``max_gap_s`` verloren war. Eine kubische
+    Hermite-Kurve hält Tempo und Richtung an beiden Enden (konstante Geschwindigkeit, die
+    zum Wiederfund-Punkt biegt), begrenzt auf den Spielbereich. Liefert nur neue Zeilen.
+    """
+    by_group: dict[str, list[dict]] = defaultdict(list)
+    for row in positions:
+        by_group[group_of.get(row["track_id"], f"track:{row['track_id']}")].append(row)
+
+    max_gap_frames = int(round(max_gap_s * fps))
+    out: list[dict] = []
+    for rows in by_group.values():
+        rows.sort(key=lambda r: int(r["frame_idx"]))
+        # One sample per frame (tracks of one slot may overlap briefly).
+        # DE: Ein Sample pro Frame (Tracks eines Slots können sich kurz überlappen).
+        unique: list[dict] = []
+        for row in rows:
+            if unique and int(unique[-1]["frame_idx"]) == int(row["frame_idx"]):
+                continue
+            unique.append(row)
+        for k in range(len(unique) - 1):
+            a, b = unique[k], unique[k + 1]
+            fa, fb = int(a["frame_idx"]), int(b["frame_idx"])
+            if fb - fa <= 1 or fb - fa - 1 > max_gap_frames:
+                continue
+            before = [r for r in unique[max(0, k - 60) : k + 1] if r["track_id"] == a["track_id"]]
+            after = [r for r in unique[k + 1 : k + 61] if r["track_id"] == b["track_id"]]
+            p0 = np.array([float(a["x_m"]), float(a["y_m"])])
+            p1 = np.array([float(b["x_m"]), float(b["y_m"])])
+            v0 = _end_velocity(before, fps, at_end=True)
+            v1 = _end_velocity(after, fps, at_end=False)
+            duration = (fb - fa) / fps
+            prev = p0
+            for f in range(fa + 1, fb):
+                s = (f - fa) / (fb - fa)
+                h00 = 2 * s**3 - 3 * s**2 + 1
+                h10 = s**3 - 2 * s**2 + s
+                h01 = -2 * s**3 + 3 * s**2
+                h11 = s**3 - s**2
+                p = h00 * p0 + h10 * duration * v0 + h01 * p1 + h11 * duration * v1
+                p = np.array(
+                    [
+                        min(max(p[0], PLAY_AREA[0]), PLAY_AREA[1]),
+                        min(max(p[1], PLAY_AREA[2]), PLAY_AREA[3]),
+                    ]
+                )
+                speed = float(np.hypot(*(p - prev))) * fps
+                prev = p
+                out.append(
+                    {
+                        "frame_idx": f,
+                        "t_s": f / fps,
+                        "track_id": a["track_id"],
+                        "x_m": float(p[0]),
+                        "y_m": float(p[1]),
+                        "speed_mps": speed,
+                        "visible": _visible_in_polygon(float(p[0]), float(p[1]), visible_polygon),
+                        "interpolated": True,
+                        "estimated": True,
+                    }
+                )
+    return out
+
+
+def estimated_boxes(estimates: list[dict], rows: list[dict], homography: np.ndarray) -> list[dict]:
+    """Pixel boxes for estimated positions: the last seen box and pose, moved along.
+
+    The pose of a hidden player cannot be known, so the last detected box and keypoints
+    of the track before the gap are moved to the estimated foot point and scaled by the
+    perspective (size of one metre there vs. where last seen). ``rows`` are edited track
+    rows with ``track_id``; output rows carry the same ``track_id``.
+    DE: Pixelboxen für geschätzte Positionen: letzte gesehene Box und Pose, verschoben
+    zum geschätzten Fußpunkt und perspektivisch skaliert (die Pose ist unbekannt).
+    """
+    if not estimates:
+        return []
+    inverse = np.linalg.inv(homography)
+    by_track: dict[str, list[dict]] = defaultdict(list)
+    for row in rows:
+        by_track[row["track_id"]].append(row)
+    for track_rows in by_track.values():
+        track_rows.sort(key=lambda r: int(r["frame_idx"]))
+    frames_of = {tid: [int(r["frame_idx"]) for r in tr] for tid, tr in by_track.items()}
+
+    def metre_px(x_m: float, y_m: float) -> float:
+        pts = project_points(inverse, [[x_m - 0.5, y_m], [x_m + 0.5, y_m]])
+        return float(np.hypot(*(pts[1] - pts[0])))
+
+    out: list[dict] = []
+    for est in estimates:
+        track_rows = by_track.get(est["track_id"])
+        if not track_rows:
+            continue
+        idx = int(np.searchsorted(frames_of[est["track_id"]], int(est["frame_idx"]))) - 1
+        base = track_rows[max(idx, 0)]
+        bx, by = foot_point(base)
+        base_m = project_points(homography, [[bx, by]])[0]
+        tx, ty = project_points(inverse, [[est["x_m"], est["y_m"]]])[0]
+        ref = metre_px(float(base_m[0]), float(base_m[1]))
+        scale = metre_px(float(est["x_m"]), float(est["y_m"])) / ref if ref > 0 else 1.0
+        scale = min(max(scale, 0.5), 2.0)
+
+        def move(x: float, y: float) -> tuple[float, float]:
+            return tx + (x - bx) * scale, ty + (y - by) * scale  # noqa: B023
+
+        x1, y1 = move(float(base["x1"]), float(base["y1"]))
+        x2, y2 = move(float(base["x2"]), float(base["y2"]))
+        kp = None
+        if base.get("kp") is not None:
+            arr = np.asarray(base["kp"], dtype=np.float32).reshape(-1, 3).copy()
+            for i in range(len(arr)):
+                arr[i, 0], arr[i, 1] = move(float(arr[i, 0]), float(arr[i, 1]))
+            kp = arr.reshape(-1).tolist()
+        out.append(
+            {
+                "frame_idx": int(est["frame_idx"]),
+                "t_s": float(est["t_s"]),
+                "track_id": est["track_id"],
+                "x1": x1,
+                "y1": y1,
+                "x2": x2,
+                "y2": y2,
+                "kp": kp,
+            }
+        )
+    return out
+
+
+ESTIMATED_BOXES_SCHEMA = pa.schema(
+    [
+        ("frame_idx", pa.int32()),
+        ("t_s", pa.float64()),
+        ("track_no", pa.int32()),
+        ("x1", pa.float32()),
+        ("y1", pa.float32()),
+        ("x2", pa.float32()),
+        ("y2", pa.float32()),
+        ("kp", pa.list_(pa.float32(), 51)),
+    ]
+)
+
+
+def write_estimated_boxes(boxes: list[dict], path) -> None:
+    """Write ``estimated_boxes.parquet`` (derived, rewritten by every postprocess run).
+
+    DE: ``estimated_boxes.parquet`` schreiben (abgeleitet, jeder Lauf schreibt neu).
+    """
+    pq.write_table(pa.Table.from_pylist(boxes, schema=ESTIMATED_BOXES_SCHEMA), path)
+
+
+def read_estimated_boxes(path, *, from_s: float, to_s: float) -> list[dict]:
+    """Estimated boxes in a time window ([] when the file does not exist yet)."""
+    if not path.exists():
+        return []
+    return pq.read_table(path, filters=[("t_s", ">=", from_s), ("t_s", "<=", to_s)]).to_pylist()
+
+
+def merge_estimated(rows: list[dict], estimated: list[dict]) -> list[dict]:
+    """Add estimated boxes (``interpolated`` and ``estimated`` True) where a track has none.
+
+    DE: Geschätzte Boxen ergänzen, wo der Track in dem Frame keine Box hat.
+    """
+    have = {(int(r["track_no"]), int(r["frame_idx"])) for r in rows}
+    extra = [
+        {**r, "conf": 0.0, "interpolated": True, "estimated": True}
+        for r in estimated
+        if (int(r["track_no"]), int(r["frame_idx"])) not in have
+    ]
+    return rows + extra
+
+
 def write_positions(positions: list[dict], path) -> None:
     """Write positions to ``positions.parquet`` (SPEC §4.3)."""
+    for position in positions:
+        position.setdefault("estimated", False)
     table = pa.Table.from_pylist(positions, schema=POSITIONS_SCHEMA)
     pq.write_table(table, path)
 

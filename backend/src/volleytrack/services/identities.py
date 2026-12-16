@@ -52,13 +52,23 @@ def team_prefixes(db: Session, team_ids: set[str]) -> dict[str, str]:
 
 
 def compute_identities(
-    db: Session, video: Video, storage: Storage, rows: list[dict], homography: np.ndarray
+    db: Session,
+    video: Video,
+    storage: Storage,
+    rows: list[dict],
+    homography: np.ndarray,
+    *,
+    pins: dict[int, str] | None = None,
+    pin_sides: dict[int, str] | None = None,
 ) -> dict[int, str]:
     """Stitch the kept, visible tracks of ``video`` into slots and write ``identities.json``.
 
     ``rows`` are raw track rows after filtering (play area, min duration). Hidden tracks
-    (referees, deleted, merged away) are left out.
+    (referees, deleted, merged away) are left out. ``pins`` maps tracks matched to a
+    clicked player to that click ("frame:key"); ``pin_sides`` gives their side of the net
+    ("near"/"far"), used when the event has no teams.
     DE: Gefilterte, sichtbare Tracks zu Slots verbinden und ``identities.json`` schreiben.
+    ``pins``: Tracks, die einem angeklickten Spieler zugeordnet sind.
     """
     tracks = {t.track_no: t for t in db.scalars(select(Track).where(Track.video_id == video.id))}
     by_track: dict[int, list[dict]] = defaultdict(list)
@@ -84,13 +94,31 @@ def compute_identities(
         # No teams known (event without teams): split by side of the net, so there are
         # two groups of 6 (A near, B far) instead of one long "?" or A1–A14 list.
         # DE: Keine Teams bekannt: nach Netzseite trennen, zwei Gruppen à 6 (A nah, B fern).
+        sides = pin_sides or {}
         groups = {
-            no: SIDE_NEAR if float(np.median(xy[no][1])) < NET_Y_M else SIDE_FAR for no in by_track
+            no: (
+                f"side:{sides[no]}"
+                if no in sides
+                else SIDE_NEAR
+                if float(np.median(xy[no][1])) < NET_Y_M
+                else SIDE_FAR
+            )
+            for no in by_track
         }
         group_labels = {SIDE_NEAR: "A", SIDE_FAR: "B"}
         capacity = {SIDE_NEAR: TEAM_CAPACITY - 1, SIDE_FAR: TEAM_CAPACITY - 1}
+    # Room for every player clicked on one frame (e.g. a libero without its own colour).
+    # DE: Platz für alle auf einem Frame angeklickten Spieler (z. B. Libero ohne eigene Farbe).
+    per_frame: dict[tuple[str, str], int] = defaultdict(int)
+    for no, pin in (pins or {}).items():
+        if no in groups and groups[no]:
+            per_frame[(str(groups[no]), pin.split(":", 1)[0])] += 1
+    for (group, _frame), count in per_frame.items():
+        capacity[group] = max(capacity.get(group, TEAM_CAPACITY), count)
     tracklets = make_tracklets(by_track, xy, groups)
-    identities = stitch_identities(tracklets, group_labels=group_labels, capacity=capacity)
+    identities = stitch_identities(
+        tracklets, group_labels=group_labels, capacity=capacity, pins=pins
+    )
     _path(storage, video).write_text(
         json.dumps({str(no): label for no, label in sorted(identities.items())}, indent=1)
     )

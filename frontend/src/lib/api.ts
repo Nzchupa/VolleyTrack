@@ -271,7 +271,8 @@ export interface CalibrationInput {
   near_side_team_id?: string | null
 }
 
-// [track_id, x1, y1, x2, y2, interpolated (0/1), keypoints (34 ints, -1 = hidden; only with kp)]
+// [track_id, x1, y1, x2, y2, interpolated (0 seen, 1 filled gap, 2 estimated: player hidden,
+// last pose moved along), keypoints (34 ints, -1 = hidden; only with kp)]
 export type OverlayBox = [string, number, number, number, number, number?, (number[] | null)?]
 
 // Display info per track: label = jersey number, else slot (e.g. "A3"), else "#<raw no>".
@@ -529,6 +530,40 @@ export const calibrationApi = {
     request<Calibration>(`/videos/${videoId}/calibration/copy-from/${otherVideoId}`, {
       method: 'POST',
     }),
+}
+
+export interface PlayerAnchor {
+  id: string
+  frame_idx: number
+  x_px: number
+  y_px: number
+  x_m: number | null
+  y_m: number | null
+  side: 'near' | 'far'
+  team_id: string | null
+  number: number | null
+  libero: boolean
+  zone: number | null
+}
+
+export interface PlayerAnchorInput {
+  x_px: number
+  y_px: number
+  // null = team of the side of the net the click is on.
+  team_id: string | null
+  number: number | null
+  libero: boolean
+}
+
+export const anchorsApi = {
+  list: (videoId: string) => request<PlayerAnchor[]>(`/videos/${videoId}/anchors`),
+  save: (videoId: string, frameIdx: number, anchors: PlayerAnchorInput[]) =>
+    request<PlayerAnchor[]>(`/videos/${videoId}/anchors/${frameIdx}`, {
+      method: 'PUT',
+      body: JSON.stringify({ anchors }),
+    }),
+  remove: (videoId: string, frameIdx: number) =>
+    request<void>(`/videos/${videoId}/anchors/${frameIdx}`, { method: 'DELETE' }),
 }
 
 export interface Lineup {

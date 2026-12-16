@@ -153,3 +153,26 @@ def test_identity_edits_override_in_order() -> None:
         {"op": "identity", "track_no": 1, "identity": "A2"},
     ]
     assert apply_identity_edits({1: "A1", 2: "A1"}, edits) == {1: "A2", 2: "A1"}
+
+
+def test_clicked_players_never_share_a_slot() -> None:
+    # Two tracklets that would merge by capacity (no overlap, small jump) stay apart when
+    # each was clicked as a different player on the same anchor frame.
+    # DE: Zwei Tracklets, die über die Kapazität verschmelzen würden, bleiben getrennt,
+    # wenn sie auf demselben Anker-Frame als verschiedene Spieler angeklickt wurden.
+    a = Tracklet(1, "t", 0.0, 10.0, (3.0, 3.0), (3.0, 3.0))
+    b = Tracklet(2, "t", 30.0, 40.0, (3.5, 3.0), (3.5, 3.0))
+    merged = stitch_identities([a, b], group_labels={"t": "A"}, capacity={"t": 1})
+    assert merged[1] == merged[2]
+    pinned = stitch_identities(
+        [
+            Tracklet(1, "t", 0.0, 10.0, (3.0, 3.0), (3.0, 3.0)),
+            Tracklet(2, "t", 30.0, 40.0, (3.5, 3.0), (3.5, 3.0)),
+        ],
+        group_labels={"t": "A"},
+        capacity={"t": 1},
+        pins={1: "0:x", 2: "0:y"},
+    )
+    # Capacity 1 keeps one slot; both clicked, so the overflow one is dropped, never merged.
+    # DE: Kapazität 1 behält einen Slot; der überzählige fällt weg, wird nie verschmolzen.
+    assert len(set(pinned.values())) == 1 and len(pinned) == 1

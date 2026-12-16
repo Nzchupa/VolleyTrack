@@ -637,3 +637,102 @@ def test_detect_adds_far_half_crop_when_calibrated(factory, tmp_path, monkeypatc
     session.refresh(detect)
     assert "far half" in detect.stage
     session.close()
+
+
+def test_postprocess_uses_clicked_players_and_bridges_gaps(factory, tmp_path, sample_video) -> None:
+    # A player clicked with number 7 on frame 0 is lost for 1 s and found again by a new
+    # raw track: both tracks become one slot numbered 7, and the gap gets estimated
+    # positions (flagged) and moved boxes for the overlay.
+    # DE: Ein mit Nummer 7 angeklickter Spieler geht 1 s verloren und wird von einem
+    # neuen Roh-Track wiedergefunden: ein Slot mit Nummer 7, Lücke geschätzt (markiert).
+    import shutil
+
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    from volleytrack.core.storage import LocalStorage
+    from volleytrack.db.models import Calibration, Event, Player, PlayerAnchor, Team, Track
+    from volleytrack.worker.processor import LocalGPUProcessor
+
+    storage = LocalStorage(tmp_path / "storage")
+    session = factory()
+    video = session.scalar(select(Video))
+    user = session.scalar(select(User))
+    video.fps = 25.0
+    teams = []
+    for name, colour in (("A", "#FF0000"), ("B", "#0000FF")):
+        team = Team(owner_id=user.id, name=name, color_primary=colour)
+        session.add(team)
+        teams.append(team)
+    session.flush()
+    event = session.get(Event, video.event_id)
+    event.team_a_id, event.team_b_id = teams[0].id, teams[1].id
+    session.add(
+        Calibration(
+            video_id=video.id,
+            frame_idx=0,
+            points={},
+            homography=[[0.05, 0, 0], [0, 0.05, 0], [0, 0, 1]],
+            reprojection_error_px=0.0,
+            visible_polygon=[[0, 0], [9, 0], [9, 18], [0, 18]],
+            near_side_team_id=teams[0].id,
+        )
+    )
+    # Feet of track 1 at (55, 100) px = (2.75, 5) m.
+    # DE: Füße von Track 1 bei (55, 100) px = (2,75, 5) m.
+    session.add(
+        PlayerAnchor(
+            owner_id=user.id,
+            video_id=video.id,
+            frame_idx=0,
+            x_px=55.0,
+            y_px=99.0,
+            side="near",
+            team_id=teams[0].id,
+            number=7,
+        )
+    )
+    job = Job(owner_id=user.id, video_id=video.id, kind="postprocess", status="running")
+    session.add(job)
+    session.commit()
+    base = storage.path_for(video.storage_dir)
+    base.mkdir(parents=True)
+    shutil.copy(sample_video, base / "proxy.mp4")
+
+    def row(f: int, no: int, x: float) -> dict:
+        return {
+            "frame_idx": f,
+            "t_s": f / 25.0,
+            "track_no": no,
+            "x1": x,
+            "y1": 20.0,
+            "x2": x + 30.0,
+            "y2": 100.0,
+            "conf": 0.9,
+        }
+
+    rows = [row(f, 1, 40.0) for f in range(25)]
+    rows += [row(f, 3, 40.0 + 0.8 * (f - 24)) for f in range(50, 75)]  # same player, back
+    rows += [row(f, 2, 120.0) for f in range(75)]  # a teammate seen all along
+    rows.sort(key=lambda r: (r["frame_idx"], r["track_no"]))
+    pq.write_table(pa.Table.from_pylist(rows), base / "tracks_raw.parquet")
+
+    LocalGPUProcessor(storage).process(session, job)
+    session.close()
+
+    session = factory()
+    assert session.get(Job, job.id).status == "done", session.get(Job, job.id).error
+    identities = json.loads((base / "identities.json").read_text())
+    assert identities["1"] == identities["3"] != identities["2"]
+    tracks = {t.track_no: t for t in session.scalars(select(Track))}
+    seven = session.scalar(select(Player).where(Player.number == 7))
+    assert tracks[1].player_id == tracks[3].player_id == seven.id
+    assert tracks[2].player_id is None
+
+    positions = pq.read_table(base / "positions.parquet").to_pylist()
+    estimated = sorted(p["frame_idx"] for p in positions if p["estimated"])
+    assert estimated == list(range(25, 50))
+    boxes = pq.read_table(base / "estimated_boxes.parquet").to_pylist()
+    assert {b["track_no"] for b in boxes} == {1}
+    assert len(boxes) == 25
+    session.close()
