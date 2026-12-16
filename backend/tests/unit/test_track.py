@@ -187,3 +187,14 @@ def test_track_feeds_empty_frames_with_stride(tmp_path) -> None:
 
     assert summary.frames == 30
     assert summary.tracks == 1
+
+
+def test_weak_but_steady_player_starts_a_track(tmp_path) -> None:
+    # Far back row behind the net: seen in every frame, but only with conf 0.3.
+    # DE: Hintere Reihe hinter dem Netz: in jedem Frame, aber nur mit conf 0.3.
+    rows = [_box(f, 400.0, conf=0.3) for f in range(30)]
+    detections_dir = tmp_path / "detections"
+    _write_rows(detections_dir, rows)
+    tracks_path = tmp_path / "tracks_raw.parquet"
+    summary = track_video(detections_dir, tracks_path, frame_rate=30.0)
+    assert summary.tracks == 1

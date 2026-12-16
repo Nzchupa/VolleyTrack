@@ -161,7 +161,8 @@ A video goes through jobs in order: `proxy → (user calibrates) → detect → 
 - `Detector` protocol: `detect(frames: list[np.ndarray]) -> list[Detections]`, person class only.
 - `UltralyticsDetector(model_name, imgsz, conf=0.1, device='cuda:0', half=True)`. Pose models
   (D30): one pass returns the person box and 17 keypoints. conf 0.1 feeds ByteTrack's low-score
-  association (new tracks still need ≥ 0.35).
+  association. ByteTrack `track_activation_threshold` = 0.18 (new tracks need ≥ 0.28; was 0.35,
+  the far back row behind the net never started a track), confirmation 0.3 s.
 - Presets (model names must be verified against the installed ultralytics version; use the newest
   stable detection family available, e.g. YOLO11 or YOLO26):
 
@@ -190,9 +191,13 @@ A video goes through jobs in order: `proxy → (user calibrates) → detect → 
   Presets: fast = nano @ 1280, balanced = small @ 1920, accurate = medium @ 1920.
   `.env`: `BALL_MODEL` (own weights; empty = stock COCO class 32), `BALL_CLASS_ID`, `BALL_IMGSZ`,
   `BALL_ENABLED`.
-- Trajectory (`build_ball_track`, CPU, seconds): drop boxes > 4 % of the frame width or aspect > 3.5
+- Trajectory (`build_ball_track`, CPU, seconds; rebuilt at the end of postprocess): drop boxes
+  > 6 % of the frame width (a serve toss in front of the camera) or aspect > 3.5
   (motion blur); if the video is calibrated, drop candidates outside the **court volume** (court
   + 3 m on every side, raised by 7 m, convex hull in the image — cart, bench, lamps beside it);
+  drop candidates inside the box (+ 15 %) of a person judged off the court (§5.6a: a ball they
+  hold); linking gate `2.5 % × width × (1 + 0.5 × Δframes)`, gaps ≤ 0.15 s inside a tracklet;
+  a bridge between tracklets must also fit the end velocity of the first one;
   drop spots that hold a candidate ≥ 4 s within an 8 s window (lamps, spare balls); link frame to
   frame with a constant-velocity gate (Hungarian), gaps ≤ 0.2 s; keep tracklets with ≥ 4 detections
   that move ≥ 1 % of the width, best total confidence first, one ball per frame; bridge gaps ≤ 0.4 s
@@ -219,8 +224,10 @@ A video goes through jobs in order: `proxy → (user calibrates) → detect → 
   25–75 %), take the median colour in CIELAB, store samples. Track colour = median of samples.
 - Candidates are only the event's two teams (`team_a_id`, `team_b_id`); colours are sampled only
   for kept tracks.
-- Assignment (D36): the side of the net first — a track is near if its median foot point has
-  y < 9. The near team is the calibration's `near_side_team_id`, else the way of putting the two
+- Assignment (D36): the side of the net first — a track is near if the median y of its foot
+  points at least 1.5 m from the net is < 9 (at the net a few cm of error flip the side). A track
+  seen only within 1.5 m of the net takes the side of the closest track that ends before it or
+  starts after it (≤ 3 s, ≤ 2.5 m, the same player around a lost box), else the median of all. The near team is the calibration's `near_side_team_id`, else the way of putting the two
   teams on the halves with the smaller total colour distance (ΔE2000 to `color_primary` /
   `color_libero`). A track goes to the other team only when its colour clearly says so:
   `1 − d_best / d_second ≥ 0.4` **and** `d_side_team − d_other ≥ 10`, which follows a side
