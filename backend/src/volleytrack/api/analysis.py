@@ -46,6 +46,7 @@ def overlay(
     user: CurrentUser,
     storage: StorageDep,
     kp: bool = False,
+    all_people: bool = False,
 ):
     video = _video_or_404(db, user, video_id)
     data = analysis_service.overlay(
@@ -55,6 +56,7 @@ def overlay(
         to_s=to_s,
         keypoints=kp,
         track_info=identities_service.track_info(db, storage, video),
+        all_people=all_people,
     )
     if data is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "tracks not ready")
@@ -63,7 +65,13 @@ def overlay(
 
 @router.get("/videos/{video_id}/positions")
 def positions(
-    video_id: str, from_s: float, to_s: float, db: Db, user: CurrentUser, storage: StorageDep
+    video_id: str,
+    from_s: float,
+    to_s: float,
+    db: Db,
+    user: CurrentUser,
+    storage: StorageDep,
+    all_people: bool = False,
 ):
     video = _video_or_404(db, user, video_id)
     data = analysis_service.positions_window(
@@ -73,6 +81,7 @@ def positions(
         to_s=to_s,
         track_info=identities_service.track_info(db, storage, video),
         edits=track_edits_service.non_undone_edits(db, video.id),
+        all_people=all_people,
     )
     if data is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "positions not ready")

@@ -97,12 +97,17 @@ def load_identities(db: Session, storage: Storage, video: Video) -> dict[int, st
 
 
 def track_info(db: Session, storage: Storage, video: Video) -> dict[int, dict]:
-    """Raw track number → ``{label, identity, number, team_id}`` for the UI.
+    """Raw track number → ``{label, identity, number, team_id, player}`` for the UI.
 
     ``label`` is the jersey number if assigned, else the slot (e.g. "A3"), else "#<no>".
+    ``player`` is False for people the pipeline judged off the court: hidden tracks, and
+    tracks that got neither a slot nor a number (filtered out, bench, stands). Videos
+    processed before slots existed count every visible track as a player.
     DE: Roh-Tracknummer → Anzeige-Infos; Label = Nummer, sonst Slot, sonst "#<Nr>".
+    ``player`` = False für Personen außerhalb des Feldes (versteckt, ohne Slot und Nummer).
     """
     identities = load_identities(db, storage, video)
+    has_slots = _path(storage, video).exists()
     tracks = db.scalars(select(Track).where(Track.video_id == video.id)).all()
     player_ids = {t.player_id for t in tracks if t.player_id}
     players = (
@@ -120,6 +125,8 @@ def track_info(db: Session, storage: Storage, video: Video) -> dict[int, dict]:
             "identity": identity,
             "number": number,
             "team_id": player.team_id if player else track.team_id,
+            "player": not track.hidden
+            and (not has_slots or identity is not None or number is not None),
         }
     return info
 

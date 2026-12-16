@@ -16,6 +16,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
+import cv2
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -73,7 +74,10 @@ class UltralyticsBallDetector:
         imgsz: int = 1920,
         class_id: int | None = COCO_SPORTS_BALL,
         conf: float = 0.05,
-        max_candidates: int = 5,
+        # Spare balls in a cart or on the bench can fill the slots; keep room for the
+        # ball in play (the trajectory step and the court volume pick it).
+        # DE: Ersatzbälle können die Plätze füllen; Platz für den Spielball lassen.
+        max_candidates: int = 10,
         device: str = "cuda:0",
         half: bool = True,
     ) -> None:
@@ -148,7 +152,9 @@ class BallTrackParams:
     """
 
     max_size_frac: float = 0.04  # larger boxes are heads, bags, posters
-    max_aspect: float = 2.5  # motion blur stretches the ball, but not more than this
+    # Motion blur stretches the ball: a 25 m/s spike at 1/60 s shutter is ~3 diameters.
+    # DE: Bewegungsunschärfe streckt den Ball: Angriff mit 25 m/s bei 1/60 s ≈ 3 Durchmesser.
+    max_aspect: float = 3.5
     static_cell_frac: float = 0.005
     static_min_s: float = 4.0  # same spot this long in total → not the ball in play
     gate_new_frac: float = 0.05  # max step per frame without a velocity estimate
@@ -170,9 +176,19 @@ def read_candidates(detections_dir: Path) -> list[dict]:
 
 
 def _candidate_arrays(
-    rows: list[dict], width_px: float, params: BallTrackParams
+    rows: list[dict],
+    width_px: float,
+    params: BallTrackParams,
+    roi: np.ndarray | None = None,
 ) -> dict[int, np.ndarray]:
-    """Group candidates by frame as ``[cx, cy, conf]`` after the size/shape filter."""
+    """Group candidates by frame as ``[cx, cy, conf]`` after the size/shape/area filter.
+
+    ``roi`` (image polygon, see ``court_volume_polygon``) drops candidates outside the
+    space above the court: balls in a cart, by the bench, lamps beside the court.
+    DE: Kandidaten nach Größe/Form/Bereich filtern; ``roi`` verwirft Kandidaten außerhalb
+    des Raums über dem Feld (Ballwagen, Bank, Lampen daneben).
+    """
+    roi_contour = None if roi is None else np.asarray(roi, dtype=np.float32).reshape(-1, 1, 2)
     max_size = params.max_size_frac * width_px
     by_frame: dict[int, list[list[float]]] = defaultdict(list)
     for row in rows:
@@ -184,6 +200,8 @@ def _candidate_arrays(
             continue
         cx = (float(row["x1"]) + float(row["x2"])) / 2
         cy = (float(row["y1"]) + float(row["y2"])) / 2
+        if roi_contour is not None and cv2.pointPolygonTest(roi_contour, (cx, cy), False) < 0:
+            continue
         by_frame[int(row["frame_idx"])].append([cx, cy, float(row["conf"])])
     return {frame: np.asarray(cands, dtype=np.float64) for frame, cands in by_frame.items()}
 
@@ -346,6 +364,7 @@ def build_ball_track(
     width_px: float,
     frame_times: dict[int, float] | None = None,
     params: BallTrackParams | None = None,
+    roi: np.ndarray | None = None,
 ) -> list[dict]:
     """One ball position per frame where the ball is known (detected or interpolated).
 
@@ -358,7 +377,7 @@ def build_ball_track(
     for row in candidates:
         times.setdefault(int(row["frame_idx"]), float(row["t_s"]))
 
-    cands = _candidate_arrays(candidates, width_px, params)
+    cands = _candidate_arrays(candidates, width_px, params, roi)
     cands = _drop_static(cands, fps, width_px, params)
     tracklets = _select(_link(cands, fps, width_px, params), width_px, params)
     if not tracklets:

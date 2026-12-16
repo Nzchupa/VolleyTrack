@@ -18,8 +18,10 @@ from sqlalchemy.orm import Session
 
 from volleytrack.core.storage import Storage
 from volleytrack.cv.export_video import (
+    BALL_TRAIL_FRAMES,
     OVERLAY_MODES,
     RESOLUTIONS,
+    BallPoint,
     MapDot,
     OverlayBox,
     TrackStyle,
@@ -30,7 +32,7 @@ from volleytrack.db.models import Job, Rally, Team, User, Video
 from volleytrack.db.repositories import videos as videos_repo
 from volleytrack.services import identities as identities_service
 from volleytrack.services import track_edits as track_edits_service
-from volleytrack.services.analysis import OVERLAY_MAX_GAP_S
+from volleytrack.services.analysis import OVERLAY_MAX_GAP_S, is_player
 from volleytrack.services.jobs import EXPORT_KIND
 from volleytrack.services.videos import original_key, proxy_key
 
@@ -56,6 +58,8 @@ def create_export(
     overlay: str = "boxes",
     labels: bool = True,
     minimap: bool = False,
+    all_people: bool = False,
+    ball: bool = True,
     resolution: str = "source",
     rally_id: str | None = None,
     from_s: float | None = None,
@@ -109,6 +113,8 @@ def create_export(
         "overlay": overlay,
         "labels": labels,
         "minimap": minimap,
+        "all_people": all_people,
+        "ball": ball,
         "resolution": resolution,
         "frame_start": frame_start,
         "frame_end": frame_end,
@@ -147,6 +153,8 @@ def export_info(storage: Storage, video: Video, job: Job) -> dict:
         "overlay": options.get("overlay"),
         "labels": options.get("labels"),
         "minimap": options.get("minimap"),
+        "all_people": bool(options.get("all_people")),
+        "ball": bool(options.get("ball", True)),
         "resolution": options.get("resolution"),
         "rally_id": options.get("rally_id"),
         "from_s": (options.get("frame_start") or 0) / fps,
@@ -226,6 +234,8 @@ def build_render_inputs(
         if end is not None:
             filters.append(("t_s", "<=", end / fps + margin_s))
         rows = pq.read_table(tracks_path, filters=filters).to_pylist()
+        if not options.get("all_people"):
+            rows = [r for r in rows if is_player(info, int(r["track_no"]))]
         rows = fill_box_gaps(rows, max_gap_frames=max(1, round(OVERLAY_MAX_GAP_S * fps)))
         for row in rows:
             frame = int(row["frame_idx"])
@@ -258,6 +268,8 @@ def build_render_inputs(
                 resolved[track_id] = identities_service.resolve_track_no(track_id, edits)
             no = resolved[track_id]
             meta = info.get(no, {}) if no is not None else {}
+            if meta.get("player") is False and not options.get("all_people"):
+                continue
             dots[frame].append(
                 MapDot(
                     x_m=float(row["x_m"]),
@@ -267,6 +279,31 @@ def build_render_inputs(
                 )
             )
     return dict(boxes), styles, dots
+
+
+def ball_points(storage: Storage, video: Video, options: dict) -> dict[int, BallPoint] | None:
+    """Ball positions for the export's frame range (None if off or no ball pass).
+
+    DE: Ballpositionen für den Exportbereich (None, wenn aus oder kein Ball-Durchlauf).
+    """
+    if not options.get("ball", True):
+        return None
+    path = storage.path_for(f"{video.storage_dir}/ball_track.parquet")
+    if not path.exists():
+        return None
+    start = int(options.get("frame_start") or 0)
+    end = options.get("frame_end")
+    points: dict[int, BallPoint] = {}
+    for row in pq.read_table(path).to_pylist():
+        frame = int(row["frame_idx"])
+        # A trail reaches back a few frames before the range start.
+        # DE: Die Spur reicht ein paar Frames vor den Bereichsanfang zurück.
+        if frame < start - BALL_TRAIL_FRAMES or (end is not None and frame >= end):
+            continue
+        points[frame] = BallPoint(
+            x=float(row["x_px"]), y=float(row["y_px"]), interpolated=bool(row["interpolated"])
+        )
+    return points
 
 
 def audio_source(storage: Storage, video: Video) -> Path | None:

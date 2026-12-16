@@ -68,15 +68,118 @@ class DetectionPreset:
     model: str
     imgsz: int
     stride: int  # process every N-th frame
+    # Second pass on an enlarged crop of the far half (needs a calibration, SPEC §5.4).
+    # DE: Zweiter Durchlauf auf einem vergrößerten Ausschnitt der hinteren Hälfte.
+    far_crop: bool = False
 
 
 # YOLO11 pose models: one pass gives the person box and 17 body keypoints (D30).
 # DE: YOLO11-Pose-Modelle: ein Durchlauf liefert Box und 17 Körperpunkte (D30).
 PRESETS: dict[str, DetectionPreset] = {
     "fast": DetectionPreset(model="yolo11n-pose.pt", imgsz=960, stride=2),
-    "balanced": DetectionPreset(model="yolo11s-pose.pt", imgsz=1280, stride=1),
-    "accurate": DetectionPreset(model="yolo11m-pose.pt", imgsz=1280, stride=1),
+    "balanced": DetectionPreset(model="yolo11s-pose.pt", imgsz=1280, stride=1, far_crop=True),
+    "accurate": DetectionPreset(model="yolo11m-pose.pt", imgsz=1280, stride=1, far_crop=True),
 }
+
+# The far-half crop is enlarged about this much by the model's input size, within limits.
+# DE: Der Ausschnitt wird über die Eingabegröße etwa so stark vergrößert (begrenzt).
+FAR_CROP_ZOOM = 1.6
+FAR_CROP_IMGSZ_RANGE = (640, 1440)
+
+
+def far_crop_imgsz(crop: tuple[int, int, int, int]) -> int:
+    """Model input size for a crop: ``FAR_CROP_ZOOM`` × its long side, multiple of 32."""
+    long_side = max(crop[2] - crop[0], crop[3] - crop[1])
+    size = int(round(FAR_CROP_ZOOM * long_side / 32.0)) * 32
+    return max(FAR_CROP_IMGSZ_RANGE[0], min(FAR_CROP_IMGSZ_RANGE[1], size))
+
+
+def _iou(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """IoU of every box in ``a`` (N, ≥4) with every box in ``b`` (M, ≥4) → (N, M)."""
+    x1 = np.maximum(a[:, None, 0], b[None, :, 0])
+    y1 = np.maximum(a[:, None, 1], b[None, :, 1])
+    x2 = np.minimum(a[:, None, 2], b[None, :, 2])
+    y2 = np.minimum(a[:, None, 3], b[None, :, 3])
+    inter = np.clip(x2 - x1, 0, None) * np.clip(y2 - y1, 0, None)
+    area_a = (a[:, 2] - a[:, 0]) * (a[:, 3] - a[:, 1])
+    area_b = (b[:, 2] - b[:, 0]) * (b[:, 3] - b[:, 1])
+    return inter / np.maximum(area_a[:, None] + area_b[None, :] - inter, 1e-6)
+
+
+class CropDetector:
+    """Full-frame detection plus a second pass on an enlarged crop (the far half).
+
+    Far players are small and partly hidden by the net; the crop is fed to the model at
+    a larger input size, so they get more pixels. Crop boxes are moved back to frame
+    coordinates; boxes cut by the crop border (not the frame border) are dropped, and a
+    full-frame box that overlaps a crop box (IoU ≥ ``iou``) gives way to it, because the
+    enlarged view has the better keypoints.
+    DE: Ganzbild-Erkennung plus zweiter Lauf auf einem vergrößerten Ausschnitt (hintere
+    Hälfte). Am Ausschnittrand abgeschnittene Boxen fallen weg; überlappende Ganzbild-Boxen
+    weichen der Ausschnitt-Box (bessere Körperpunkte).
+    """
+
+    def __init__(
+        self,
+        full: Detector,
+        crop_detector: Detector,
+        crop: tuple[int, int, int, int],
+        *,
+        iou: float = 0.5,
+        edge_px: float = 3.0,
+    ) -> None:
+        self._full = full
+        self._crop_detector = crop_detector
+        self._crop = crop
+        self._iou = iou
+        self._edge = edge_px
+
+    def detect(self, frames: list[np.ndarray]) -> list[Detections]:
+        x0, y0, x1, y1 = self._crop
+        full = self._full.detect(frames)
+        crops = self._crop_detector.detect([np.ascontiguousarray(f[y0:y1, x0:x1]) for f in frames])
+        return [
+            self._merge(f, c, frame.shape[1], frame.shape[0])
+            for f, c, frame in zip(full, crops, frames, strict=True)
+        ]
+
+    def _merge(self, full: Detections, crop: Detections, width: int, height: int) -> Detections:
+        x0, y0, x1, y1 = self._crop
+        boxes = crop.boxes.copy()
+        kps = None if crop.keypoints is None else crop.keypoints.copy()
+        if len(boxes):
+            # Drop boxes cut by an inner crop border.
+            # DE: Boxen verwerfen, die ein innerer Ausschnittrand abschneidet.
+            w, h = x1 - x0, y1 - y0
+            e = self._edge
+            cut = (
+                ((boxes[:, 0] <= e) & (x0 > 0))
+                | ((boxes[:, 1] <= e) & (y0 > 0))
+                | ((boxes[:, 2] >= w - e) & (x1 < width))
+                | ((boxes[:, 3] >= h - e) & (y1 < height))
+            )
+            boxes = boxes[~cut]
+            kps = None if kps is None else kps[~cut]
+            boxes[:, [0, 2]] += x0
+            boxes[:, [1, 3]] += y0
+            if kps is not None:
+                kps[:, :, 0] += x0
+                kps[:, :, 1] += y0
+        if not len(boxes):
+            return full
+        keep_full = np.ones(len(full.boxes), dtype=bool)
+        if len(full.boxes):
+            keep_full = _iou(full.boxes, boxes).max(axis=1) < self._iou
+        merged_boxes = np.concatenate([full.boxes[keep_full], boxes]).astype(np.float32)
+        if not keep_full.any():
+            merged_kps = kps  # an empty full-frame result carries no keypoint array
+        elif full.keypoints is not None and kps is not None:
+            merged_kps = np.concatenate([full.keypoints[keep_full], kps]).astype(np.float32)
+        else:
+            merged_kps = None
+        return Detections(boxes=merged_boxes, keypoints=merged_kps)
+
+
 DEFAULT_PRESET = "balanced"
 
 

@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from collections import defaultdict
 from collections.abc import Callable
 from pathlib import Path
 from typing import Protocol
@@ -22,18 +23,27 @@ from volleytrack.core.config import get_settings
 from volleytrack.core.storage import Storage
 from volleytrack.cv import ball as ball_cv
 from volleytrack.cv.camera_motion import detect_camera_motion
-from volleytrack.cv.detect import PRESETS, UltralyticsDetector, detect_video
+from volleytrack.cv.detect import (
+    PRESETS,
+    CropDetector,
+    Detector,
+    UltralyticsDetector,
+    detect_video,
+    far_crop_imgsz,
+)
 from volleytrack.cv.export_video import ExportOptions, render_export
+from volleytrack.cv.geometry import NET_Y_M, court_volume_polygon, far_court_crop
 from volleytrack.cv.ingest import extract_thumb, ffprobe, transcode_proxy
 from volleytrack.cv.postprocess import (
     apply_edits,
     compute_positions,
     filter_tracks,
+    foot_points,
     write_positions,
 )
 from volleytrack.cv.rallies import activity_signal, base_track_no, detect_rallies, serving_teams
 from volleytrack.cv.stats import compute_stats
-from volleytrack.cv.teams import assign_teams, hex_to_lab, sample_jersey_colors
+from volleytrack.cv.teams import assign_teams_by_side, hex_to_lab, sample_jersey_colors
 from volleytrack.cv.track import track_video
 from volleytrack.db.models import (
     Calibration,
@@ -201,6 +211,17 @@ class LocalGPUProcessor:
         video.duration_s = meta.duration_s
         video.status = "proxy_ready"
 
+    def _far_crop(self, db: Session, video: Video) -> tuple[int, int, int, int] | None:
+        """Far-half crop from the calibration, or None (not calibrated / not useful).
+
+        DE: Ausschnitt der hinteren Hälfte aus der Kalibrierung, sonst None.
+        """
+        calibration = db.scalar(select(Calibration).where(Calibration.video_id == video.id))
+        if calibration is None:
+            return None
+        meta = ffprobe(self._path(video, "proxy.mp4"))
+        return far_court_crop(np.array(calibration.homography), meta.width, meta.height)
+
     def _process_detect(self, db: Session, job: Job, video: Video) -> None:
         preset = job.preset or "balanced"
         cfg = PRESETS[preset]
@@ -214,14 +235,24 @@ class LocalGPUProcessor:
             job.stage = f"detecting {frames_done}/{total}"
             db.commit()
 
-        detector = UltralyticsDetector(model_name=cfg.model, imgsz=cfg.imgsz)
+        detector: Detector = UltralyticsDetector(model_name=cfg.model, imgsz=cfg.imgsz)
+        model_label = cfg.model
+        crop = self._far_crop(db, video) if cfg.far_crop else None
+        if crop is not None:
+            crop_imgsz = far_crop_imgsz(crop)
+            detector = CropDetector(
+                detector, UltralyticsDetector(model_name=cfg.model, imgsz=crop_imgsz), crop
+            )
+            # The crop is part of the config: a resume must not mix passes with and without it.
+            # DE: Der Ausschnitt gehört zur Konfiguration; kein Fortsetzen über Varianten hinweg.
+            model_label = f"{cfg.model}+far{list(crop)}@{crop_imgsz}"
         summary = detect_video(
             self._path(video, "proxy.mp4"),
             self._path(video, "detections"),
             detector,
             stride=cfg.stride,
             preset=preset,
-            model=cfg.model,
+            model=model_label,
             progress_callback=progress,
         )
         # Never report an empty pass as done: tracking would fail on it later.
@@ -233,9 +264,10 @@ class LocalGPUProcessor:
                 f"no people detected in {summary.frames_done} frames; check the video/preset"
             )
         resumed = f", {summary.frames_resumed} resumed" if summary.frames_resumed else ""
+        far = f", far half {crop[2] - crop[0]}x{crop[3] - crop[1]} px" if crop else ""
         job.stage = (
             f"{summary.frames_done} frames{resumed} @ {summary.processing_fps:.1f} fps, "
-            f"{summary.detections} boxes"
+            f"{summary.detections} boxes{far}"
         )
         job.progress = 1.0
         video.status = "processing"
@@ -273,10 +305,18 @@ class LocalGPUProcessor:
         if summary.frames_done == 0:
             raise ValueError("ball pass decoded no frames from the proxy video")
         self._stage_progress(db, job, "ball trajectory", 0.95, 1.0)
+        # Only the space above the court counts, when the video is calibrated.
+        # DE: Nur der Raum über dem Feld zählt, wenn das Video kalibriert ist.
+        calibration = db.scalar(select(Calibration).where(Calibration.video_id == video.id))
+        roi = None
+        if calibration is not None:
+            meta = ffprobe(self._path(video, "proxy.mp4"))
+            roi = court_volume_polygon(np.array(calibration.homography), meta.width, meta.height)
         track = ball_cv.build_ball_track(
             ball_cv.read_candidates(candidates_dir),
             fps=video.fps or 25.0,
             width_px=float(video.width or 1920),
+            roi=roi,
         )
         ball_cv.write_ball_track(track, self._path(video, "ball_track.parquet"))
         seen = sum(1 for row in track if not row["interpolated"])
@@ -327,7 +367,14 @@ class LocalGPUProcessor:
         tracks_service.populate_tracks(
             db, video, self.storage, hidden_track_nos=set(filtered.hidden_track_nos)
         )
-        self._assign_teams(db, video, self._stage_progress(db, job, "team colours", 0.55, 0.98))
+        self._assign_teams(
+            db,
+            video,
+            filtered.kept_rows,
+            homography,
+            calibration.near_side_team_id,
+            self._stage_progress(db, job, "team colours", 0.55, 0.98),
+        )
         # Stitch tracklets into stable player slots (needs the team of each track).
         # DE: Tracklets zu stabilen Spieler-Slots verbinden (braucht das Team je Track).
         self._stage_progress(db, job, "player identities", 0.98, 1.0)
@@ -364,25 +411,52 @@ class LocalGPUProcessor:
         return segments
 
     def _assign_teams(
-        self, db: Session, video: Video, progress: Callable[[int, int], None] | None = None
+        self,
+        db: Session,
+        video: Video,
+        rows: list[dict],
+        homography: np.ndarray,
+        near_team_id: str | None,
+        progress: Callable[[int, int], None] | None = None,
     ) -> None:
-        teams = db.scalars(select(Team).where(Team.owner_id == video.owner_id)).all()
+        """Team per kept track: side of the net, checked by jersey colour (SPEC §5.6).
+
+        Only the event's two teams are candidates, and only kept (on-court) tracks are
+        sampled for colour, which skips the bench and the stands.
+        DE: Team je behaltenem Track: Netzseite, mit Trikotfarbe geprüft. Nur die zwei
+        Teams des Events; Farbe nur für behaltene Tracks (ohne Bank und Publikum).
+        """
+        event = db.get(Event, video.event_id)
+        team_ids = [t for t in (event.team_a_id, event.team_b_id) if t] if event else []
+        teams = [db.get(Team, team_id) for team_id in dict.fromkeys(team_ids)]
+        teams = [team for team in teams if team is not None]
         if len(teams) < 2:
             return
-        track_rows = pq.read_table(self._path(video, "tracks_raw.parquet")).to_pylist()
-        rows = [{**row, "track_id": str(row["track_no"])} for row in track_rows]
+        by_track: dict[str, list[dict]] = defaultdict(list)
+        for row in rows:
+            by_track[str(row["track_no"])].append(row)
+        track_near = {
+            track_id: float(np.median(foot_points(track_rows, homography)[1])) < NET_Y_M
+            for track_id, track_rows in by_track.items()
+        }
+        sample_rows = [{**row, "track_id": str(row["track_no"])} for row in rows]
         track_colors = sample_jersey_colors(
-            self._path(video, "proxy.mp4"), rows, fps=video.fps or 25.0, progress_callback=progress
+            self._path(video, "proxy.mp4"),
+            sample_rows,
+            fps=video.fps or 25.0,
+            progress_callback=progress,
         )
-        team_colors = [
+        team_a, team_b = (
             {
                 "name": team.id,
                 "primary": hex_to_lab(team.color_primary),
                 "libero": hex_to_lab(team.color_libero) if team.color_libero else None,
             }
-            for team in teams
-        ]
-        assignment = assign_teams(track_colors, team_colors)
+            for team in teams[:2]
+        )
+        assignment = assign_teams_by_side(
+            track_near, track_colors, team_a, team_b, near_team=near_team_id
+        )
         for track in db.scalars(select(Track).where(Track.video_id == video.id)):
             result = assignment.get(str(track.track_no))
             if result:
@@ -405,10 +479,14 @@ class LocalGPUProcessor:
             boxes_by_frame=boxes,
             styles=styles,
             dots_by_frame=dots,
+            ball_by_frame=video_export_service.ball_points(self.storage, video, options),
             options=ExportOptions(
                 overlay=options["overlay"],
                 labels=bool(options["labels"]),
                 minimap=bool(options["minimap"]),
+                # Older sidecars have no "ball" key: draw it, as the player does.
+                # DE: Ältere Sidecars ohne "ball": zeichnen, wie der Player.
+                ball=bool(options.get("ball", True)),
                 resolution=options["resolution"],
                 frame_start=int(options["frame_start"] or 0),
                 frame_end=options["frame_end"],

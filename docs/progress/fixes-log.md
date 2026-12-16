@@ -193,6 +193,42 @@ with "Перенести в слот" in the editor; substitutions are not detec
 - Limits: the libero slot is not found automatically; a slot whose track starts before a set
   start keeps the earlier set's number for that track; after re-processing press "Застосувати".
 
+## People off the court, teams in the same colour (owner's GoPro test, 16.12)
+
+Seen on the test clip (corner camera, both teams in black): the player and the MP4 export drew
+all raw tracks (bench, spectators), every player landed in one team (A1…A13), no auto rallies.
+- Play area tighter (sides 1 m, ends 4 m); tracks seated in ≥ 60 % of judgeable frames dropped.
+- Teams by side of the net; near team from calibration ("Команда на ближньому боці"), else from
+  colours; a clearly different colour still wins (side switch). Only the event's two teams.
+  Colours are sampled for kept tracks only (shorter "team colours" stage).
+- More overlapping slots than capacity → keep those with the most time on the court.
+- Overlay, minimap and MP4 export show players only; toggle "Усі люди" / export option.
+- Rally activity uses only positions on the court ± 1 m.
+- Needs re-processing ("Обробити"; the whole pipeline runs again, detection included).
+- Assumption: near side = y < 9 m (SPEC §5.2); if the calibration points were placed with the
+  far end line as y = 0, set the near team to the other team.
+
+## Far team behind the net (owner's GoPro test, 16.12)
+
+- Balanced/accurate run a second pass on the far half, cropped from the calibration and enlarged
+  ~1.6× (D37, SPEC §5.4). Queue shows `… boxes, far half WxH px` when it is used.
+- Calibrate **before** "Обробити": without a calibration the crop is skipped.
+- Cost not measured on the RTX 4050 (no GPU here); expected +50–80 % detection time.
+- Not changed: ByteTrack still needs conf ≥ 0.35 to start a track; the enlarged crop should raise
+  far players' confidence. If they still flicker, lowering the start threshold is the next step.
+
+## Ball (owner's GoPro test, 16.12)
+
+- MP4 export now draws the ball (option "М'яч", on by default); before it never did.
+- Up to 10 candidates per frame (was 5): spare balls could crowd out the ball in play.
+- Blurred balls kept up to aspect 3.5 (was 2.5).
+- Calibrated videos: candidates outside the court volume are dropped. For a camera close to the
+  court (owner's corner GoPro) that volume covers almost the whole frame, so this helps little
+  there; it matters for cameras in the stands.
+- `scripts/ball-frames.py`: frames + pre-labels for fine-tuning (docs/BALL.md §2). Fine-tuning on
+  own frames is still the main lever; not done here (needs labelling by the owner).
+- Re-run "Знайти м'яч" to use the new candidate count; the trajectory filters apply then too.
+
 ## Assumptions
 
 - Item 5 keys players by `player:<team_id>:<number>` internally; the frontend renders the `label`

@@ -18,6 +18,7 @@ interface MinimapProps {
   videoId: string
   fps: number
   currentTime: number
+  allPeople?: boolean
 }
 
 interface Dot {
@@ -53,7 +54,7 @@ function readableOn(fill: string): string {
   return luminance(fill) > 0.35 ? dark : light
 }
 
-export function Minimap({ videoId, fps, currentTime }: MinimapProps) {
+export function Minimap({ videoId, fps, currentTime, allPeople = false }: MinimapProps) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const canvasRef = useRef<HTMLCanvasElement>(null)
@@ -65,8 +66,8 @@ export function Minimap({ videoId, fps, currentTime }: MinimapProps) {
 
   const windowStart = Math.floor(currentTime / WINDOW_S) * WINDOW_S
   const positions = useQuery({
-    queryKey: ['positions', videoId, windowStart],
-    queryFn: () => positionsApi.get(videoId, windowStart, windowStart + WINDOW_S),
+    queryKey: ['positions', videoId, windowStart, allPeople],
+    queryFn: () => positionsApi.get(videoId, windowStart, windowStart + WINDOW_S, allPeople),
   })
   const teams = useQuery({ queryKey: ['teams'], queryFn: teamsApi.list })
 

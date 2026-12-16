@@ -17,6 +17,8 @@ export function buildExportRequest(options: {
   overlay: ExportOverlay
   labels: boolean
   minimap: boolean
+  allPeople?: boolean
+  ball?: boolean
   resolution: ExportResolution
   range: RangeKind
   rallyId: string
@@ -28,6 +30,12 @@ export function buildExportRequest(options: {
     labels: options.labels,
     minimap: options.minimap,
     resolution: options.resolution,
+  }
+  if (options.allPeople) {
+    body.all_people = true
+  }
+  if (options.ball === false) {
+    body.ball = false
   }
   if (options.range === 'rally' && options.rallyId) {
     body.rally_id = options.rallyId

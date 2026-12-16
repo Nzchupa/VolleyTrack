@@ -204,6 +204,8 @@ export interface ExportRequest {
   overlay: ExportOverlay
   labels: boolean
   minimap: boolean
+  all_people?: boolean
+  ball?: boolean
   resolution: ExportResolution
   rally_id?: string | null
   from_s?: number | null
@@ -279,6 +281,8 @@ export interface TrackDisplay {
   number?: number | null
   team_id?: string | null
   track_no?: number | null
+  /** False for people judged off the court (bench, spectators). */
+  player?: boolean
 }
 
 export interface OverlayFrame {
@@ -371,15 +375,19 @@ export interface BallHint {
 }
 
 export const overlayApi = {
-  get: (videoId: string, from_s: number, to_s: number, keypoints = false) =>
+  get: (videoId: string, from_s: number, to_s: number, keypoints = false, allPeople = false) =>
     request<OverlayFrame>(
-      `/videos/${videoId}/overlay?from_s=${from_s}&to_s=${to_s}${keypoints ? '&kp=true' : ''}`,
+      `/videos/${videoId}/overlay?from_s=${from_s}&to_s=${to_s}${keypoints ? '&kp=true' : ''}` +
+        (allPeople ? '&all_people=true' : ''),
     ),
 }
 
 export const positionsApi = {
-  get: (videoId: string, from_s: number, to_s: number) =>
-    request<PositionsFrame>(`/videos/${videoId}/positions?from_s=${from_s}&to_s=${to_s}`),
+  get: (videoId: string, from_s: number, to_s: number, allPeople = false) =>
+    request<PositionsFrame>(
+      `/videos/${videoId}/positions?from_s=${from_s}&to_s=${to_s}` +
+        (allPeople ? '&all_people=true' : ''),
+    ),
 }
 
 export interface PlayerStats {

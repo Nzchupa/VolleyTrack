@@ -113,10 +113,21 @@ def test_impossible_jump_is_not_linked_but_capacity_merges_long_absence() -> Non
 
 
 def test_overlapping_tracklets_never_share_a_slot() -> None:
-    a = Tracklet(1, "t", 0.0, 10.0, (1.0, 1.0), (1.0, 1.0))
-    b = Tracklet(2, "t", 5.0, 15.0, (1.0, 1.0), (1.0, 1.0))
+    a = Tracklet(1, "t", 0.0, 10.0, (1.0, 1.0), (1.0, 1.0), court_s=10.0)
+    b = Tracklet(2, "t", 5.0, 15.0, (1.0, 1.0), (1.0, 1.0), court_s=2.0)
     result = stitch_identities([a, b], group_labels={"t": "A"}, capacity={"t": 1})
-    assert result[1] != result[2]
+    # Over capacity: the one with more time on the court keeps the slot, the other
+    # (bench, coach) gets none instead of sharing it.
+    assert result == {1: "A1"}
+
+
+def test_overflow_slots_rank_by_time_on_court() -> None:
+    rows = [{"t_s": i / 10.0} for i in range(50)]
+    on_court = (np.full(50, 4.5), np.full(50, 4.0))
+    beside = (np.full(50, 11.0), np.full(50, 4.0))
+    tracklets = make_tracklets({1: rows, 2: rows}, {1: beside, 2: on_court}, {1: "t", 2: "t"})
+    result = stitch_identities(tracklets, group_labels={"t": "A"}, capacity={"t": 1})
+    assert result == {2: "A1"}
 
 
 def test_unknown_team_gets_question_prefix() -> None:

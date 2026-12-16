@@ -134,6 +134,83 @@ def assign_teams(
     return result
 
 
+# A jersey colour must be at least this clear to overrule the side of the net. Teams
+# change sides between sets (also inside one video); a clear colour catches that, a
+# vague one (both teams in similar kits) must not move a player across the net.
+# DE: So eindeutig muss die Trikotfarbe sein, um die Netzseite zu überstimmen. Teams
+# wechseln zwischen Sätzen die Seite; eine klare Farbe erkennt das, eine unklare
+# (ähnliche Trikots) darf niemanden über das Netz verschieben.
+COLOUR_OVERRIDE_CONFIDENCE = 0.4
+# ... and the two team colours must differ by at least this much (ΔE2000) for the track:
+# the ratio above is unstable when both distances are tiny (two black kits).
+# DE: ... und beide Teamfarben müssen sich für den Track um mindestens so viel (ΔE2000)
+# unterscheiden: das Verhältnis ist instabil, wenn beide Abstände winzig sind.
+COLOUR_OVERRIDE_MIN_GAP = 10.0
+# Confidence reported when the team comes from the side of the net alone.
+# DE: Gemeldete Konfidenz, wenn das Team nur aus der Netzseite kommt.
+SIDE_CONFIDENCE = 0.5
+
+
+def assign_teams_by_side(
+    track_near: dict[str, bool],
+    track_colors: dict[str, tuple[float, float, float]],
+    team_a: dict,
+    team_b: dict,
+    near_team: str | None = None,
+) -> dict[str, dict]:
+    """Assign tracks to the two teams of an event by side of the net, checked by colour.
+
+    During play the two teams never share a half, so the side of the net (``track_near``:
+    median foot point at y < 9) separates them even when both wear similar kits. Which
+    team is near comes from the calibration (``near_team``), else from the colours of
+    each half. A clear colour match (confidence ≥ 0.4) for the other team still wins,
+    so a side switch inside the video is followed when the kits differ.
+    ``team_a``/``team_b`` are ``{"name", "primary", "libero"}`` as in ``assign_teams``.
+    DE: Tracks den zwei Teams nach Netzseite zuordnen, mit Farbe geprüft. Wer vorn ist,
+    kommt aus der Kalibrierung, sonst aus den Farben je Hälfte; eine klare Farbe des
+    anderen Teams gewinnt (Seitenwechsel bei unterschiedlichen Trikots).
+    """
+    names = (team_a["name"], team_b["name"])
+    by_colour = assign_teams(track_colors, [team_a, team_b]) if track_colors else {}
+    teams_by_name = {team_a["name"]: team_a, team_b["name"]: team_b}
+    if near_team in names:
+        near_name = near_team
+    else:
+        # Sum of colour distances for both ways of putting the teams on the halves.
+        # DE: Summe der Farbabstände für beide Möglichkeiten, die Teams zu verteilen.
+        cost = [0.0, 0.0]
+        for track_id, near in track_near.items():
+            lab = track_colors.get(track_id)
+            if lab is None:
+                continue
+            d_a, d_b = _team_distance(lab, team_a), _team_distance(lab, team_b)
+            cost[0] += d_a if near else d_b
+            cost[1] += d_b if near else d_a
+        near_name = names[0] if cost[0] <= cost[1] else names[1]
+    far_name = names[1] if near_name == names[0] else names[0]
+
+    result: dict[str, dict] = {}
+    for track_id, near in track_near.items():
+        side_team = near_name if near else far_name
+        colour = by_colour.get(track_id)
+        if colour is not None and colour["team"] != side_team:
+            lab = track_colors[track_id]
+            gap = _team_distance(lab, teams_by_name[side_team]) - _team_distance(
+                lab, teams_by_name[colour["team"]]
+            )
+            if (
+                colour["confidence"] >= COLOUR_OVERRIDE_CONFIDENCE
+                and gap >= COLOUR_OVERRIDE_MIN_GAP
+            ):
+                result[track_id] = colour
+                continue
+            result[track_id] = {"team": side_team, "confidence": SIDE_CONFIDENCE}
+            continue
+        confidence = max(SIDE_CONFIDENCE, colour["confidence"]) if colour else SIDE_CONFIDENCE
+        result[track_id] = {"team": side_team, "confidence": float(confidence)}
+    return result
+
+
 def _torso_lab(frame: np.ndarray, row: dict) -> tuple[float, float, float] | None:
     # Prefer the area between shoulders and hips from the pose keypoints: a fixed share
     # of the box hits the floor or a neighbour when the player bends or dives.

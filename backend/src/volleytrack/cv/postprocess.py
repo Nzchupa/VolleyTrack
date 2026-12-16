@@ -12,7 +12,7 @@ Positions-Postprocessing (SPEC §5.6–§5.7).
 from __future__ import annotations
 
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import cv2
 import numpy as np
@@ -21,10 +21,18 @@ import pyarrow.parquet as pq
 from scipy.signal import savgol_filter
 
 from volleytrack.cv.geometry import project_points
-from volleytrack.cv.keypoints import foot_point
+from volleytrack.cv.keypoints import foot_point, is_seated
 
-# Play area = court + 1.5 m at the sides and 6 m behind each end line (SPEC §5.6).
-PLAY_AREA = (-1.5, 10.5, -6.0, 24.0)
+# Play area = court + 1 m at the sides and 4 m behind each end line (SPEC §5.6). The
+# sides are tight because benches and spectators sit along the side walls; servers
+# need room behind the end line.
+# DE: Spielbereich = Feld + 1 m seitlich und 4 m hinter jeder Grundlinie. Seitlich eng,
+# weil Bänke und Zuschauer an den Seitenwänden sitzen; Aufschläger brauchen Platz hinten.
+PLAY_AREA = (-1.0, 10.0, -4.0, 22.0)
+# A track seated in at least this share of its judgeable frames is a bench/spectator.
+# DE: Ein Track, der in mindestens diesem Anteil seiner bewertbaren Frames sitzt, ist
+# Bank/Publikum.
+SEATED_SHARE = 0.6
 
 SPEED_CAP_MPS = 9.0
 INTERPOLATE_GAP_S = 0.5
@@ -63,6 +71,7 @@ def in_play_area(x_m: float, y_m: float) -> bool:
 class FilterResult:
     kept_rows: list[dict]
     hidden_track_nos: list[int]
+    seated_track_nos: list[int] = field(default_factory=list)
 
 
 def filter_tracks(
@@ -75,6 +84,8 @@ def filter_tracks(
 ) -> FilterResult:
     """Keep tracks with ≥70 % of foot points in the play area and duration ≥ 1 s.
 
+    Tracks that sit (pose) in ≥ 60 % of their judgeable frames are dropped: on a court
+    players stand, on the bench and in the stands people sit.
     Referee tracks (median position outside the sidelines within ±2 m of the net) are
     excluded and reported as hidden.
     DE: Tracks mit ≥70 % Fußpunkten im Spielbereich und ≥1 s behalten; Schiedsrichter
@@ -86,6 +97,7 @@ def filter_tracks(
 
     kept: list[dict] = []
     hidden: list[int] = []
+    seated: list[int] = []
     for track_no, track_rows in by_track.items():
         xs, ys = foot_points(track_rows, homography)
         in_play = sum(in_play_area(float(x), float(y)) for x, y in zip(xs, ys, strict=True))
@@ -98,13 +110,25 @@ def filter_tracks(
         duration_s = max(t_values) - min(t_values) + 1.0 / fps
         if duration_s < min_duration_s:
             continue
+        if seated_share(track_rows) >= SEATED_SHARE:
+            seated.append(track_no)
+            continue
         median_x = float(np.median(xs))
         median_y = float(np.median(ys))
         if not (0.0 <= median_x <= 9.0) and (7.0 <= median_y <= 11.0):
             hidden.append(track_no)
             continue
         kept.extend(track_rows)
-    return FilterResult(kept_rows=kept, hidden_track_nos=hidden)
+    return FilterResult(kept_rows=kept, hidden_track_nos=hidden, seated_track_nos=seated)
+
+
+def seated_share(rows: list[dict]) -> float:
+    """Share of frames with a seated pose among frames where the pose can be judged.
+
+    DE: Anteil sitzender Frames unter den Frames, in denen die Pose bewertbar ist.
+    """
+    votes = [v for v in (is_seated(r) for r in rows) if v is not None]
+    return sum(votes) / len(votes) if votes else 0.0
 
 
 def apply_edits(rows: list[dict], edits: list[dict]) -> list[dict]:

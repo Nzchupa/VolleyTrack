@@ -55,3 +55,18 @@ def test_compact_marks_invisible_points() -> None:
     assert out[:2] == [-1, -1]
     assert all(isinstance(v, int) for v in out)
     assert compact(None) is None
+
+
+def test_is_seated() -> None:
+    from volleytrack.cv.detect import fake_keypoints
+    from volleytrack.cv.keypoints import is_seated
+
+    standing = fake_keypoints(np.array([0, 0, 40, 100], dtype=np.float32)).reshape(-1)
+    assert is_seated({"kp": standing.tolist()}) is False
+    sitting = standing.reshape(17, 3).copy()
+    sitting[13:15, 1] = sitting[11, 1] + 2  # knees at hip height
+    assert is_seated({"kp": sitting.reshape(-1).tolist()}) is True
+    hidden = sitting.copy()
+    hidden[13:15, 2] = 0.0
+    assert is_seated({"kp": hidden.reshape(-1).tolist()}) is None
+    assert is_seated({"kp": None}) is None

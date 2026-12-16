@@ -29,6 +29,8 @@ from dataclasses import dataclass, field
 import numpy as np
 from scipy.optimize import linear_sum_assignment
 
+from volleytrack.cv.geometry import COURT_LENGTH_M, COURT_WIDTH_M
+
 # A volleyball player rarely exceeds this; plus slack for foot-point jitter.
 # DE: Schneller läuft ein Volleyballer kaum; plus Reserve für Fußpunkt-Rauschen.
 MAX_SPEED_MPS = 6.0
@@ -54,6 +56,7 @@ END_SAMPLES = 5
 # DE: Endgeschwindigkeit über dieses Fenster geschätzt und höchstens so weit extrapoliert.
 VELOCITY_WINDOW_S = 0.5
 MAX_EXTRAPOLATE_S = 1.0
+COURT_MARGIN_M = 0.5
 
 
 @dataclass
@@ -68,6 +71,9 @@ class Tracklet:
     # DE: Geschwindigkeit (m/s) an beiden Enden, um über eine Lücke zu extrapolieren.
     start_v: tuple[float, float] = (0.0, 0.0)
     end_v: tuple[float, float] = (0.0, 0.0)
+    # Seconds with the foot point on the court itself (± 0.5 m), to rank overflow slots.
+    # DE: Sekunden mit Fußpunkt auf dem Feld selbst (± 0,5 m), um überzählige Slots zu ordnen.
+    court_s: float = 0.0
 
 
 @dataclass
@@ -99,6 +105,12 @@ def make_tracklets(
         xs, ys = xy_by_track[track_no]
         ts = np.array([float(r["t_s"]) for r in rows])
         k = min(END_SAMPLES, len(rows))
+        on_court = (
+            (xs >= -COURT_MARGIN_M)
+            & (xs <= COURT_WIDTH_M + COURT_MARGIN_M)
+            & (ys >= -COURT_MARGIN_M)
+            & (ys <= COURT_LENGTH_M + COURT_MARGIN_M)
+        )
         tracklets.append(
             Tracklet(
                 track_no=track_no,
@@ -109,6 +121,7 @@ def make_tracklets(
                 end_xy=(float(np.median(xs[-k:])), float(np.median(ys[-k:]))),
                 start_v=_fit_velocity(ts, xs, ys, at_end=False),
                 end_v=_fit_velocity(ts, xs, ys, at_end=True),
+                court_s=float(on_court.mean()) * float(ts[-1] - ts[0]),
             )
         )
     return tracklets
@@ -280,6 +293,22 @@ def _merge_to_capacity(identities: list[_Identity], capacity: int) -> list[_Iden
     return [item for item in items if item is not None]
 
 
+def _keep_most_on_court(identities: list[_Identity], capacity: int) -> list[_Identity]:
+    """Keep the ``capacity`` identities that spent the most time on the court.
+
+    More identities than capacity remain only when they overlap in time, i.e. more people
+    of one team are seen at once than can play (bench, coach, a stray box). Those extra
+    ones get no slot: the overlay then treats them as non-players.
+    DE: Die ``capacity`` Identitäten mit der meisten Zeit auf dem Feld behalten. Mehr
+    bleiben nur, wenn sie sich zeitlich überlappen (Bank, Trainer, Fehlbox); diese
+    bekommen keinen Slot und gelten im Overlay nicht als Spieler.
+    """
+    if len(identities) <= capacity:
+        return identities
+    ranked = sorted(identities, key=lambda i: sum(m.court_s for m in i.members), reverse=True)
+    return ranked[:capacity]
+
+
 def stitch_identities(
     tracklets: list[Tracklet],
     *,
@@ -300,7 +329,8 @@ def stitch_identities(
     result: dict[int, str] = {}
     for group, members in by_group.items():
         default_cap = TEAM_CAPACITY if group else UNKNOWN_TEAM_CAPACITY
-        identities = _merge_to_capacity(_link_short_gaps(members), caps.get(group, default_cap))
+        cap = caps.get(group, default_cap)
+        identities = _keep_most_on_court(_merge_to_capacity(_link_short_gaps(members), cap), cap)
         identities.sort(key=lambda identity: identity.t_first)
         prefix = group_labels.get(group, "?")
         for slot, identity in enumerate(identities, start=1):

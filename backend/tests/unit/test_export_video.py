@@ -151,3 +151,17 @@ def test_failed_nvenc_falls_back_to_libx264(tmp_path, sample_video, monkeypatch)
     )
     assert result.encoder == "libx264"
     assert (tmp_path / "out.mp4").exists()
+
+
+def test_draw_ball_marker_and_trail() -> None:
+    from volleytrack.cv.export_video import BallPoint, draw_ball
+
+    frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+    ball = {f: BallPoint(x=100.0 + 10 * f, y=300.0) for f in range(5)}
+    draw_ball(frame, ball, 4, scale=1.0)
+    b, g, r = frame[300, 140]
+    assert r > 200 and g > 150 and b < 100  # yellow marker at the current position
+    assert frame[300, 110].any()  # trail behind it
+    empty = np.zeros_like(frame)
+    draw_ball(empty, ball, 10, scale=1.0)
+    assert not empty.any()  # no ball on this frame → nothing drawn

@@ -558,3 +558,53 @@ def test_stats_fills_point_winner_from_sure_ball_hint(factory, tmp_path, monkeyp
     assert (rallies[1].point_team_id, rallies[1].point_source) == (team_b.id, "manual")
     assert (rallies[2].point_team_id, rallies[2].point_source) == (None, None)
     session.close()
+
+
+def test_detect_adds_far_half_crop_when_calibrated(factory, tmp_path, monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from volleytrack.core.storage import LocalStorage
+    from volleytrack.cv.detect import CropDetector, DetectionSummary
+    from volleytrack.cv.geometry import estimate_homography
+    from volleytrack.db.models import Calibration
+    from volleytrack.worker import processor as processor_module
+
+    used: dict = {}
+
+    def fake_detect_video(src, out, detector, **kwargs):
+        used["detector"], used["model"] = detector, kwargs["model"]
+        return DetectionSummary(frames_processed=10, total_frames=10, detections=5, elapsed_s=1.0)
+
+    monkeypatch.setattr(processor_module, "UltralyticsDetector", lambda **_: object())
+    monkeypatch.setattr(processor_module, "detect_video", fake_detect_video)
+    monkeypatch.setattr(
+        processor_module, "ffprobe", lambda _path: SimpleNamespace(width=1920, height=1080)
+    )
+    session = factory()
+    video = session.scalar(select(Video))
+    user = session.scalar(select(User))
+    h = estimate_homography(
+        [(300, 1000), (1620, 1000), (1320, 520), (600, 520)], [(0, 0), (9, 0), (9, 18), (0, 18)]
+    )
+    session.add(
+        Calibration(
+            video_id=video.id,
+            frame_idx=0,
+            points={},
+            homography=h.tolist(),
+            reprojection_error_px=0.0,
+            visible_polygon=[],
+        )
+    )
+    jobs_service.enqueue_process(session, user, video.id, "balanced")
+    detect = session.scalar(select(Job).where(Job.kind == "detect"))
+    detect.status = "running"
+    session.commit()
+
+    processor_module.LocalGPUProcessor(LocalStorage(tmp_path / "storage")).process(session, detect)
+
+    assert isinstance(used["detector"], CropDetector)
+    assert "+far" in used["model"]
+    session.refresh(detect)
+    assert "far half" in detect.stage
+    session.close()
