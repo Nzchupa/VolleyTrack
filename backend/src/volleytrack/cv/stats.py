@@ -46,11 +46,51 @@ def _valid(positions: list[dict]) -> list[dict]:
     return [p for p in positions if p["visible"] and p["speed_mps"] <= SPEED_CAP_MPS]
 
 
-def _count_sprints(valid: list[dict], fps: float) -> int:
+def _one_per_frame(positions: list[dict]) -> list[dict]:
+    """One sample per frame, in frame order: a player is in one place at a time.
+
+    Several tracks of one player can overlap (two boxes on one person, a track kept alive
+    next to the new one); counting both doubled time and distance. Seen samples win over
+    filled ones, then the track of the previous frame goes on.
+    DE: Ein Sample je Frame: ein Spieler ist nur an einem Ort. Überlappende Tracks eines
+    Spielers zählten Zeit und Distanz doppelt. Gesehene Samples vor aufgefüllten, dann
+    bleibt der Track des vorigen Frames.
+    """
+    by_frame: dict[int, list[dict]] = defaultdict(list)
+    for position in positions:
+        by_frame[int(position["frame_idx"])].append(position)
+    out: list[dict] = []
+    for frame in sorted(by_frame):
+        last = out[-1].get("track_id") if out else None
+        out.append(
+            min(
+                by_frame[frame],
+                key=lambda p: (
+                    bool(p.get("estimated")),
+                    bool(p.get("interpolated")),
+                    p.get("track_id") != last,
+                ),
+            )
+        )
+    return out
+
+
+def _segments(samples: list[dict]) -> list[list[dict]]:
+    """Runs of samples in consecutive frames (DE: Läufe aufeinanderfolgender Frames)."""
+    out: list[list[dict]] = []
+    for sample in samples:
+        if out and int(sample["frame_idx"]) - int(out[-1][-1]["frame_idx"]) == 1:
+            out[-1].append(sample)
+        else:
+            out.append([sample])
+    return out
+
+
+def _count_sprints(segment: list[dict], fps: float) -> int:
     min_frames = max(1, int(round(SPRINT_MIN_S * fps)))
     count = 0
     run = 0
-    for position in valid:
+    for position in segment:
         if position["speed_mps"] > SPRINT_SPEED_MPS:
             run += 1
         else:
@@ -75,31 +115,38 @@ def zone_pct(valid: list[dict]) -> dict[int, float]:
 
 
 def player_stats(positions: list[dict], *, fps: float) -> dict:
-    """Statistics for a single player (one track's positions)."""
-    valid = sorted(_valid(positions), key=lambda p: int(p["frame_idx"]))
+    """Statistics for a single player (the positions of all their tracks)."""
+    valid = _one_per_frame(_valid(positions))
 
     visible_s = len(valid) / fps if fps > 0 else 0.0
     distance_m = 0.0
-    for a, b in zip(valid, valid[1:], strict=False):
-        if int(b["frame_idx"]) - int(a["frame_idx"]) == 1:
-            distance_m += math.hypot(b["x_m"] - a["x_m"], b["y_m"] - a["y_m"])
+    for segment in _segments(valid):
+        for a, b in zip(segment, segment[1:], strict=False):
+            step_m = math.hypot(b["x_m"] - a["x_m"], b["y_m"] - a["y_m"])
+            # Changing over to another track of the player is not a walk.
+            # DE: Der Wechsel auf einen anderen Track des Spielers ist kein Weg.
+            if a.get("track_id") == b.get("track_id") or step_m * fps <= SPEED_CAP_MPS:
+                distance_m += step_m
 
     avg_speed_mps = distance_m / visible_s if visible_s > 0 else 0.0
     distance_per_min = distance_m / (visible_s / 60.0) if visible_s > 0 else 0.0
 
     # Estimated stretches (player hidden, path guessed) count for distance and time, but
-    # never for top speed or sprints: a guess must not set a record.
+    # never for top speed or sprints: a guess must not set a record. Both are measured
+    # within unbroken stretches, so two short runs with a gap between are not one sprint.
     # DE: Geschätzte Abschnitte zählen für Distanz und Zeit, nie für Höchsttempo/Sprints.
-    observed = [p for p in valid if not p.get("estimated")]
-    speeds = np.array([p["speed_mps"] for p in observed], dtype=np.float64)
+    # Beides nur innerhalb lückenloser Abschnitte.
+    observed = _segments([p for p in valid if not p.get("estimated")])
     window = max(1, int(round(MAX_SPEED_WINDOW_S * fps)))
-    if len(speeds) == 0:
-        max_speed_mps = 0.0
-    elif len(speeds) >= window:
-        rolling = np.convolve(speeds, np.ones(window) / window, mode="valid")
-        max_speed_mps = float(rolling.max())
-    else:
-        max_speed_mps = float(speeds.max())
+    speeds = [np.array([p["speed_mps"] for p in segment], dtype=np.float64) for segment in observed]
+    rolling = [
+        float(np.convolve(v, np.ones(window) / window, mode="valid").max())
+        for v in speeds
+        if len(v) >= window
+    ]
+    # Nothing as long as the window: the best average there is.
+    # DE: Kein Abschnitt so lang wie das Fenster: bester vorhandener Mittelwert.
+    max_speed_mps = max(rolling or [float(v.mean()) for v in speeds], default=0.0)
 
     return {
         "visible_s": visible_s,
@@ -107,31 +154,44 @@ def player_stats(positions: list[dict], *, fps: float) -> dict:
         "distance_per_min": distance_per_min,
         "avg_speed_mps": avg_speed_mps,
         "max_speed_mps": max_speed_mps,
-        "sprints": _count_sprints(observed, fps),
+        "sprints": sum(_count_sprints(segment, fps) for segment in observed),
         "zones_pct": zone_pct(valid),
     }
+
+
+def occupancy(positions: list[dict], *, cell_m: float = HEATMAP_CELL_M) -> np.ndarray:
+    """Visible samples per cell of the extended court.
+
+    DE: Sichtbare Samples je Zelle des erweiterten Spielfelds.
+    """
+    x_min, x_max, y_min, y_max = EXTENDED_COURT
+    nx = int(round((x_max - x_min) / cell_m))
+    ny = int(round((y_max - y_min) / cell_m))
+    histogram = np.zeros((ny, nx), dtype=np.float32)
+    for position in _one_per_frame([p for p in positions if p["visible"]]):
+        xi = math.floor((position["x_m"] - x_min) / cell_m)
+        yi = math.floor((position["y_m"] - y_min) / cell_m)
+        if 0 <= xi < nx and 0 <= yi < ny:
+            histogram[yi, xi] += 1.0
+    return histogram
+
+
+def smooth_heatmap(
+    histogram: np.ndarray, *, cell_m: float = HEATMAP_CELL_M, sigma_m: float = HEATMAP_SIGMA_M
+) -> np.ndarray:
+    """Blur (σ in metres) and scale to a peak of 1 (DE: weichzeichnen, Maximum auf 1)."""
+    blurred = cv2.GaussianBlur(histogram, (0, 0), sigmaX=sigma_m / cell_m)
+    peak = blurred.max()
+    if peak > 0:
+        blurred /= peak
+    return blurred
 
 
 def heatmap(
     positions: list[dict], *, cell_m: float = HEATMAP_CELL_M, sigma_m: float = HEATMAP_SIGMA_M
 ) -> np.ndarray:
     """2D heatmap over the extended court (0.25 m cells, Gaussian blur σ = 0.5 m, normalised)."""
-    x_min, x_max, y_min, y_max = EXTENDED_COURT
-    nx = int(round((x_max - x_min) / cell_m))
-    ny = int(round((y_max - y_min) / cell_m))
-    histogram = np.zeros((ny, nx), dtype=np.float32)
-    for position in positions:
-        if not position["visible"]:
-            continue
-        xi = int((position["x_m"] - x_min) / cell_m)
-        yi = int((position["y_m"] - y_min) / cell_m)
-        if 0 <= xi < nx and 0 <= yi < ny:
-            histogram[yi, xi] += 1.0
-    blurred = cv2.GaussianBlur(histogram, (0, 0), sigmaX=sigma_m / cell_m)
-    peak = blurred.max()
-    if peak > 0:
-        blurred /= peak
-    return blurred
+    return smooth_heatmap(occupancy(positions, cell_m=cell_m), cell_m=cell_m, sigma_m=sigma_m)
 
 
 def render_heatmap(heatmap_array: np.ndarray, path: Path, *, title: str = "Heatmap") -> None:

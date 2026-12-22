@@ -25,7 +25,11 @@ from volleytrack.core.config import get_settings
 from volleytrack.core.storage import Storage
 from volleytrack.cv import ball as ball_cv
 from volleytrack.cv.anchors import MATCH_WINDOW_S, Anchor, match_anchors_to_tracks
-from volleytrack.cv.camera_motion import CameraMotionSegment, detect_camera_motion
+from volleytrack.cv.camera_motion import (
+    CAMERA_MOTION_VERSION,
+    CameraMotionSegment,
+    detect_camera_motion,
+)
 from volleytrack.cv.detect import (
     PRESETS,
     CropDetector,
@@ -49,6 +53,7 @@ from volleytrack.cv.postprocess import (
     write_estimated_boxes,
     write_positions,
 )
+from volleytrack.cv.rallies import Rally as CvRally
 from volleytrack.cv.rallies import activity_signal, base_track_no, detect_rallies, serving_teams
 from volleytrack.cv.stats import compute_stats
 from volleytrack.cv.teams import (
@@ -423,9 +428,10 @@ class LocalGPUProcessor:
         candidates_dir = self._path(video, "ball_detections")
         calibration = db.scalar(select(Calibration).where(Calibration.video_id == video.id))
         roi = None
-        if calibration is not None:
-            meta = ffprobe(self._path(video, "proxy.mp4"))
-            roi = court_volume_polygon(np.array(calibration.homography), meta.width, meta.height)
+        if calibration is not None and video.width and video.height:
+            # Stored size, not ffprobe: the proxy may be deleted while statistics stay.
+            # DE: Gespeicherte Größe statt ffprobe: der Proxy kann schon gelöscht sein.
+            roi = court_volume_polygon(np.array(calibration.homography), video.width, video.height)
         track = ball_cv.build_ball_track(
             ball_cv.read_candidates(candidates_dir),
             fps=video.fps or 25.0,
@@ -627,7 +633,7 @@ class LocalGPUProcessor:
         # reuse the last result so an edit does not rescan the whole video.
         # DE: Kamerabewegung hängt nur von Proxy und Kalibrierung ab, nicht von Edits:
         # letztes Ergebnis wiederverwenden, damit ein Edit nicht das ganze Video neu scannt.
-        key = _cache_key(calibration.frame_idx, calibration.homography, fps)
+        key = _cache_key(CAMERA_MOTION_VERSION, calibration.frame_idx, calibration.homography, fps)
         cached = self._cache_get(video, "camera_motion", key)
         if cached is not None:
             if progress:
@@ -843,13 +849,21 @@ class LocalGPUProcessor:
         homography = np.array(calibration.homography) if calibration else None
         # Ball moves auto rally bounds to the serve toss and the landing (SPEC §5.8).
         # DE: Der Ball verschiebt Auto-Grenzen auf Aufwurf und Aufprall (SPEC §5.8).
+        landings: dict[int, int] = {}
         for rally in auto:
             hint = ball_cv.rally_hint(
                 rally.frame_start, rally.frame_end, ball, fps=fps, homography=homography
             )
+            found_end = rally.frame_end
             rally.frame_start, rally.frame_end = ball_cv.refine_rally_bounds(
                 rally.frame_start, rally.frame_end, hint, fps=fps
             )
+            if hint and hint["confidence"] == "high" and rally.frame_end != found_end:
+                landings[rally.frame_end] = hint["end_frame"]
+        auto = [
+            CvRally(start, end)
+            for start, end in ball_cv.separate_rallies([(r.frame_start, r.frame_end) for r in auto])
+        ]
         rallies_service.populate_rallies(db, video, auto)
 
         stored = db.scalars(
@@ -876,6 +890,7 @@ class LocalGPUProcessor:
                 fps=fps,
                 homography=homography,
                 sides=sides,
+                landing_frame=landings.get(rally.frame_end) if rally.source == "auto" else None,
             )
         self._path(video, "ball_hints.json").write_text(json.dumps(hints, indent=2))
         for rally in stored:

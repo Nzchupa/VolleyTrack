@@ -317,3 +317,23 @@ cd ../frontend && pnpm lint && pnpm typecheck && pnpm test && pnpm build        
 - Give a player a number, press "Обробити": the number is on the same person, the "Трекінг" line in
   the queue ends with "edits kept 1/1".
 - Delete an auto rally, make any track edit, wait for the queue: the rally stays deleted.
+
+## Code review 2026-12-22, package C: wrong numbers
+
+- Events with several videos: zones are weighted by time over all videos, "Порівняння" uses all
+  videos of an event (it kept the last one), the heatmap covers all tracks and videos of a player.
+- Two tracks on one player no longer count time and distance twice; two short runs with a gap
+  between are not one sprint.
+- Calibration: one misplaced point of five or more no longer bends the court (threshold was 3 m
+  instead of pixels). A new calibration recomputes a processed video by itself; a copied one is
+  scaled to the video's resolution.
+- Camera motion is also checked before the calibration frame; a covered or turned camera counts.
+- Rallies: none runs through seconds without visible players, none overlap; clips shorter than 1 s
+  no longer crash the stats. Landing point is where the ball touches the floor, not its centre.
+- Videos keep upload order and can be moved (all had index 0); track edits work after "Видалити медіа".
+- Excel: "Розстановка" is filled, all headers are Ukrainian. Compare chart: no point for a match the
+  player missed (was 0 m).
+
+### How to verify
+- After any track edit or a new "Обробити": compare a player's distance and zones before and after.
+- Event with two videos: the player's minutes in "Гравці" are the sum of both.

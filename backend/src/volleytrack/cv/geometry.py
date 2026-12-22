@@ -46,11 +46,29 @@ COURT_LINES: list[tuple[tuple[float, float], tuple[float, float]]] = [
 ]
 
 
+# A click this far off (share of the court's size in the picture) is a mistake; less is
+# normal for a wide lens, which bends the lines.
+# DE: Ein Klick so weit daneben (Anteil der Feldgröße im Bild) ist ein Fehler; weniger ist
+# bei Weitwinkel normal, weil er Linien krümmt.
+OUTLIER_SHARE = 0.01
+
+
+def _inverse(homography: np.ndarray | None) -> np.ndarray | None:
+    if homography is None or abs(np.linalg.det(homography)) < 1e-12:
+        return None
+    inverse = np.linalg.inv(homography)
+    return inverse / inverse[2, 2] if inverse[2, 2] else inverse
+
+
 def estimate_homography(image_points, court_points) -> np.ndarray:
     """Estimate the homography mapping image pixels → court metres.
 
-    Uses RANSAC (threshold 3.0 px) for ≥ 5 points, plain DLT for exactly 4 (SPEC §5.2).
-    DE: Homographie Bild-Pixel → Spielfeld-Meter schätzen.
+    Exactly 4 points fit exactly. With more, RANSAC drops a point clicked in the wrong
+    place and the rest is fitted together (SPEC §5.2). The fit runs court → image, so the
+    threshold is in pixels: metres would let a click metres off the line pass.
+    DE: Homographie Bild-Pixel → Spielfeld-Meter schätzen. Ab 5 Punkten verwirft RANSAC
+    falsch gesetzte Punkte. Geschätzt wird Feld → Bild, damit die Schwelle in Pixeln gilt:
+    in Metern ginge ein um Meter falscher Klick durch.
     """
     image = np.asarray(image_points, dtype=np.float64)
     court = np.asarray(court_points, dtype=np.float64)
@@ -59,7 +77,9 @@ def estimate_homography(image_points, court_points) -> np.ndarray:
     if image.shape[0] == 4:
         homography, _ = cv2.findHomography(image, court, method=0)
     else:
-        homography, _ = cv2.findHomography(image, court, cv2.RANSAC, 3.0)
+        threshold_px = max(3.0, OUTLIER_SHARE * float(np.hypot(*np.ptp(image, axis=0))))
+        to_image, _ = cv2.findHomography(court, image, cv2.RANSAC, threshold_px)
+        homography = _inverse(to_image)
     if homography is None:
         raise ValueError("homography estimation failed")
     return homography

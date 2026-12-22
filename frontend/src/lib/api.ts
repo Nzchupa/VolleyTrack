@@ -418,9 +418,7 @@ export interface PlayerStats {
   label: string
   team_id: string | null
   number: number | null
-  track_id?: string
-  track_ids?: string[]
-  video_id?: string
+  sources: { video_id: string; track_ids: string[] }[]
   visible_s: number
   distance_m: number
   distance_per_min: number
@@ -524,9 +522,10 @@ export const compareApi = {
 }
 
 export const heatmapApi = {
-  get: (videoId: string, trackId: string) =>
+  // One player of the event stats, over all videos of the event.
+  get: (eventId: string, key: string) =>
     request<{ heatmap: number[][] }>(
-      `/videos/${videoId}/heatmap?track_id=${encodeURIComponent(trackId)}`,
+      `/events/${eventId}/heatmap?key=${encodeURIComponent(key)}`,
     ),
 }
 

@@ -27,14 +27,13 @@ export function PlayersTab({ eventId }: { eventId: string }) {
     : all.filter((player) => player.number != null || player.visible_s >= SHORT_TRACK_S)
   const anyAssigned = all.some((player) => player.number != null)
   const selected = all.find((player) => player.key === selectedKey)
-  const heatmapVideoId = selected?.video_id ?? videos.data?.[0]?.id
   const editorVideo = videos.data?.find((video) => video.status === 'processed') ?? videos.data?.[0]
   const teamName = (id: string | null) => teams.data?.find((team) => team.id === id)?.name ?? '—'
 
   const heatmap = useQuery({
-    queryKey: ['heatmap', heatmapVideoId, selected?.track_id],
-    queryFn: () => heatmapApi.get(heatmapVideoId!, selected!.track_id!),
-    enabled: !!heatmapVideoId && !!selected?.track_id,
+    queryKey: ['heatmap', eventId, selected?.key],
+    queryFn: () => heatmapApi.get(eventId, selected!.key),
+    enabled: !!selected,
   })
 
   if (stats.isPending) {
@@ -113,7 +112,7 @@ export function PlayersTab({ eventId }: { eventId: string }) {
         </div>
 
         <div>
-          {selected?.track_id && heatmap.data ? (
+          {selected && heatmap.data ? (
             <HeatmapCanvas heatmap={heatmap.data.heatmap} />
           ) : (
             <p className="text-sm text-muted-foreground">{t('players.select')}</p>

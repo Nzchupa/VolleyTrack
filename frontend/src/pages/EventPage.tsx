@@ -241,6 +241,19 @@ function VideoTab({ eventId }: { eventId: string }) {
     }
   }
 
+  const reorder = useMutation({
+    mutationFn: (changes: { id: string; position: number }[]) =>
+      Promise.all(changes.map(({ id, position }) => videosApi.update(id, position))),
+    onError: (error) => toast.error(error.message),
+    // The order decides the score and the rally list too.
+    // DE: Die Reihenfolge bestimmt auch Spielstand und Ballwechselliste.
+    onSettled: () => {
+      for (const key of ['videos', 'score', 'event-stats']) {
+        void queryClient.invalidateQueries({ queryKey: [key, eventId] })
+      }
+    },
+  })
+
   function move(video: Video, direction: -1 | 1) {
     const list = videos.data ?? []
     const index = list.findIndex((item) => item.id === video.id)
@@ -248,10 +261,17 @@ function VideoTab({ eventId }: { eventId: string }) {
     if (!other) {
       return
     }
-    Promise.all([
-      videosApi.update(video.id, other.order_index),
-      videosApi.update(other.id, video.order_index),
-    ]).then(() => queryClient.invalidateQueries({ queryKey: ['videos', eventId] }))
+    // Number the whole list: videos uploaded by older versions all had the index 0.
+    // DE: Ganze Liste nummerieren: Videos älterer Versionen hatten alle den Index 0.
+    const order = [...list]
+    order[index] = other
+    order[index + direction] = video
+    reorder.mutate(
+      order
+        .map((item, position) => ({ item, position }))
+        .filter(({ item, position }) => item.order_index !== position)
+        .map(({ item, position }) => ({ id: item.id, position })),
+    )
   }
 
   return (
@@ -309,7 +329,7 @@ function VideoTab({ eventId }: { eventId: string }) {
                 <div className="flex flex-col">
                   <button
                     type="button"
-                    disabled={index === 0}
+                    disabled={index === 0 || reorder.isPending}
                     onClick={() => move(video, -1)}
                     className="rounded p-0.5 hover:bg-accent disabled:opacity-30"
                     aria-label={t('event.moveUp')}
@@ -318,7 +338,7 @@ function VideoTab({ eventId }: { eventId: string }) {
                   </button>
                   <button
                     type="button"
-                    disabled={index === list.length - 1}
+                    disabled={index === list.length - 1 || reorder.isPending}
                     onClick={() => move(video, 1)}
                     className="rounded p-0.5 hover:bg-accent disabled:opacity-30"
                     aria-label={t('event.moveDown')}

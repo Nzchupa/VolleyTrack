@@ -40,7 +40,12 @@ export default function ComparePage() {
   const lineData = (compare.data?.events ?? []).map((event) => {
     const row: Record<string, string | number> = { name: event.title }
     for (const player of players) {
-      row[player.key] = player.per_event[event.id]?.distance_per_min ?? 0
+      // Did not play in this event: no point on the line, not zero metres.
+      // DE: In diesem Event nicht gespielt: kein Punkt statt null Meter.
+      const played = player.per_event[event.id]
+      if (played) {
+        row[player.key] = played.distance_per_min
+      }
     }
     return row
   })

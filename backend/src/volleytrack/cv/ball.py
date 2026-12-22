@@ -615,6 +615,9 @@ def read_ball_track(path: Path) -> list[dict]:
 # ----------------------------------------------------------------------------------------
 
 
+BALL_RADIUS_M = 0.105
+
+
 @dataclass(frozen=True)
 class RallyHintParams:
     lead_s: float = 3.0  # ball seen this long before the rally start counts (serve toss)
@@ -694,12 +697,15 @@ def rally_hint(
     homography: np.ndarray | None,
     sides: dict[str, int] | None = None,
     params: RallyHintParams | None = None,
+    landing_frame: int | None = None,
 ) -> dict | None:
     """What the ball says about one rally: start/end frames, landing point, winner.
 
     The winner is a hint only: ball in on a side → the other side wins; ball out
     beyond a side → that side wins (the opponent hit it last, block touches aside).
-    ``None`` when the ball is seen in too few frames of the rally.
+    ``None`` when the ball is seen in too few frames of the rally. ``landing_frame`` is a
+    floor bounce found before (the rally end was then moved to it): it is used as it is,
+    since searching again from the moved end could find an earlier touch.
     DE: Was der Ball über einen Ballwechsel sagt. Der Sieger ist nur ein Hinweis:
     Ball im Feld einer Seite → die andere Seite gewinnt; Ball im Aus → diese Seite.
     """
@@ -715,6 +721,8 @@ def rally_hint(
 
     search_from = frame_end - int(round(params.bounce_before_end_s * fps))
     bounces = [b for b in find_bounces(window, fps) if int(b["frame_idx"]) >= search_from]
+    if landing_frame is not None:
+        bounces = [b for b in window if int(b["frame_idx"]) == landing_frame]
     bounce = bounces[0] if bounces else None
     landing = bounce or window[-1]
     hint: dict = {
@@ -730,7 +738,7 @@ def rally_hint(
     }
     if homography is None:
         return hint
-    x_m, y_m = project_points(homography, [[landing["x_px"], landing["y_px"]]])[0]
+    x_m, y_m = _floor_contact(homography, float(landing["x_px"]), float(landing["y_px"]))
     hint["landing_x_m"] = round(float(x_m), 2)
     hint["landing_y_m"] = round(float(y_m), 2)
     if not bounce:
@@ -747,6 +755,42 @@ def rally_hint(
         if len(winners) == 1:
             hint["winner_team_id"] = winners[0]
     return hint
+
+
+def _floor_contact(homography: np.ndarray, x_px: float, y_px: float) -> tuple[float, float]:
+    """Court position where a ball lying at this picture point touches the floor.
+
+    The tracked point is the ball's centre, a radius above the floor. Seen from a low
+    camera that projects up to half a metre too far back, enough to turn "in" into "out".
+    DE: Feldposition, an der ein Ball an diesem Bildpunkt den Boden berührt. Verfolgt wird
+    der Mittelpunkt, einen Radius über dem Boden; bei flacher Kamera läge er zu weit hinten.
+    """
+    x_m, y_m = project_points(homography, [[x_px, y_px]])[0]
+    # Pixels per metre across and along the view: their ratio is the sine of the camera's
+    # downward angle, 1 straight from above, where the centre hides the contact point.
+    # DE: Pixel je Meter quer und längs zur Sicht: ihr Verhältnis ist der Sinus des Winkels.
+    to_image = np.linalg.inv(homography)
+    here = project_points(to_image, [[x_m, y_m], [x_m + 0.1, y_m], [x_m, y_m + 0.1]])
+    across, along = np.linalg.svd((here[1:] - here[0]) / 0.1, compute_uv=False)
+    if not np.isfinite(across) or across <= 0:
+        return float(x_m), float(y_m)
+    drop_px = BALL_RADIUS_M * across * float(np.sqrt(max(0.0, 1.0 - (along / across) ** 2)))
+    x_m, y_m = project_points(homography, [[x_px, y_px + drop_px]])[0]
+    return float(x_m), float(y_m)
+
+
+def separate_rallies(bounds: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Cut overlaps: a rally starts after the previous one (time-ordered bounds) has ended.
+
+    DE: Überlappungen kürzen: ein Ballwechsel beginnt nach dem Ende des vorigen.
+    """
+    out: list[tuple[int, int]] = []
+    for start, end in sorted(bounds):
+        if out and start <= out[-1][1]:
+            start = out[-1][1] + 1
+        if start < end:
+            out.append((start, end))
+    return out
 
 
 def refine_rally_bounds(

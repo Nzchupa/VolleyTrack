@@ -37,13 +37,22 @@ def activity_signal(
         if position["visible"] and _on_court(position):
             by_frame[int(position["frame_idx"])].append(float(position["speed_mps"]))
 
+    if not by_frame:
+        return {}
     frames = sorted(by_frame)
-    signal = np.array([float(np.median(by_frame[f])) for f in frames])
-    window = max(1, int(round(smooth_s * fps)))
-    if len(signal) > 1 and window > 1:
-        kernel = np.ones(window) / window
-        signal = np.convolve(signal, kernel, mode="same")
-    return dict(zip(frames, signal, strict=True))
+    # Averaged over real time and only over frames that have a value: a gap (nobody
+    # visible, camera moved) or the start of the video does not pull the activity down.
+    # DE: Über echte Zeit und nur über Frames mit Wert gemittelt: eine Lücke oder der
+    # Videoanfang drückt die Aktivität nicht.
+    index = np.asarray(frames) - frames[0]
+    dense = np.zeros(index[-1] + 1)
+    present = np.zeros(index[-1] + 1)
+    dense[index] = [float(np.median(by_frame[f])) for f in frames]
+    present[index] = 1.0
+    kernel = np.ones(max(1, int(round(smooth_s * fps))))
+    offset = (len(kernel) - 1) // 2
+    total, count = (np.convolve(v, kernel)[offset : offset + len(v)] for v in (dense, present))
+    return dict(zip(frames, (total[index] / count[index]).tolist(), strict=True))
 
 
 ACTIVITY_COURT_MARGIN_M = 1.0
@@ -68,7 +77,13 @@ def detect_rallies(
     min_rally_s: float = 3.0,
     merge_gap_s: float = 1.5,
 ) -> list[Rally]:
-    """Hysteresis-based rally detection over the activity signal."""
+    """Hysteresis-based rally detection over the activity signal.
+
+    Frames without a value (nobody visible, camera moved) say nothing: a long gap ends the
+    rally before it and a start has to be seen without one.
+    DE: Hysterese über dem Aktivitätssignal. Frames ohne Wert sagen nichts: eine lange
+    Lücke beendet den Ballwechsel davor, ein Beginn muss lückenlos gesehen werden.
+    """
     frames = sorted(activity)
     if not frames:
         return []
@@ -81,8 +96,17 @@ def detect_rallies(
     start_count = 0
     end_count = 0
     rally_start = 0
+    prev = frames[0]
 
     for frame in frames:
+        gap = frame - prev - 1
+        if in_rally and gap >= end_frames:
+            spans.append((rally_start, max(rally_start, prev - end_count)))
+            in_rally = False
+            end_count = 0
+        if gap > start_frames // 2:
+            start_count = 0
+        prev = frame
         value = activity[frame]
         if not in_rally:
             if value > start_threshold:
@@ -96,7 +120,7 @@ def detect_rallies(
             if value < end_threshold:
                 end_count += 1
                 if end_count >= end_frames:
-                    spans.append((rally_start, frame - end_count + 1))
+                    spans.append((rally_start, max(rally_start, frame - end_count + 1)))
                     in_rally = False
                     start_count = 0
                     end_count = 0

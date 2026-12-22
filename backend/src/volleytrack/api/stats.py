@@ -35,6 +35,15 @@ def event_stats(
     return data
 
 
+@router.get("/events/{event_id}/heatmap")
+def player_heatmap(event_id: str, key: str, db: Db, user: CurrentUser, storage: StorageDep):
+    """Heatmap of the player ``key`` of the event stats, over all videos of the event."""
+    data = stats_service.player_heatmap(db, user, storage, event_id, key)
+    if data is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "no positions for this player")
+    return {"heatmap": data}
+
+
 @router.get("/events/{event_id}/score")
 def event_score(event_id: str, db: Db, user: CurrentUser, storage: StorageDep):
     """Score per rally and per set, derived from rally point winners (SPEC §5.8a).

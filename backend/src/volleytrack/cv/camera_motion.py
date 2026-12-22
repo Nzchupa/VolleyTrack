@@ -19,6 +19,13 @@ import numpy as np
 from volleytrack.cv.geometry import project_points
 
 _ORB_FEATURES = 2000
+# Raise when the check changes, so stored results are computed again.
+# DE: Erhöhen, wenn sich die Prüfung ändert, damit gespeicherte Ergebnisse neu entstehen.
+CAMERA_MOTION_VERSION = 2
+
+# Fewer features than this outside the court (blank wall, dark hall) cannot tell anything.
+# DE: Weniger Merkmale außerhalb des Feldes (leere Wand, dunkle Halle) sagen nichts aus.
+MIN_REFERENCE_FEATURES = 20
 
 
 @dataclass
@@ -33,25 +40,27 @@ def _orb_features(image: np.ndarray, mask: np.ndarray | None = None):
     return orb.detectAndCompute(image, mask)
 
 
-def _shift_px_from_ref(ref_keypoints, ref_descriptors, sample_image: np.ndarray) -> float:
-    """Median keypoint displacement between the reference features and a sample image."""
-    if ref_descriptors is None:
-        return 0.0
+def _shift_px_from_ref(ref_keypoints, ref_descriptors, sample_image: np.ndarray) -> float | None:
+    """Median keypoint displacement between the reference features and a sample image.
+
+    ``None`` when the pictures cannot be matched: the camera shows something else.
+    DE: Mediane Verschiebung; ``None``, wenn die Bilder nicht zusammenpassen.
+    """
     keypoints, descriptors = _orb_features(sample_image, None)
     if descriptors is None or len(keypoints) < 4:
-        return 0.0
+        return None
 
     matcher = cv2.BFMatcher(cv2.NORM_HAMMING, crossCheck=False)
     matches = matcher.knnMatch(ref_descriptors, descriptors, k=2)
-    good = [m for m, n in matches if m.distance < 0.75 * n.distance]
+    good = [p[0] for p in matches if len(p) == 2 and p[0].distance < 0.75 * p[1].distance]
     if len(good) < 4:
-        return 0.0
+        return None
 
     src = np.float32([ref_keypoints[m.queryIdx].pt for m in good]).reshape(-1, 1, 2)
     dst = np.float32([keypoints[m.trainIdx].pt for m in good]).reshape(-1, 1, 2)
     transform, inliers = cv2.estimateAffinePartial2D(src, dst)
     if transform is None:
-        return 0.0
+        return None
 
     # Median raw displacement of the RANSAC inliers (matches consistent with the
     # dominant motion), not the residual after the transform.
@@ -65,9 +74,11 @@ def _shift_px_from_ref(ref_keypoints, ref_descriptors, sample_image: np.ndarray)
 
 def compute_shift_px(
     reference_image: np.ndarray, sample_image: np.ndarray, mask: np.ndarray | None = None
-) -> float:
+) -> float | None:
     """Median keypoint displacement (px) between two frames, via ORB + similarity transform."""
     keypoints, descriptors = _orb_features(reference_image, mask)
+    if descriptors is None or len(keypoints) < MIN_REFERENCE_FEATURES:
+        return 0.0
     return _shift_px_from_ref(keypoints, descriptors, sample_image)
 
 
@@ -97,8 +108,14 @@ def detect_camera_motion(
 ) -> list[CameraMotionSegment]:
     """Detect camera-motion segments by matching samples to the calibration frame.
 
-    Reads the video once, front to back (``grab`` skips decoding to an image); seeking
-    per sample is ~100× slower on long-GOP H.264. ``progress_callback(frame_idx, total)``
+    The whole video is checked, also before the calibration frame. A sample that cannot be
+    matched at all (camera turned away or covered) counts as moved.
+    DE: Geprüft wird das ganze Video, auch vor dem Kalibrier-Frame. Ein Sample ohne
+    Übereinstimmung (Kamera weggedreht oder verdeckt) gilt als bewegt.
+
+    Apart from one jump to the calibration frame, reads the video once, front to back
+    (``grab`` skips decoding to an image); seeking per sample is ~100× slower on long-GOP
+    H.264. ``progress_callback(frame_idx, total)``
     is called per sample and may raise to stop early.
     DE: Kamerabewegung durch Abgleich mit dem Kalibrier-Frame; Video wird einmal
     sequenziell gelesen (Suchen ist bei H.264 ~100× langsamer).
@@ -109,51 +126,53 @@ def detect_camera_motion(
 
     try:
         total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-        sample_stride = max(1, round(fps * sample_interval_s))
-        sample_set = set(range(calibration_frame_idx + sample_stride, total_frames, sample_stride))
+        cap.set(cv2.CAP_PROP_POS_FRAMES, calibration_frame_idx)
+        ok, frame = cap.read()
+        if not ok:
+            return []
+        reference = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        mask = _court_interior_mask(homography, reference.shape)
+        ref_keypoints, ref_descriptors = _orb_features(reference, mask)
+        if ref_descriptors is None or len(ref_keypoints) < MIN_REFERENCE_FEATURES:
+            return []
+    finally:
+        cap.release()
 
-        reference = None
-        ref_keypoints = ref_descriptors = None
-        segments: list[CameraMotionSegment] = []
-        run_start = None
-        run_count = 0
-        run_peak = 0.0
-
+    sample_stride = max(1, round(fps * sample_interval_s))
+    segments: list[CameraMotionSegment] = []
+    run_start = 0
+    run_count = 0
+    run_peak = 0.0
+    # A fresh reader: seeking back is not frame-exact in every file.
+    # DE: Neuer Leser: Zurückspringen ist nicht in jeder Datei framegenau.
+    cap = cv2.VideoCapture(str(video_path))
+    try:
         frame_idx = 0
         while cap.grab():
-            if frame_idx == calibration_frame_idx:
-                ok, frame = cap.retrieve()
-                if not ok:
-                    return []
-                reference = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-                mask = _court_interior_mask(homography, reference.shape)
-                ref_keypoints, ref_descriptors = _orb_features(reference, mask)
-            elif frame_idx in sample_set and reference is not None:
+            if (frame_idx - calibration_frame_idx) % sample_stride == 0:
                 ok, frame = cap.retrieve()
                 if not ok:
                     break
                 sample = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
                 shift = _shift_px_from_ref(ref_keypoints, ref_descriptors, sample)
+                if shift is None:
+                    shift = float(sample.shape[1])  # not the same view at all
                 if shift > threshold_px:
                     if run_count == 0:
                         run_start = frame_idx
                     run_count += 1
                     run_peak = max(run_peak, shift)
                 else:
-                    if run_start is not None and run_count >= min_consecutive:
+                    if run_count >= min_consecutive:
                         segments.append(CameraMotionSegment(run_start, frame_idx, run_peak))
-                    run_start = None
                     run_count = 0
                     run_peak = 0.0
                 if progress_callback is not None:
                     progress_callback(frame_idx, total_frames)
             frame_idx += 1
 
-        if reference is None:
-            return []
-        if run_start is not None and run_count >= min_consecutive:
-            segments.append(CameraMotionSegment(run_start, total_frames, run_peak))
-
+        if run_count >= min_consecutive:
+            segments.append(CameraMotionSegment(run_start, max(total_frames, frame_idx), run_peak))
         return segments
     finally:
         cap.release()
