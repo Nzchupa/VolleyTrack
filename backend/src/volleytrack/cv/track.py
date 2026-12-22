@@ -15,6 +15,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from volleytrack.cv.anchors import BOOST_WINDOW_S, Anchor, boost_confidences, clicks_by_frame
+from volleytrack.cv.edits import TrackTable
 
 _SCHEMA = pa.schema(
     [
@@ -104,6 +105,9 @@ def track_video(
     from supervision import Detections as SVDetections
 
     tracker = make_tracker(frame_rate)
+    # supervision counts track ids per process; start every video at 1.
+    # DE: supervision zählt Track-IDs je Prozess; jedes Video beginnt bei 1.
+    tracker.reset()
     clicks = clicks_by_frame(
         anchors or [], window_frames=max(1, round(BOOST_WINDOW_S * frame_rate * stride))
     )
@@ -199,3 +203,16 @@ def track_video(
     pq.write_table(pa.Table.from_pylist(rows, schema=_SCHEMA), tracks_path)
 
     return TrackSummary(tracks=len(track_ids_seen), frames=frames, boxes=len(rows))
+
+
+def read_track_table(path: Path) -> TrackTable:
+    """Frame, track number and box columns of ``tracks_raw.parquet`` as arrays.
+
+    DE: Frame-, Tracknummer- und Box-Spalten von ``tracks_raw.parquet`` als Arrays.
+    """
+    table = pq.read_table(path, columns=["frame_idx", "track_no", "x1", "y1", "x2", "y2"])
+    return TrackTable(
+        frame_idx=table.column("frame_idx").to_numpy(),
+        track_no=table.column("track_no").to_numpy(),
+        boxes=np.stack([table.column(c).to_numpy() for c in ("x1", "y1", "x2", "y2")], axis=1),
+    )

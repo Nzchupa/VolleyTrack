@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
@@ -12,6 +12,8 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select } from '@/components/ui/select'
+import { mergeCandidates } from '@/features/tracks/mergeCandidates'
+import { SplitPanel } from '@/features/tracks/SplitPanel'
 import { teamsApi, tracksApi, videosApi, type TrackInfo } from '@/lib/api'
 
 type Filter = 'all' | 'unassigned' | 'assigned' | 'hidden'
@@ -29,6 +31,8 @@ export default function TrackEditorPage() {
   const [wholeSlot, setWholeSlot] = useState(true)
   const [moveTo, setMoveTo] = useState('')
   const [showShort, setShowShort] = useState(false)
+  const [mergeWith, setMergeWith] = useState('')
+  const numberInput = useRef<HTMLInputElement>(null)
 
   const tracks = useQuery({ queryKey: ['tracks', videoId], queryFn: () => tracksApi.list(videoId!) })
   const teams = useQuery({ queryKey: ['teams'], queryFn: teamsApi.list })
@@ -45,45 +49,32 @@ export default function TrackEditorPage() {
         ? tracksApi.assignSlot(videoId!, slot, teamId, Number(number))
         : tracksApi.assign(videoId!, selected!, teamId, Number(number)),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['tracks', videoId] })
+      refresh()
       toast.success(t('common.saved'))
       setNumber('')
     },
     onError: (error) => toast.error(error.message),
   })
 
-  const [lastEditId, setLastEditId] = useState<string | null>(null)
+  const edits = useQuery({
+    queryKey: ['track-edits', videoId],
+    queryFn: () => tracksApi.edits(videoId!),
+  })
+  const lastEdit = edits.data?.[edits.data.length - 1]
+
+  function refresh() {
+    for (const key of ['tracks', 'track-edits', 'overlay', 'positions']) {
+      void queryClient.invalidateQueries({ queryKey: [key, videoId] })
+    }
+  }
 
   const edit = useMutation({
-    mutationFn: (fn: () => Promise<{ id?: string }>) => fn(),
-    onSuccess: (result) => {
-      if (result?.id) {
-        setLastEditId(result.id)
-      }
-      queryClient.invalidateQueries({ queryKey: ['tracks', videoId] })
-    },
+    mutationFn: (fn: () => Promise<unknown>) => fn(),
+    onSuccess: refresh,
     onError: (error) => toast.error(error.message),
   })
 
-  function mergeWithNext() {
-    const index = filtered.findIndex((track) => track.track_no === selected)
-    const current = filtered[index]
-    const next = filtered[index + 1]
-    if (current && next) {
-      edit.mutate(() => tracksApi.merge(videoId!, [current.track_no, next.track_no]))
-    }
-  }
-
-  function splitAtMiddle() {
-    const track = filtered.find((item) => item.track_no === selected)
-    if (track) {
-      edit.mutate(() =>
-        tracksApi.split(videoId!, track.track_no, Math.round((track.frame_from + track.frame_to) / 2)),
-      )
-    }
-  }
-
-  // Deleted (and referee/merged-away) tracks are hidden; they only show under their own
+  // Deleted (and referee) tracks are hidden; they only show under their own
   // filter so they can be restored. Before, a deleted track looked unchanged.
   const fpsForFilter = video.data?.fps ?? 25
   const isShort = (track: TrackInfo) =>
@@ -115,9 +106,20 @@ export default function TrackEditorPage() {
       return a.frame_from - b.frame_from
     })
 
+  const canAssign = selected != null && Boolean(teamId) && Boolean(number) && !assign.isPending
+
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
-      if (filtered.length === 0) {
+      // Form fields and buttons keep their own keys: arrows change a select, Enter presses
+      // the focused button. Only Enter in the number field assigns.
+      // DE: Felder und Buttons behalten ihre Tasten; nur Enter im Nummernfeld ordnet zu.
+      const target = event.target instanceof HTMLElement ? event.target : null
+      const inField = target?.closest('input, select, textarea, button, a') != null
+      if (event.key === 'Enter' && target === numberInput.current && canAssign) {
+        event.preventDefault()
+        assign.mutate()
+      }
+      if (inField || filtered.length === 0) {
         return
       }
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -129,15 +131,19 @@ export default function TrackEditorPage() {
             : Math.max(0, index - 1)
         setSelected(filtered[next].track_no)
       }
-      if (event.key === 'Enter' && selected != null && teamId && number) {
-        assign.mutate()
-      }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [filtered, selected, teamId, number, assign])
+  }, [filtered, selected, canAssign, assign])
 
   const fps = video.data?.fps ?? 25
+  const candidates = selectedTrack
+    ? mergeCandidates(
+        selectedTrack,
+        (tracks.data ?? []).filter((track) => showShort || !isShort(track)),
+      )
+    : []
+  const mergeTarget = candidates.find((c) => String(c.track.track_no) === mergeWith)?.track
 
   return (
     <div>
@@ -229,6 +235,7 @@ export default function TrackEditorPage() {
           <div className="space-y-2">
             <Label>{t('editor.number')}</Label>
             <Input
+              ref={numberInput}
               type="number"
               min={1}
               value={number}
@@ -247,7 +254,7 @@ export default function TrackEditorPage() {
           )}
           <Button
             className="w-full"
-            disabled={selected == null || !teamId || !number || assign.isPending}
+            disabled={!canAssign}
             onClick={() => assign.mutate()}
           >
             {t('editor.assign')}
@@ -278,33 +285,89 @@ export default function TrackEditorPage() {
           <div className="grid grid-cols-2 gap-2">
             <Button
               variant="outline"
-              disabled={selected == null}
+              disabled={selected == null || edit.isPending}
               onClick={() => edit.mutate(() => tracksApi.delete(videoId!, selected!))}
             >
               {t('editor.delete')}
             </Button>
             <Button
               variant="outline"
-              disabled={selected == null}
+              disabled={selected == null || edit.isPending}
               onClick={() => edit.mutate(() => tracksApi.restore(videoId!, selected!))}
             >
               {t('editor.restore')}
             </Button>
-            <Button variant="outline" disabled={selected == null} onClick={mergeWithNext}>
-              {t('editor.merge')}
-            </Button>
-            <Button variant="outline" disabled={selected == null} onClick={splitAtMiddle}>
-              {t('editor.split')}
-            </Button>
-            <Button
-              variant="outline"
-              className="col-span-2"
-              disabled={!lastEditId}
-              onClick={() => edit.mutate(() => tracksApi.undo(lastEditId!))}
-            >
-              {t('editor.undo')}
-            </Button>
           </div>
+
+          {selectedTrack && (
+            <div className="space-y-2">
+              <Label htmlFor="merge-with">{t('editor.mergeWith')}</Label>
+              <Select
+                id="merge-with"
+                value={mergeTarget ? mergeWith : ''}
+                onChange={(event) => setMergeWith(event.target.value)}
+              >
+                <option value="">
+                  {candidates.length > 0 ? '—' : t('editor.mergeNone')}
+                </option>
+                {candidates.map(({ track, gap }) => (
+                  <option key={track.track_no} value={track.track_no}>
+                    {[track.identity, track.number != null && `№${track.number}`, `#${track.track_no}`]
+                      .filter(Boolean)
+                      .join(' ')}
+                    {' · '}
+                    {t(gap > 0 ? 'editor.mergeAfter' : 'editor.mergeBefore', {
+                      time: (Math.abs(gap) / fps).toFixed(1),
+                    })}
+                  </option>
+                ))}
+              </Select>
+              {mergeTarget && (
+                <img
+                  src={`/api/tracks/${mergeTarget.id}/thumb`}
+                  alt=""
+                  className="h-28 w-full rounded bg-muted object-contain"
+                />
+              )}
+              <Button
+                variant="outline"
+                className="w-full"
+                disabled={!mergeTarget || edit.isPending}
+                onClick={() => {
+                  if (mergeTarget) {
+                    edit.mutate(() =>
+                      tracksApi.merge(videoId!, [selectedTrack.track_no, mergeTarget.track_no]),
+                    )
+                  }
+                }}
+              >
+                {t('editor.merge')}
+              </Button>
+            </div>
+          )}
+
+          {selectedTrack && selectedTrack.frame_to > selectedTrack.frame_from && (
+            <SplitPanel
+              key={`${selectedTrack.track_no}-${selectedTrack.frame_from}-${selectedTrack.frame_to}`}
+              track={selectedTrack}
+              fps={fps}
+              disabled={edit.isPending}
+              onSplit={(frame) =>
+                edit.mutate(() => tracksApi.split(videoId!, selectedTrack.track_no, frame))
+              }
+            />
+          )}
+
+          <Button
+            variant="outline"
+            className="w-full"
+            disabled={!lastEdit || edit.isPending}
+            onClick={() => edit.mutate(() => tracksApi.undoLast(videoId!))}
+          >
+            {lastEdit
+              ? t('editor.undoLast', { action: t(`editor.op.${lastEdit.op}`) })
+              : t('editor.undo')}
+          </Button>
         </div>
       </div>
     </div>

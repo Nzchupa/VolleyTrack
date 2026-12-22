@@ -36,7 +36,10 @@ export function LineupPanel({ videoId, fps, currentTime }: LineupPanelProps) {
   const [teamId, setTeamId] = useState("");
   const [zones, setZones] = useState<Zones>(EMPTY);
   const [libero, setLibero] = useState("");
-  const [fromNow, setFromNow] = useState(false);
+  // Null: from the start of the video. A later set keeps the frame it was given.
+  // DE: Null: ab Videobeginn. Ein späterer Satz behält seinen Frame.
+  const [startFrame, setStartFrame] = useState<number | null>(null);
+  const [editing, setEditing] = useState<string | null>(null);
 
   const teams = useQuery({ queryKey: ["teams"], queryFn: teamsApi.list });
   const lineups = useQuery({
@@ -61,14 +64,28 @@ export function LineupPanel({ videoId, fps, currentTime }: LineupPanelProps) {
       ),
     });
     setLibero(lineup.libero != null ? String(lineup.libero) : "");
-    setFromNow(lineup.from_frame > 0);
+    setStartFrame(lineup.from_frame > 0 ? lineup.from_frame : null);
+    setEditing(lineup.id);
     setOpen(true);
   }
 
+  function add() {
+    setZones(EMPTY);
+    setLibero("");
+    setStartFrame(null);
+    setEditing(null);
+    setOpen(true);
+  }
+
+  const now = frameAt(currentTime, fps);
+
   const refresh = () => {
-    for (const key of ["lineups", "positions", "overlay", "tracks"]) {
+    for (const key of ["lineups", "positions", "overlay", "tracks", "track-edits", "rallies"]) {
       void queryClient.invalidateQueries({ queryKey: [key, videoId] });
     }
+    // The server's jersey number on the scoreboard comes from the lineup.
+    // DE: Die Nummer des Aufschlägers am Spielstand kommt aus der Aufstellung.
+    void queryClient.invalidateQueries({ queryKey: ["score"] });
   };
 
   function report(applied: {
@@ -89,9 +106,8 @@ export function LineupPanel({ videoId, fps, currentTime }: LineupPanelProps) {
     mutationFn: () =>
       lineupsApi.save(videoId, {
         team_id: teamId,
-        // A later set starts at the current frame; the first set covers the video start.
-        // DE: Ein späterer Satz beginnt beim aktuellen Frame; der erste ab Videobeginn.
-        from_frame: fromNow ? frameAt(currentTime, fps) : 0,
+        from_frame: startFrame ?? 0,
+        replaces: editing,
         zones: Object.fromEntries(
           Object.entries(zones).map(([zone, value]) => [
             zone,
@@ -119,7 +135,12 @@ export function LineupPanel({ videoId, fps, currentTime }: LineupPanelProps) {
 
   const remove = useMutation({
     mutationFn: (id: string) => lineupsApi.remove(id),
-    onSuccess: refresh,
+    onSuccess: (_result, id) => {
+      if (id === editing) {
+        setOpen(false);
+      }
+      refresh();
+    },
     onError: (error) => toast.error(error.message),
   });
 
@@ -132,7 +153,7 @@ export function LineupPanel({ videoId, fps, currentTime }: LineupPanelProps) {
       <div className="flex items-center justify-between gap-2">
         <span className="font-medium">{t("lineup.title")}</span>
         {!open && (
-          <Button size="sm" variant="outline" onClick={() => setOpen(true)}>
+          <Button size="sm" variant="outline" onClick={add}>
             {t("lineup.add")}
           </Button>
         )}
@@ -227,11 +248,22 @@ export function LineupPanel({ videoId, fps, currentTime }: LineupPanelProps) {
           <label className="flex items-center gap-2 text-sm">
             <input
               type="checkbox"
-              checked={fromNow}
-              onChange={(event) => setFromNow(event.target.checked)}
+              checked={startFrame !== null}
+              onChange={(event) =>
+                setStartFrame(event.target.checked ? now : null)
+              }
             />
-            {t("lineup.fromNow")}
+            {t("lineup.laterSet", { time: ((startFrame ?? now) / fps).toFixed(0) })}
           </label>
+          {startFrame !== null && startFrame !== now && (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => setStartFrame(now)}
+            >
+              {t("lineup.takeNow")}
+            </Button>
+          )}
           {/* Stacked: the side column is only ~220 px wide on desktop.
               DE: Untereinander: die Seitenspalte ist am Desktop nur ~220 px breit. */}
           <div className="grid gap-2">

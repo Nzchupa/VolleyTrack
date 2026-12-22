@@ -139,4 +139,62 @@ describe('CalibrationPage', () => {
       anchors: [{ x_px: 750, y_px: 300, team_id: null, number: 7, libero: false }],
     })
   })
+
+  it('keeps unsaved players when the frame changes and shows a copied calibration', async () => {
+    const calibration = (points: Record<string, number[]>) => ({
+      video_id: 'v1',
+      frame_idx: 0,
+      points,
+      homography: [
+        [0.01, 0, 0],
+        [0, 0.01, 0],
+        [0, 0, 1],
+      ],
+      reprojection_error_px: 0,
+      visible_polygon: [],
+      near_side_team_id: null,
+    })
+    const player = { id: 'a1', frame_idx: 0, x_px: 750, y_px: 300, side: 'near', team_id: null }
+    vi.mocked(fetch).mockImplementation(async (input) => {
+      const url = String(input)
+      if (url.endsWith('/calibration/copy-from/v2')) {
+        return json(calibration({ corner_bl: [1, 1], corner_br: [2, 1], net_l: [1, 2] }))
+      }
+      if (url.endsWith('/videos/v1/calibration')) {
+        return json(calibration({ corner_bl: [10, 600] }))
+      }
+      if (url.endsWith('/videos/v1/anchors')) {
+        return json([{ ...player, number: 7, libero: false, zone: 1 }])
+      }
+      if (url.endsWith('/events/e1/videos')) {
+        return json([{ id: 'v2', original_filename: 'second.mp4' }])
+      }
+      if (url.endsWith('/videos/v1')) {
+        return json({ id: 'v1', width: 1920, height: 1080, fps: 30, duration_s: 10 })
+      }
+      return json([])
+    })
+    render(
+      <Providers>
+        <MemoryRouter initialEntries={['/events/e1/videos/v1/calibrate']}>
+          <Routes>
+            <Route path="/events/:eventId/videos/:videoId/calibrate" element={<CalibrationPage />} />
+          </Routes>
+        </MemoryRouter>
+      </Providers>,
+    )
+
+    expect(await screen.findByText('Розставлено точок: 1')).toBeInTheDocument()
+    const source = (await screen.findByRole('option', { name: 'second.mp4' })).parentElement!
+    fireEvent.change(source, { target: { value: 'v2' } })
+    expect(await screen.findByText('Розставлено точок: 3')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Гравці на старті' }))
+    fireEvent.change(await screen.findByDisplayValue('7'), { target: { value: '12' } })
+    const slider = screen.getByRole('slider')
+    fireEvent.change(slider, { target: { value: '5' } })
+    expect(screen.queryByDisplayValue('12')).not.toBeInTheDocument()
+    fireEvent.change(slider, { target: { value: '0' } })
+    expect(screen.getByDisplayValue('12')).toBeInTheDocument()
+  })
 })

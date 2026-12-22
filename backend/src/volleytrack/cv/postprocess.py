@@ -20,6 +20,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from scipy.signal import savgol_filter
 
+from volleytrack.cv.edits import replay
 from volleytrack.cv.geometry import project_points
 from volleytrack.cv.keypoints import foot_point, is_seated
 
@@ -96,15 +97,18 @@ def filter_tracks(
     fps: float,
     min_duration_s: float = 1.0,
     min_in_play_ratio: float = 0.7,
+    force_keep: set[int] | None = None,
 ) -> FilterResult:
     """Keep tracks with ≥70 % of foot points in the play area and duration ≥ 1 s.
 
     Tracks that sit (pose) in ≥ 60 % of their judgeable frames are dropped: on a court
     players stand, on the bench and in the stands people sit.
     Referee tracks (median position outside the sidelines within ±2 m of the net) are
-    excluded and reported as hidden.
+    excluded and reported as hidden. Tracks in ``force_keep`` (the owner restored, merged
+    or numbered them) always stay.
     DE: Tracks mit ≥70 % Fußpunkten im Spielbereich und ≥1 s behalten; Schiedsrichter
-    (Median außerhalb der Seitenlinien, ±2 m ums Netz) als versteckt melden.
+    (Median außerhalb der Seitenlinien, ±2 m ums Netz) als versteckt melden. Tracks in
+    ``force_keep`` (vom Besitzer bearbeitet) bleiben immer.
     """
     by_track: dict[int, list[dict]] = defaultdict(list)
     for row in rows:
@@ -114,6 +118,9 @@ def filter_tracks(
     hidden: list[int] = []
     seated: list[int] = []
     for track_no, track_rows in by_track.items():
+        if force_keep and track_no in force_keep:
+            kept.extend(track_rows)
+            continue
         xs, ys = foot_points(track_rows, homography)
         in_play = sum(in_play_area(float(x), float(y)) for x, y in zip(xs, ys, strict=True))
         if in_play / len(track_rows) < min_in_play_ratio:
@@ -147,67 +154,20 @@ def seated_share(rows: list[dict]) -> float:
 
 
 def apply_edits(rows: list[dict], edits: list[dict]) -> list[dict]:
-    """Apply an append-only edit log (merge/split/delete/restore) to raw track rows.
+    """Apply an append-only edit log to raw track rows (see ``cv/edits.py``).
 
     Returns rows with a string ``track_id`` instead of ``track_no``; deleted tracks are
-    dropped. Edits are applied in order, so an undone edit is simply absent from the list.
-    DE: Das append-only Edit-Log (merge/split/delete/restore) auf die Track-Zeilen anwenden.
+    dropped. An undone edit is simply absent from the list. ``rows`` may already be
+    renumbered (replaying the log twice changes nothing).
+    DE: Das append-only Edit-Log auf die Track-Zeilen anwenden; gelöschte Tracks fallen weg.
     """
-
-    class _Group:
-        def __init__(self, track_id: str, rows: list[dict]) -> None:
-            self.track_id = track_id
-            self.rows = rows
-            self.deleted = False
-
-    groups: dict[int, _Group] = {}
-    for row in rows:
-        track_no = int(row["track_no"])
-        groups.setdefault(track_no, _Group(str(track_no), [])).rows.append(row)
-
-    counter = 0
-    for edit in edits:
-        op = edit["op"]
-        if op == "merge":
-            nos = [int(n) for n in edit["track_nos"]]
-            counter += 1
-            merged = _Group(f"m{counter}", [])
-            for n in nos:
-                group = groups.get(n)
-                if group is not None:
-                    merged.rows.extend(group.rows)
-                    group.deleted = True
-            groups[counter + 10_000] = merged
-        elif op == "split":
-            n = int(edit["track_no"])
-            frame = int(edit["frame_idx"])
-            group = groups.get(n)
-            if group is None:
-                continue
-            left = _Group(f"{group.track_id}a", [r for r in group.rows if r["frame_idx"] < frame])
-            right = _Group(f"{group.track_id}b", [r for r in group.rows if r["frame_idx"] >= frame])
-            group.deleted = True
-            counter += 1
-            groups[20_000 + counter] = left
-            groups[30_000 + counter] = right
-        elif op == "delete":
-            n = int(edit["track_no"])
-            if n in groups:
-                groups[n].deleted = True
-        elif op == "restore":
-            n = int(edit["track_no"])
-            if n in groups:
-                groups[n].deleted = False
-
+    state = replay(edits)
     out: list[dict] = []
-    for group in groups.values():
-        if group.deleted or not group.rows:
-            continue
-        for row in group.rows:
-            new_row = dict(row)
-            new_row.pop("track_no", None)
-            new_row["track_id"] = group.track_id
-            out.append(new_row)
+    for row in state.renumber([dict(row) for row in rows]):
+        track_no = row.pop("track_no")
+        row.pop("raw_no")
+        if not state.hidden.get(track_no):
+            out.append({**row, "track_id": str(track_no)})
     return out
 
 

@@ -35,6 +35,7 @@ from volleytrack.cv.detect import (
     detect_video,
     far_crop_imgsz,
 )
+from volleytrack.cv.edits import replay
 from volleytrack.cv.export_video import ExportOptions, render_export
 from volleytrack.cv.geometry import court_volume_polygon, far_court_crop, visible_polygon
 from volleytrack.cv.ingest import extract_thumb, ffprobe, transcode_proxy
@@ -56,7 +57,7 @@ from volleytrack.cv.teams import (
     net_sides,
     sample_jersey_colors,
 )
-from volleytrack.cv.track import track_video
+from volleytrack.cv.track import read_track_table, track_video
 from volleytrack.db.models import (
     Calibration,
     CameraMotion,
@@ -451,7 +452,8 @@ class LocalGPUProcessor:
         table = pq.read_table(
             tracks_path, columns=["frame_idx", "track_no", "x1", "y1", "x2", "y2"]
         )
-        for row in table.to_pylist():
+        state = replay(track_edits_service.non_undone_edits(db, video.id))
+        for row in state.renumber(table.to_pylist()):
             if int(row["track_no"]) in off:
                 boxes[int(row["frame_idx"])].append(
                     [float(row["x1"]), float(row["y1"]), float(row["x2"]), float(row["y2"])]
@@ -468,13 +470,35 @@ class LocalGPUProcessor:
             Anchor(key=a.id, frame_idx=a.frame_idx, x_px=a.x_px, y_px=a.y_px)
             for a in anchors_service.video_anchors(db, video)
         ]
+        # The new run replaces the old one only when complete, and the owner's edits move
+        # to it first: every run numbers people differently (SPEC §5.6).
+        # DE: Der neue Lauf ersetzt den alten erst, wenn er fertig ist, und die Edits des
+        # Besitzers ziehen vorher um: jeder Lauf nummeriert die Personen anders.
+        tracks_path = self._path(video, "tracks_raw.parquet")
+        new_path = tracks_path.with_suffix(".tmp")
         track_video(
             self._path(video, "detections"),
-            self._path(video, "tracks_raw.parquet"),
+            new_path,
             frame_rate=frame_rate,
             stride=stride,
             anchors=anchors,
         )
+        note = ""
+        if tracks_path.exists():
+            old, new = read_track_table(tracks_path), read_track_table(new_path)
+            if old.same_as(new):
+                new_path.unlink()
+                job.stage = "tracks unchanged"
+                return
+            kept, total = track_edits_service.carry_over(db, video, old, new)
+            if total:
+                note = f", {kept}/{total} edits kept"
+        new_path.replace(tracks_path)
+        # Slots belong to the old numbers until postprocess stitches new ones.
+        # DE: Slots gehören zu den alten Nummern, bis das Postprocessing neue bildet.
+        self._path(video, identities_service.IDENTITIES_FILE).unlink(missing_ok=True)
+        tracks = tracks_service.populate_tracks(db, video, self.storage, fresh=True)
+        job.stage = f"{tracks} tracks{note}"
 
     def _process_postprocess(self, db: Session, job: Job, video: Video) -> None:
         calibration = db.scalar(select(Calibration).where(Calibration.video_id == video.id))
@@ -499,9 +523,16 @@ class LocalGPUProcessor:
             db, video, calibration, fps, self._stage_progress(db, job, "camera motion", 0.0, 0.4)
         )
         self._stage_progress(db, job, "filtering tracks", 0.4, 0.45)
-        filtered = filter_tracks(rows, homography=homography, fps=fps)
+        # Edits first, so filters, teams, slots and positions all see the same tracks.
+        # DE: Zuerst die Edits, damit Filter, Teams, Slots und Positionen dieselben Tracks
+        # sehen.
         edits = track_edits_service.non_undone_edits(db, video.id)
-        edited = apply_edits(filtered.kept_rows, edits)
+        state = replay(edits)
+        filtered = filter_tracks(
+            state.renumber(rows), homography=homography, fps=fps, force_keep=state.kept
+        )
+        kept_rows = [r for r in filtered.kept_rows if not state.hidden.get(r["track_no"])]
+        edited = apply_edits(kept_rows, edits)
         self._stage_progress(db, job, "positions", 0.45, 0.55)
         positions = compute_positions(
             edited,
@@ -516,7 +547,7 @@ class LocalGPUProcessor:
         self._assign_teams(
             db,
             video,
-            filtered.kept_rows,
+            kept_rows,
             homography,
             calibration.near_side_team_id,
             self._stage_progress(db, job, "team colours", 0.55, 0.98),
@@ -526,7 +557,7 @@ class LocalGPUProcessor:
         self._stage_progress(db, job, "player identities", 0.98, 1.0)
         anchors = anchors_service.video_anchors(db, video)
         matches = match_anchors_to_tracks(
-            filtered.kept_rows,
+            kept_rows,
             [Anchor(key=a.id, frame_idx=a.frame_idx, x_px=a.x_px, y_px=a.y_px) for a in anchors],
             window_frames=max(1, round(MATCH_WINDOW_S * fps)),
         )
@@ -542,12 +573,17 @@ class LocalGPUProcessor:
             if track.track_no in clicked_team:
                 track.team_id = clicked_team[track.track_no]
                 track.team_confidence = 1.0
+            if track.track_no in state.assigned and track.player_id is not None:
+                # The number the owner gave beats both.
+                # DE: Die vom Besitzer vergebene Nummer schlägt beides.
+                track.team_id = state.assigned[track.track_no][0]
+                track.team_confidence = 1.0
         db.flush()
         identities_service.compute_identities(
             db,
             video,
             self.storage,
-            filtered.kept_rows,
+            kept_rows,
             homography,
             pins={no: f"{anchor_by_id[key].frame_idx}:{key}" for key, no in matches.items()},
             pin_sides={no: anchor_by_id[key].side for key, no in matches.items()},
@@ -682,37 +718,7 @@ class LocalGPUProcessor:
             ts = np.array([float(r["t_s"]) for r in track_rows])
             court_paths[track_id] = (ts, xs, ys)
         track_near = net_sides(court_paths)
-        # Jersey colours depend on the raw tracks and the kept set, not on edits: cache them
-        # so an edit does not re-read hundreds of video frames.
-        # DE: Trikotfarben hängen von Roh-Tracks und behaltener Menge ab, nicht von Edits:
-        # cachen, damit ein Edit nicht Hunderte Videoframes neu liest.
-        raw_path = self._path(video, "tracks_raw.parquet")
-        raw_stat = raw_path.stat() if raw_path.exists() else None
-        key = _cache_key(
-            raw_stat.st_size if raw_stat else 0,
-            raw_stat.st_mtime_ns if raw_stat else 0,
-            sorted(by_track),
-            len(rows),
-        )
-        cached = self._cache_get(video, "track_colors", key)
-        if cached is not None:
-            track_colors = {track_id: tuple(lab) for track_id, lab in cached.items()}
-            if progress:
-                progress(1, 1)
-        else:
-            sample_rows = [{**row, "track_id": str(row["track_no"])} for row in rows]
-            track_colors = sample_jersey_colors(
-                self._path(video, "proxy.mp4"),
-                sample_rows,
-                fps=video.fps or 25.0,
-                progress_callback=progress,
-            )
-            self._cache_put(
-                video,
-                "track_colors",
-                key,
-                {track_id: [float(v) for v in lab] for track_id, lab in track_colors.items()},
-            )
+        track_colors = self._track_colors(video, by_track, progress)
         team_a, team_b = (
             {
                 "name": team.id,
@@ -729,6 +735,63 @@ class LocalGPUProcessor:
             if result:
                 track.team_id = result["team"]
                 track.team_confidence = result["confidence"]
+
+    def _track_colors(
+        self,
+        video: Video,
+        by_track: dict[str, list[dict]],
+        progress: Callable[[int, int], None] | None,
+    ) -> dict[str, tuple[float, float, float]]:
+        """Jersey colour per track, reading only the pieces of video not seen before.
+
+        Colours are cached per piece of a raw track. Edits only regroup pieces: a merge
+        reads nothing, a split reads the frames of its two parts.
+        DE: Trikotfarbe je Track; gelesen werden nur noch nicht gesehene Videostücke. Der
+        Cache gilt je Stück eines Roh-Tracks, Edits gruppieren die Stücke nur um.
+        """
+        raw_path = self._path(video, "tracks_raw.parquet")
+        raw_stat = raw_path.stat() if raw_path.exists() else None
+        key = _cache_key(
+            raw_stat.st_size if raw_stat else 0, raw_stat.st_mtime_ns if raw_stat else 0
+        )
+        pieces: dict[str, dict[str, list[dict]]] = {}
+        for track_id, rows in by_track.items():
+            by_raw: dict[int, list[dict]] = defaultdict(list)
+            for row in rows:
+                by_raw[int(row["raw_no"])].append(row)
+            pieces[track_id] = {
+                f"{raw_no}:{part[0]['frame_idx']}-{part[-1]['frame_idx']}": part
+                for raw_no, part in by_raw.items()
+            }
+        cached: dict = self._cache_get(video, "piece_colors", key) or {}
+        missing = {
+            name: part
+            for parts in pieces.values()
+            for name, part in parts.items()
+            if name not in cached
+        }
+        if missing:
+            colors = sample_jersey_colors(
+                self._path(video, "proxy.mp4"),
+                [{**row, "track_id": name} for name, part in missing.items() for row in part],
+                fps=video.fps or 25.0,
+                progress_callback=progress,
+            )
+            # None: looked at, no usable colour. DE: None: angesehen, keine brauchbare Farbe.
+            for name in missing:
+                lab = colors.get(name)
+                cached[name] = [float(v) for v in lab] if lab is not None else None
+            self._cache_put(video, "piece_colors", key, cached)
+        elif progress:
+            progress(1, 1)
+
+        out: dict[str, tuple[float, float, float]] = {}
+        for track_id, parts in pieces.items():
+            seen = [(cached[name], len(part)) for name, part in parts.items() if cached[name]]
+            if seen:
+                lab = np.average([c for c, _ in seen], axis=0, weights=[n for _, n in seen])
+                out[track_id] = (float(lab[0]), float(lab[1]), float(lab[2]))
+        return out
 
     def _process_export(self, db: Session, job: Job, video: Video) -> None:
         """Render the video with the overlay into ``exports/{job_id}.mp4`` (SPEC §5.12).
@@ -830,7 +893,7 @@ class LocalGPUProcessor:
             # Keep a serving team the owner set by hand.
             # DE: Ein von Hand gesetztes Aufschlagteam behalten.
             if rally.serving_source != "manual" and (
-                rally.source == "auto" or rally.serving_team_id is None
+                rally.source != "manual" or rally.serving_team_id is None
             ):
                 rally.serving_team_id = team_id
                 rally.serving_source = "auto" if team_id is not None else None

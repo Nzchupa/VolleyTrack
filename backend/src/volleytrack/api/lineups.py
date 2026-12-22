@@ -30,6 +30,9 @@ class LineupIn(BaseModel):
     # Zone "1"–"6" → jersey number; empty zones may be omitted or null.
     zones: dict[str, int | None]
     libero: int | None = Field(default=None, ge=1, le=99)
+    # The lineup being edited; it goes away if team or start changed.
+    # DE: Die bearbeitete Aufstellung; entfällt, wenn Team oder Start geändert wurden.
+    replaces: str | None = None
 
 
 def _out(lineup: Lineup) -> dict:
@@ -63,6 +66,7 @@ def save_lineup(video_id: str, body: LineupIn, db: Db, user: CurrentUser, storag
             from_frame=body.from_frame,
             zones=body.zones,
             libero=body.libero,
+            replaces=body.replaces,
         )
     except ValueError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc

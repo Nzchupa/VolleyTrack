@@ -377,16 +377,3 @@ def stitch_identities(
             for member in identity.members:
                 result[member.track_no] = f"{prefix}{slot}"
     return result
-
-
-def apply_identity_edits(identities: dict[int, str], edits: list[dict]) -> dict[int, str]:
-    """Apply manual ``identity`` edits (``{"track_no", "identity"}``) on top, in order.
-
-    DE: Manuelle ``identity``-Edits der Reihe nach anwenden.
-    """
-    out = dict(identities)
-    for edit in edits:
-        if edit.get("op") != "identity":
-            continue
-        out[int(edit["track_no"])] = str(edit["identity"])
-    return out

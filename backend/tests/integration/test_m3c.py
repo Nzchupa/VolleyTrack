@@ -60,6 +60,20 @@ def _save_parquet(storage, key: str, rows: list[dict]) -> None:
     storage.save(key, buffer.getvalue())
 
 
+def _add_raw_tracks(api, video_id: str, tracks: list[tuple[int, int, int]]) -> None:
+    """Add ``(track_no, first frame, last frame)`` to the raw tracks and the track rows."""
+    video = api.session.get(Video, video_id)
+    key = f"{video.storage_dir}/tracks_raw.parquet"
+    rows = pq.read_table(api.storage.path_for(key)).to_pylist()
+    rows += [
+        {**rows[0], "frame_idx": f, "t_s": f / 25.0, "track_no": no}
+        for no, first, last in tracks
+        for f in range(first, last + 1)
+    ]
+    _save_parquet(api.storage, key, rows)
+    tracks_service.populate_tracks(api.session, video, api.storage)
+
+
 def _seed(api, sample_video) -> tuple[str, str]:
     client, session, storage = api.client, api.session, api.storage
     event_id = client.post("/api/events", json={"title": "M3c"}).json()["id"]
@@ -276,28 +290,90 @@ def test_assign_track_rejects_foreign_team(api, sample_video) -> None:
     assert client.get(f"/api/videos/{video_id}/tracks").json()[0]["team_id"] is None
 
 
+def _edit(api, video_id: str, op: str, **payload):
+    return api.client.post(
+        f"/api/videos/{video_id}/track-edits", json={"op": op, "payload": payload}
+    )
+
+
+def _tracks(api, video_id: str) -> dict[int, dict]:
+    rows = api.client.get(f"/api/videos/{video_id}/tracks").json()
+    return {t["track_no"]: t for t in rows}
+
+
 def test_merge_tracks_validation(api, sample_video) -> None:
-    client, session = api.client, api.session
     _, video_id = _seed(api, sample_video)
+    _add_raw_tracks(api, video_id, [(2, 100, 120), (3, 0, 10), (4, 50, 60)])
 
-    from volleytrack.db.models import Track
+    assert _edit(api, video_id, "merge", track_nos=[1, 2]).status_code == 201
+    # The merged track is one track now, over both ranges.
+    # DE: Der zusammengeführte Track ist jetzt ein Track über beide Bereiche.
+    tracks = _tracks(api, video_id)
+    assert set(tracks) == {1, 3, 4}
+    assert (tracks[1]["frame_from"], tracks[1]["frame_to"]) == (0, 120)
 
-    session.add(Track(video_id=video_id, track_no=2, frame_from=100, frame_to=120, origin="raw"))
-    session.commit()
+    assert _edit(api, video_id, "merge", track_nos=[1, 3]).status_code == 409
+    # Track 4 fits into the hole between the two parts.
+    # DE: Track 4 passt in die Lücke zwischen den beiden Teilen.
+    assert _edit(api, video_id, "merge", track_nos=[1, 4]).status_code == 201
 
-    merged = client.post(
-        f"/api/videos/{video_id}/track-edits",
-        json={"op": "merge", "payload": {"track_nos": [1, 2]}},
+
+def test_split_gives_two_tracks_that_can_be_numbered(api, sample_video) -> None:
+    client = api.client
+    _, video_id = _seed(api, sample_video)
+    team_id = client.post("/api/teams", json={"name": "A"}).json()["id"]
+    _add_raw_tracks(api, video_id, [(2, 0, 49)])
+
+    assert _edit(api, video_id, "split", track_no=2, frame_idx=0).status_code == 409
+    split = _edit(api, video_id, "split", track_no=2, frame_idx=20)
+    assert split.status_code == 201, split.text
+    part = split.json()["payload"]["new_track_no"]
+    assert (
+        _edit(api, video_id, "assign", track_no=part, team_id=team_id, number=9).status_code == 201
     )
-    assert merged.status_code == 201
 
-    session.add(Track(video_id=video_id, track_no=3, frame_from=0, frame_to=10, origin="raw"))
-    session.commit()
-    overlapping = client.post(
-        f"/api/videos/{video_id}/track-edits",
-        json={"op": "merge", "payload": {"track_nos": [1, 3]}},
-    )
-    assert overlapping.status_code == 409
+    tracks = _tracks(api, video_id)
+    assert (tracks[2]["frame_from"], tracks[2]["frame_to"], tracks[2]["number"]) == (0, 19, None)
+    assert (tracks[part]["frame_from"], tracks[part]["number"]) == (20, 9)
+    window = {"from_s": 0, "to_s": 1.6}
+    overlay = client.get(f"/api/videos/{video_id}/overlay", params=window).json()
+    frames = {frame: {box[0] for box in boxes} for frame, boxes in overlay["frames"]}
+    assert "2" in frames[19] and str(part) in frames[20]
+    assert client.get(f"/api/tracks/{tracks[part]['id']}/thumb").status_code == 200
+
+
+def test_undo_last_walks_back_through_the_log(api, sample_video) -> None:
+    client = api.client
+    _, video_id = _seed(api, sample_video)
+    team_id = client.post("/api/teams", json={"name": "A"}).json()["id"]
+    _add_raw_tracks(api, video_id, [(2, 100, 120)])
+    video = api.session.get(Video, video_id)
+    api.storage.save(f"{video.storage_dir}/identities.json", b'{"1": "A1", "2": "A1"}')
+    undo_url = f"/api/videos/{video_id}/track-edits/undo-last"
+
+    _edit(api, video_id, "assign", track_no=1, team_id=team_id, number=3)
+    # A whole slot is one action, however many tracks it has.
+    # DE: Ein ganzer Slot ist eine Aktion, egal wie viele Tracks er hat.
+    _edit(api, video_id, "assign_slot", identity="A1", team_id=team_id, number=7)
+    _edit(api, video_id, "delete", track_no=2)
+    tracks = _tracks(api, video_id)
+    assert tracks[2]["hidden"] and [tracks[n]["number"] for n in (1, 2)] == [7, 7]
+    assert len(client.get(f"/api/videos/{video_id}/track-edits").json()) == 4
+
+    assert client.post(undo_url).json()["op"] == "delete"
+    assert not _tracks(api, video_id)[2]["hidden"]
+    assert client.post(undo_url).json()["op"] == "assign"
+    tracks = _tracks(api, video_id)
+    assert [tracks[n]["number"] for n in (1, 2)] == [3, None]
+    client.post(undo_url)
+    assert _tracks(api, video_id)[1]["number"] is None
+    assert client.post(undo_url).status_code == 404
+
+
+def test_bad_track_edits_are_refused(api, sample_video) -> None:
+    _, video_id = _seed(api, sample_video)
+    assert _edit(api, video_id, "explode", track_no=1).status_code == 422
+    assert _edit(api, video_id, "delete").status_code == 422
 
 
 def test_compare_events(api, sample_video) -> None:
@@ -531,13 +607,12 @@ def test_lineup_numbers_slots_by_zone_at_first_rally(api, sample_video) -> None:
     slot_of_zone = {1: "A4", 2: "A6", 3: "A1", 4: "A2", 5: "A5", 6: "A3"}
     centres = zone_centres(True)
     positions, identities = [], {}
-    session.query(Track).delete()
+    _add_raw_tracks(api, video_id, [(no, 0, 60) for no in (*range(101, 107), 200)])
+    tracks = {t.track_no: t for t in session.scalars(select(Track))}
     for zone, slot in slot_of_zone.items():
         no = 100 + zone
         identities[str(no)] = slot
-        session.add(
-            Track(video_id=video_id, track_no=no, frame_from=0, frame_to=60, team_id=team_id)
-        )
+        tracks[no].team_id = team_id
         x, y = centres[zone]
         positions += [
             {
@@ -553,7 +628,7 @@ def test_lineup_numbers_slots_by_zone_at_first_rally(api, sample_video) -> None:
             for f in range(60)
         ]
     identities["200"] = "B1"
-    session.add(Track(video_id=video_id, track_no=200, frame_from=0, frame_to=60, team_id=other_id))
+    tracks[200].team_id = other_id
     session.add(Rally(video_id=video_id, frame_start=25, frame_end=50, source="auto"))
     session.commit()
     _save_parquet(storage, f"{video.storage_dir}/positions.parquet", positions)
@@ -583,7 +658,21 @@ def test_lineup_numbers_slots_by_zone_at_first_rally(api, sample_video) -> None:
         f"/api/videos/{video_id}/lineups", json={"team_id": team_id, "zones": {"1": 5, "2": 5}}
     )
     assert bad.status_code == 422
-    assert client.delete(f"/api/lineups/{lineups[0]['id']}").status_code == 204
+    # Editing the start of a lineup moves it instead of leaving a second one.
+    # DE: Den Start einer Aufstellung ändern verschiebt sie, statt eine zweite anzulegen.
+    moved = client.post(
+        f"/api/videos/{video_id}/lineups",
+        json={
+            "team_id": team_id,
+            "zones": zones,
+            "from_frame": 10,
+            "replaces": lineups[0]["id"],
+        },
+    )
+    assert moved.status_code == 201
+    [lineup] = client.get(f"/api/videos/{video_id}/lineups").json()
+    assert lineup["from_frame"] == 10
+    assert client.delete(f"/api/lineups/{lineup['id']}").status_code == 204
 
 
 def _score_event(api, sample_video) -> tuple[str, str, str, str]:
@@ -682,6 +771,39 @@ def test_reprocessing_keeps_point_winner(api, sample_video) -> None:
     assert rows[0].point_source == "manual"
     assert rows[0].set_start is True
     assert rows[1].point_team_id is None
+
+
+def test_owner_changes_to_rallies_survive_new_detections(api, sample_video) -> None:
+    from volleytrack.cv.rallies import Rally as CvRally
+    from volleytrack.services import rallies as rallies_service
+
+    client, session = api.client, api.session
+    _event_id, video_id, team_a, _team_b = _score_event(api, sample_video)
+    video = session.get(Video, video_id)
+    found = [CvRally(100, 200), CvRally(300, 400), CvRally(500, 600), CvRally(700, 800)]
+    url = f"/api/videos/{video_id}/rallies"
+
+    def spans() -> list[tuple[int, int]]:
+        return [(r["frame_start"], r["frame_end"]) for r in client.get(url).json()]
+
+    rallies_service.populate_rallies(session, video, found)
+    deleted, moved, scored, _plain = client.get(url).json()
+    client.delete(f"/api/rallies/{deleted['id']}")
+    client.patch(f"/api/rallies/{moved['id']}", json={"frame_start": 330, "frame_end": 480})
+    client.patch(f"/api/rallies/{scored['id']}", json={"point_team_id": team_a})
+    client.post(url, json={"frame_start": 900, "frame_end": 1000})
+
+    # Same detections again (every track edit triggers this).
+    # DE: Dieselben Erkennungen erneut (jedes Track-Edit löst das aus).
+    for _ in range(2):
+        rallies_service.populate_rallies(session, video, [*found, CvRally(905, 990)])
+        assert spans() == [(330, 480), (500, 600), (700, 800), (900, 1000)]
+
+    # Nothing found any more: auto rallies go, the scored one stays with its point.
+    # DE: Nichts mehr gefunden: Auto-Ballwechsel gehen, der mit Punkt bleibt.
+    rallies_service.populate_rallies(session, video, [])
+    assert spans() == [(330, 480), (500, 600), (900, 1000)]
+    assert client.get(url).json()[1]["point_team_id"] == team_a
 
 
 def test_score_server_number_from_lineup(api, sample_video) -> None:

@@ -9,7 +9,6 @@ import numpy as np
 
 from volleytrack.cv.identity import (
     Tracklet,
-    apply_identity_edits,
     make_tracklets,
     stitch_identities,
 )
@@ -144,15 +143,6 @@ def test_make_tracklets_uses_median_of_ends() -> None:
     assert tracklet.end_xy == (5.0, 0.0)
     assert tracklet.group == ""
     assert (tracklet.t_start, tracklet.t_end) == (0.0, 0.9)
-
-
-def test_identity_edits_override_in_order() -> None:
-    edits = [
-        {"op": "identity", "track_no": 1, "identity": "A5"},
-        {"op": "merge", "track_nos": [1, 2]},
-        {"op": "identity", "track_no": 1, "identity": "A2"},
-    ]
-    assert apply_identity_edits({1: "A1", 2: "A1"}, edits) == {1: "A2", 2: "A1"}
 
 
 def test_clicked_players_never_share_a_slot() -> None:

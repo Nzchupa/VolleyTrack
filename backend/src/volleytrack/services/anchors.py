@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 
 from volleytrack.core.storage import Storage
 from volleytrack.cv.anchors import court_xy, lineup_zones, side_of
+from volleytrack.cv.edits import replay
 from volleytrack.cv.lineup import match_slots_to_zones
 from volleytrack.db.models import (
     Calibration,
@@ -303,10 +304,7 @@ def resolve_player_numbers(
     Track-Beginn abdeckt. Ohne beides kein Spieler.
     """
     tracks = {t.track_no: t for t in db.scalars(select(Track).where(Track.video_id == video.id))}
-    manual: dict[int, tuple[str, int]] = {}
-    for edit in track_edits_service.non_undone_edits(db, video.id):
-        if edit.get("op") == "assign":
-            manual[int(edit["track_no"])] = (str(edit["team_id"]), int(edit["number"]))
+    manual = replay(track_edits_service.non_undone_edits(db, video.id)).assigned
 
     frames = sorted({a.frame_idx for a in anchors})
     by_slot: dict[str, list[int]] = defaultdict(list)

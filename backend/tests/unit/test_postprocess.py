@@ -26,22 +26,28 @@ def _row(track_no: int, frame_idx: int, x1: float, y1: float, x2: float, y2: flo
 
 def test_apply_edits_merge() -> None:
     rows = [_row(1, i, 10, 10, 50, 100) for i in range(10)] + [
-        _row(2, i, 60, 10, 100, 100) for i in range(10)
+        _row(2, i, 60, 10, 100, 100) for i in range(10, 20)
     ]
     edited = apply_edits(rows, [{"op": "merge", "track_nos": [1, 2]}])
     assert len(edited) == 20
-    assert {row["track_id"] for row in edited} == {"m1"}
+    assert {row["track_id"] for row in edited} == {"1"}
     assert "track_no" not in edited[0]
+    assert rows[10]["track_no"] == 2  # the raw rows stay as they are
 
 
 def test_apply_edits_split() -> None:
     rows = [_row(1, i, 10, 10, 50, 100) for i in range(10)]
-    edited = apply_edits(rows, [{"op": "split", "track_no": 1, "frame_idx": 5}])
-    left = [r for r in edited if r["track_id"] == "1a"]
-    right = [r for r in edited if r["track_id"] == "1b"]
-    assert len(left) == 5 and len(right) == 5
-    assert all(r["frame_idx"] < 5 for r in left)
-    assert all(r["frame_idx"] >= 5 for r in right)
+    edit = {"op": "split", "track_no": 1, "frame_idx": 5, "new_track_no": 100_001}
+    edited = apply_edits(rows, [edit])
+    assert [r["track_id"] for r in edited] == ["1"] * 5 + ["100001"] * 5
+
+
+def test_filter_keeps_tracks_the_owner_touched() -> None:
+    # Far outside the play area and too short, but restored by the owner.
+    # DE: Weit außerhalb und zu kurz, aber vom Besitzer wiederhergestellt.
+    rows = [_row(1, i, 25, 5, 35, 10) for i in range(5)]
+    result = filter_tracks(rows, homography=np.eye(3), fps=25.0, force_keep={1})
+    assert len(result.kept_rows) == 5
 
 
 def test_apply_edits_delete_and_restore() -> None:

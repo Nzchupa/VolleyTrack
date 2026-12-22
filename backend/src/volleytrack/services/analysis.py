@@ -12,6 +12,7 @@ import cv2
 import pyarrow.parquet as pq
 
 from volleytrack.core.storage import Storage
+from volleytrack.cv.edits import replay
 from volleytrack.cv.keypoints import compact as compact_keypoints
 from volleytrack.cv.postprocess import fill_box_gaps, merge_estimated, read_estimated_boxes
 from volleytrack.db.models import Video
@@ -31,6 +32,7 @@ def overlay(
     to_s: float,
     keypoints: bool = False,
     track_info: dict[int, dict] | None = None,
+    edits: list[dict] | None = None,
     all_people: bool = False,
 ) -> dict | None:
     """Pixel boxes for a time window (≤ 20 s), compact arrays (SPEC §6).
@@ -58,7 +60,7 @@ def overlay(
         ],
     )
     info = track_info or {}
-    rows = table.to_pylist()
+    rows = replay(edits or []).renumber(table.to_pylist())
     if not all_people:
         rows = [r for r in rows if is_player(info, int(r["track_no"]))]
     rows = fill_box_gaps(rows, max_gap_frames=max(1, round(OVERLAY_MAX_GAP_S * fps)))
@@ -177,31 +179,6 @@ def positions_window(
     }
 
 
-def list_tracks(storage: Storage, video: Video) -> list[dict]:
-    """Raw track list (track_no + frame range + duration) from tracks_raw.parquet."""
-    path = storage.path_for(f"{video.storage_dir}/tracks_raw.parquet")
-    if not path.exists():
-        return []
-    rows = pq.read_table(path).to_pylist()
-    by_track: dict[int, list[dict]] = defaultdict(list)
-    for row in rows:
-        by_track[int(row["track_no"])].append(row)
-
-    fps = video.fps or 25.0
-    tracks = []
-    for track_no, track_rows in sorted(by_track.items()):
-        frames = [int(r["frame_idx"]) for r in track_rows]
-        tracks.append(
-            {
-                "track_no": track_no,
-                "frame_from": min(frames),
-                "frame_to": max(frames),
-                "duration_s": (max(frames) - min(frames) + 1) / fps,
-            }
-        )
-    return tracks
-
-
 # The editor asks for one thumbnail per track (often 150+ at once). Each decode seeks the
 # proxy; without a limit they filled the API thread pool and every other request waited.
 # DE: Der Editor fragt je Track ein Vorschaubild an (oft 150+ gleichzeitig). Ohne Grenze
@@ -210,11 +187,18 @@ _THUMB_DECODES = threading.BoundedSemaphore(2)
 
 
 def track_thumb(
-    storage: Storage, video: Video, *, track_no: int, frame_idx: int | None = None
+    storage: Storage,
+    video: Video,
+    *,
+    track_no: int,
+    frame_idx: int | None = None,
+    edits: list[dict] | None = None,
+    cached: bool = True,
 ) -> bytes | None:
     """Return a JPEG thumbnail of one tracked box cropped from the proxy frame.
 
-    Thumbnails are cached on disk next to the derived data; raw files stay untouched.
+    Without a box on ``frame_idx`` the nearest one is used. Thumbnails are cached on disk
+    (unless ``cached`` is off, for one-off previews); raw files stay untouched.
     DE: Vorschaubilder werden neben den abgeleiteten Daten zwischengespeichert.
     """
     proxy = storage.path_for(proxy_key(video))
@@ -229,17 +213,19 @@ def track_thumb(
         f"{video.storage_dir}/thumbs/{track_no}_{frame_idx if frame_idx is not None else 'm'}_"
         f"{stamp}.jpg"
     )
-    if cache.exists():
+    if cached and cache.exists():
         return cache.read_bytes()
 
     # Read only this track's rows instead of the whole table.
     # DE: Nur die Zeilen dieses Tracks lesen statt der ganzen Tabelle.
-    rows = pq.read_table(track_path, filters=[("track_no", "=", track_no)]).to_pylist()
+    state = replay(edits or [])
+    table = pq.read_table(track_path, filters=[("track_no", "in", state.raw_sources(track_no))])
+    rows = [r for r in state.renumber(table.to_pylist()) if r["track_no"] == track_no]
     if not rows:
         return None
     if frame_idx is None:
         frame_idx = int(rows[len(rows) // 2]["frame_idx"])
-    target = next((r for r in rows if int(r["frame_idx"]) == frame_idx), rows[len(rows) // 2])
+    target = min(rows, key=lambda r: abs(int(r["frame_idx"]) - frame_idx))
 
     with _THUMB_DECODES:
         cap = cv2.VideoCapture(str(proxy))
@@ -260,6 +246,8 @@ def track_thumb(
     if not ok:
         return None
     data = encoded.tobytes()
+    if not cached:
+        return data
     try:
         cache.parent.mkdir(parents=True, exist_ok=True)
         tmp = cache.with_suffix(".tmp")
