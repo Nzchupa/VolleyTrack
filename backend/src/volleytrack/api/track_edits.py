@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from volleytrack.core.auth import get_current_user
 from volleytrack.core.storage import Storage, get_storage
-from volleytrack.db.models import User
+from volleytrack.db.models import TrackEdit, User
 from volleytrack.db.session import get_db
 from volleytrack.services import identities as identities_service
 from volleytrack.services import track_edits as edits_service
@@ -28,6 +28,10 @@ StorageDep = Annotated[Storage, Depends(get_storage)]
 class TrackEditCreate(BaseModel):
     op: str
     payload: dict
+
+
+def _out(edit: TrackEdit) -> dict:
+    return {"id": edit.id, "op": edit.op, "payload": edit.payload, "undone": edit.undone}
 
 
 @router.post("/videos/{video_id}/track-edits", status_code=status.HTTP_201_CREATED)
@@ -57,76 +61,89 @@ def add_edit(
             edit = edits_service.set_identity(
                 db,
                 user,
+                storage,
                 video_id=video_id,
                 track_no=int(payload.payload["track_no"]),
                 identity=str(payload.payload["identity"]),
             )
             if edit is None:
                 raise HTTPException(status.HTTP_404_NOT_FOUND, "video or track not found")
-            return {"id": edit.id, "op": "identity"}
+            return _out(edit)
 
         if payload.op == "assign":
-            track = edits_service.assign_track(
+            track_no = int(payload.payload["track_no"])
+            assigned = edits_service.assign_tracks(
                 db,
                 user,
+                storage,
                 video_id=video_id,
-                track_no=payload.payload["track_no"],
+                track_nos=[track_no],
                 team_id=payload.payload["team_id"],
-                number=payload.payload["number"],
+                number=int(payload.payload["number"]),
             )
-            if track is None:
+            if assigned is None:
                 raise HTTPException(status.HTTP_404_NOT_FOUND, "video, team or track not found")
-            return {"op": "assign", "track_no": track.track_no, "player_id": track.player_id}
+            return {"op": "assign", "track_no": track_no}
 
         if payload.op == "merge":
             edit = edits_service.merge_tracks(
-                db, user, video_id=video_id, track_nos=payload.payload["track_nos"]
+                db,
+                user,
+                storage,
+                video_id=video_id,
+                track_nos=[int(no) for no in payload.payload["track_nos"]],
             )
-            if edit is None:
-                raise HTTPException(status.HTTP_404_NOT_FOUND, "video or track not found")
-            return {"id": edit.id, "op": "merge"}
-
-        if payload.op == "split":
+        elif payload.op == "split":
             edit = edits_service.split_track(
                 db,
                 user,
+                storage,
                 video_id=video_id,
-                track_no=payload.payload["track_no"],
-                frame_idx=payload.payload["frame_idx"],
+                track_no=int(payload.payload["track_no"]),
+                frame_idx=int(payload.payload["frame_idx"]),
             )
-            if edit is None:
-                raise HTTPException(status.HTTP_404_NOT_FOUND, "video or track not found")
-            return {"id": edit.id, "op": "split"}
-
-        if payload.op == "delete":
-            edit = edits_service.delete_track(
-                db, user, video_id=video_id, track_no=payload.payload["track_no"]
+        elif payload.op in ("delete", "restore"):
+            edit = edits_service.hide_or_restore(
+                db,
+                user,
+                storage,
+                video_id=video_id,
+                track_no=int(payload.payload["track_no"]),
+                hide=payload.op == "delete",
             )
-            if edit is None:
-                raise HTTPException(status.HTTP_404_NOT_FOUND, "video or track not found")
-            return {"id": edit.id, "op": "delete"}
-
-        if payload.op == "restore":
-            edit = edits_service.restore_track(
-                db, user, video_id=video_id, track_no=payload.payload["track_no"]
-            )
-            if edit is None:
-                raise HTTPException(status.HTTP_404_NOT_FOUND, "video or track not found")
-            return {"id": edit.id, "op": "restore"}
-
-        edit = edits_service.add_edit(
-            db, user, video_id=video_id, op=payload.op, payload=payload.payload
-        )
+        else:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "unknown edit")
         if edit is None:
-            raise HTTPException(status.HTTP_404_NOT_FOUND, "video not found")
-        return {"id": edit.id, "op": edit.op, "undone": edit.undone}
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "video or track not found")
+        return _out(edit)
+    except (KeyError, TypeError) as exc:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, f"bad edit payload: {exc}"
+        ) from exc
     except ValueError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
 
 
+@router.get("/videos/{video_id}/track-edits")
+def list_edits(video_id: str, db: Db, user: CurrentUser):
+    """Edits that can still be undone, oldest first."""
+    edits = edits_service.list_edits(db, user, video_id)
+    if edits is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "video not found")
+    return [_out(edit) for edit in edits]
+
+
+@router.post("/videos/{video_id}/track-edits/undo-last")
+def undo_last(video_id: str, db: Db, user: CurrentUser, storage: StorageDep):
+    edit = edits_service.undo_last(db, user, storage, video_id)
+    if edit is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "nothing to undo")
+    return _out(edit)
+
+
 @router.post("/track-edits/{edit_id}/undo")
-def undo_edit(edit_id: str, db: Db, user: CurrentUser):
-    edit = edits_service.undo_edit(db, user, edit_id)
+def undo_edit(edit_id: str, db: Db, user: CurrentUser, storage: StorageDep):
+    edit = edits_service.undo_edit(db, user, storage, edit_id)
     if edit is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "edit not found")
-    return {"id": edit.id, "op": edit.op, "undone": edit.undone}
+    return _out(edit)

@@ -452,7 +452,17 @@ export interface TrackInfo {
   label?: string
 }
 
+export interface TrackEdit {
+  id: string
+  op: 'assign' | 'merge' | 'split' | 'delete' | 'restore' | 'identity'
+  payload: Record<string, unknown>
+}
+
 export const tracksApi = {
+  // Edits that can still be undone, oldest first.
+  edits: (videoId: string) => request<TrackEdit[]>(`/videos/${videoId}/track-edits`),
+  undoLast: (videoId: string) =>
+    request<TrackEdit>(`/videos/${videoId}/track-edits/undo-last`, { method: 'POST' }),
   list: (videoId: string) => request<TrackInfo[]>(`/videos/${videoId}/tracks`),
   assign: (videoId: string, trackNo: number, teamId: string, number: number) =>
     request<{ op: string; track_no: number; player_id: string }>(`/videos/${videoId}/track-edits`, {
@@ -478,10 +488,6 @@ export const tracksApi = {
     request<{ id: string; op: string }>(`/videos/${videoId}/track-edits`, {
       method: 'POST',
       body: JSON.stringify({ op: 'restore', payload: { track_no: trackNo } }),
-    }),
-  undo: (editId: string) =>
-    request<{ id: string; op: string; undone: boolean }>(`/track-edits/${editId}/undo`, {
-      method: 'POST',
     }),
   // Number for every track of a slot; fromFrame = substitution from that frame on.
   assignSlot: (videoId: string, identity: string, teamId: string, number: number, fromFrame?: number) =>
@@ -608,6 +614,8 @@ export interface LineupInput {
   from_frame: number
   zones: Record<string, number | null>
   libero: number | null
+  // The lineup being edited (removed when its team or start changed).
+  replaces?: string | null
 }
 
 export const lineupsApi = {

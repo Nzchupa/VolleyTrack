@@ -322,7 +322,14 @@ horizontal direction, vertical velocity not turned upwards); otherwise the linea
 
 ### 5.7 Post-processing (positions in metres)
 Applied on read of raw tracks + `track_edits`:
-1. Apply edits (assign/merge/split/delete) to get final tracks.
+1. Replay the edit log to get final tracks (`cv/edits.py`): a split gives the second part its own
+   track number (100001, …), a merge gives all parts the first track's number, a deleted track is
+   dropped. Tracks the owner restored, merged or numbered skip the filters of §5.6. The log is
+   replayed wherever raw tracks are read (overlay, export, editor), so all show the same tracks.
+   A new tracking run numbers people differently: active edits then move to the new tracks by box
+   overlap (IoU ≥ 0.5) as new log entries, the old entries become `undone`. Moves between slots
+   are not carried over (slots are stitched anew); an edit whose person is not found is dropped.
+   The queue shows "edits kept X/Y".
 2. Project foot points to metres.
 3. Fill gaps ≤ 0.5 s linearly (`interpolated = true`); longer gaps stay missing.
 4. Savitzky–Golay smoothing on x and y: window = 0.5 s (odd number of samples), polyorder 2.
@@ -346,6 +353,9 @@ Result: `positions.parquet`.
   Stored per rally id in `ball_hints.json`, returned as `ball` in `GET /videos/{id}/rallies`.
   No bounce → `confidence: low`, no side, no winner. Hints never change manual rallies.
 - Thresholds live in settings (advanced). Auto rallies are editable (move boundaries, add, delete).
+- A new detection replaces only untouched auto rallies. Moved ones become `source = 'edited'` and
+  stay, like manual ones; a deleted one leaves a marker so it is not found again; an auto rally
+  with a winner, server or set start entered by hand only takes over the new bounds.
 - `serving_team_id`: team of the player behind an end line at rally start, if any.
 - Trainings: rally detection is skipped (can be enabled manually per video).
 
@@ -476,6 +486,8 @@ GET    /videos/{id}/positions?from_s=&to_s=  metres for minimap
 GET    /videos/{id}/tracks                   list with thumbnails, team, player, duration
 GET    /tracks/{id}/thumb
 POST   /videos/{id}/track-edits              {op, payload}
+GET    /videos/{id}/track-edits              edits that can still be undone
+POST   /videos/{id}/track-edits/undo-last    undoes the newest action (all edits of one `batch`)
 POST   /track-edits/{id}/undo
 GET/POST          /videos/{id}/rallies
 PATCH/DELETE      /rallies/{id}             PATCH also: point_team_id, serving_team_id, set_start
@@ -554,7 +566,7 @@ showing placed points, reprojection error, "Показати лінії" overlay
 ### 9.4 Редактор треків
 List of tracks (thumbnail, duration, team guess + confidence, assigned number, hidden flag).
 Actions: assign team + number (keyboard friendly), merge selected (must not overlap in time),
-split at current frame, delete/restore, undo last edit. A mini player shows the selected track
+split at a chosen moment (player before/after shown), delete/restore, undo last action. A mini player shows the selected track
 highlighted. Unassigned tracks are sorted first. Stats recompute after edits (job `stats`).
 
 ### 9.5 Команди

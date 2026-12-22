@@ -18,10 +18,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from volleytrack.core.storage import Storage
+from volleytrack.cv.edits import replay
 from volleytrack.cv.geometry import NET_Y_M
 from volleytrack.cv.identity import (
     TEAM_CAPACITY,
-    apply_identity_edits,
     make_tracklets,
     stitch_identities,
 )
@@ -63,8 +63,8 @@ def compute_identities(
 ) -> dict[int, str]:
     """Stitch the kept, visible tracks of ``video`` into slots and write ``identities.json``.
 
-    ``rows`` are raw track rows after filtering (play area, min duration). Hidden tracks
-    (referees, deleted, merged away) are left out. ``pins`` maps tracks matched to a
+    ``rows`` are track rows with the edits applied, after filtering (play area, min
+    duration). Hidden tracks (referees, deleted) are left out. ``pins`` maps tracks matched to a
     clicked player to that click ("frame:key"); ``pin_sides`` gives their side of the net
     ("near"/"far"), used when the event has no teams.
     DE: Gefilterte, sichtbare Tracks zu Slots verbinden und ``identities.json`` schreiben.
@@ -133,7 +133,7 @@ def load_identities(db: Session, storage: Storage, video: Video) -> dict[int, st
         if path.exists()
         else {}
     )
-    return apply_identity_edits(auto, track_edits_service.non_undone_edits(db, video.id))
+    return {**auto, **replay(track_edits_service.non_undone_edits(db, video.id)).slots}
 
 
 def track_info(db: Session, storage: Storage, video: Video) -> dict[int, dict]:
@@ -174,8 +174,9 @@ def track_info(db: Session, storage: Storage, video: Video) -> dict[int, dict]:
 def resolve_track_no(track_id: str, edits: list[dict]) -> int | None:
     """Raw track number behind a positions ``track_id`` ("12", "12a", or "m3" from a merge).
 
-    ``apply_edits`` numbers merge and split results with one shared counter, so "m3" is
-    the third merge/split edit; its first track stands for the merged track.
+    Today ``track_id`` is the track number after the edits. Positions files written before
+    2026-12-23 hold "12a" (split) and "m3" (merge): merges and splits shared one counter,
+    so "m3" is the third such edit; its first track stands for the merged track.
     DE: Roh-Tracknummer hinter einer ``track_id`` ("12", "12a" oder "m3" aus einem Merge).
     """
     no = base_track_no(track_id)
@@ -201,12 +202,15 @@ def assign_slot(
     from_frame: int | None = None,
     to_frame: int | None = None,
     storage: Storage,
+    batch: str | None = None,
+    refresh: bool = True,
 ) -> list[int] | None:
     """Assign (team, number) to every track of a slot, optionally from ``from_frame`` on.
 
     ``from_frame`` models a substitution: tracks of the slot that start at or after it get
     the new number, earlier ones keep theirs; ``to_frame`` (exclusive) limits it to tracks
-    starting before the next set. Returns the assigned track numbers.
+    starting before the next set. Returns the assigned track numbers. ``batch`` groups several
+    slots into one undo step (see ``track_edits.assign_tracks``).
     DE: (Team, Nummer) allen Tracks eines Slots zuordnen, optional ab ``from_frame``
     (Auswechslung). Liefert die zugeordneten Tracknummern.
     """
@@ -216,29 +220,25 @@ def assign_slot(
     if video is None:
         return None
     identities = load_identities(db, storage, video)
-    track_nos = sorted(no for no, label in identities.items() if label == identity)
+    starts = {
+        t.track_no: t.frame_from
+        for t in db.scalars(select(Track).where(Track.video_id == video_id))
+    }
+    track_nos = sorted(no for no, label in identities.items() if label == identity and no in starts)
     if from_frame is not None or to_frame is not None:
-        starts = {
-            t.track_no: t.frame_from
-            for t in db.scalars(select(Track).where(Track.video_id == video_id))
-        }
         lo = from_frame if from_frame is not None else -1
         hi = to_frame if to_frame is not None else float("inf")
-        track_nos = [no for no in track_nos if lo <= starts.get(no, -1) < hi]
-    assigned: list[int] = []
-    for no in track_nos:
-        track = track_edits_service.assign_track(
-            db,
-            user,
-            video_id=video_id,
-            track_no=no,
-            team_id=team_id,
-            number=number,
-            refresh=False,
-        )
-        if track is None:
-            return None
-        assigned.append(no)
-    if assigned:
-        track_edits_service.enqueue_refresh(db, user, video_id=video_id)
-    return assigned
+        track_nos = [no for no in track_nos if lo <= starts[no] < hi]
+    if not track_nos:
+        return []
+    return track_edits_service.assign_tracks(
+        db,
+        user,
+        storage,
+        video_id=video_id,
+        track_nos=track_nos,
+        team_id=team_id,
+        number=number,
+        batch=batch,
+        refresh=refresh,
+    )

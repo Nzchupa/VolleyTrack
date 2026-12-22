@@ -803,3 +803,159 @@ def test_failed_reprocess_keeps_a_processed_video_usable(factory, tmp_path) -> N
     assert session.get(Job, job_id).status == "failed"
     assert session.scalar(select(Video)).status == "processed"
     session.close()
+
+
+def test_postprocess_after_edits_reads_no_video_for_a_merge(
+    factory, tmp_path, monkeypatch, sample_video
+) -> None:
+    # Two pieces of one player and a mixed track: merge, split and delete all reach the
+    # positions; jersey colours are only read for the pieces the split made.
+    # DE: Zwei Stücke eines Spielers und ein gemischter Track: Merge, Split und Löschen
+    # wirken auf die Positionen; Farben werden nur für die Split-Stücke gelesen.
+    import shutil
+
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    import volleytrack.worker.processor as processor_module
+    from volleytrack.core.storage import LocalStorage
+    from volleytrack.db.models import Calibration, Team
+    from volleytrack.services import track_edits as edits_service
+    from volleytrack.worker.processor import LocalGPUProcessor
+
+    storage = LocalStorage(tmp_path / "storage")
+    session = factory()
+    video = session.scalar(select(Video))
+    user = session.scalar(select(User))
+    video.fps = 25.0
+    teams = [
+        Team(owner_id=user.id, name=name, color_primary=colour)
+        for name, colour in (("A", "#FF0000"), ("B", "#0000FF"))
+    ]
+    session.add_all(teams)
+    session.flush()
+    event = session.get(Event, video.event_id)
+    event.team_a_id, event.team_b_id = teams[0].id, teams[1].id
+    session.add(
+        Calibration(
+            video_id=video.id,
+            frame_idx=0,
+            points={},
+            homography=[[0.05, 0, 0], [0, 0.05, 0], [0, 0, 1]],
+            reprojection_error_px=0.0,
+            visible_polygon=[[0, 0], [9, 0], [9, 18], [0, 18]],
+        )
+    )
+    session.commit()
+    base = storage.path_for(video.storage_dir)
+    base.mkdir(parents=True)
+    shutil.copy(sample_video, base / "proxy.mp4")
+    spans = {1: (0, 29, 20.0), 2: (32, 70, 20.0), 3: (0, 70, 70.0), 4: (0, 70, 120.0)}
+    rows = [
+        {"frame_idx": f, "t_s": f / 25.0, "track_no": no}
+        | {"x1": x, "y1": 20.0, "x2": x + 30.0, "y2": 100.0, "conf": 0.9}
+        for no, (first, last, x) in spans.items()
+        for f in range(first, last + 1)
+    ]
+    pq.write_table(pa.Table.from_pylist(rows), base / "tracks_raw.parquet")
+
+    sampled: list[set[str]] = []
+
+    def fake_colors(_path, sample_rows, **_kwargs):
+        names = {r["track_id"] for r in sample_rows}
+        sampled.append(names)
+        return {name: (50.0, 60.0, 40.0) for name in names}
+
+    monkeypatch.setattr(processor_module, "sample_jersey_colors", fake_colors)
+
+    def postprocess() -> dict[str, tuple[int, int]]:
+        job = Job(owner_id=user.id, video_id=video.id, kind="postprocess", status="running")
+        session.add(job)
+        session.commit()
+        LocalGPUProcessor(storage).process(session, job)
+        assert job.status == "done", job.error
+        frames: dict[str, list[int]] = {}
+        for p in pq.read_table(base / "positions.parquet").to_pylist():
+            if not p["estimated"]:
+                frames.setdefault(p["track_id"], []).append(p["frame_idx"])
+        return {no: (min(f), max(f)) for no, f in frames.items()}
+
+    assert postprocess() == {"1": (0, 29), "2": (32, 70), "3": (0, 70), "4": (0, 70)}
+    assert sampled == [{"1:0-29", "2:32-70", "3:0-70", "4:0-70"}]
+
+    ids = {"video_id": video.id}
+    edits_service.merge_tracks(session, user, storage, **ids, track_nos=[1, 2])
+    edits_service.hide_or_restore(session, user, storage, **ids, track_no=4, hide=True)
+    assert postprocess() == {"1": (0, 70), "3": (0, 70)}
+    assert len(sampled) == 1
+
+    edits_service.split_track(session, user, storage, **ids, track_no=3, frame_idx=35)
+    assert postprocess() == {"1": (0, 70), "3": (0, 34), "100001": (35, 70)}
+    assert sampled[1:] == [{"3:0-34", "3:35-70"}]
+
+    for _ in range(3):
+        edits_service.undo_last(session, user, storage, video.id)
+    assert set(postprocess()) == {"1", "2", "3", "4"}
+    session.close()
+
+
+def test_new_tracking_run_keeps_numbers_on_the_same_people(factory, tmp_path, monkeypatch) -> None:
+    # Regression: after "process again" the numbers sat on whoever got the old track number.
+    # DE: Regression: nach erneutem Verarbeiten saßen die Nummern auf fremden Personen.
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    import volleytrack.worker.processor as processor_module
+    from volleytrack.core.storage import LocalStorage
+    from volleytrack.db.models import Player, Team, Track, TrackEdit
+    from volleytrack.services import track_edits as edits_service
+    from volleytrack.services import tracks as tracks_service
+    from volleytrack.worker.processor import LocalGPUProcessor
+
+    def write(path, left: int, right: int) -> None:
+        rows = [
+            {"frame_idx": f, "t_s": f / 25.0, "track_no": no}
+            | {"x1": x, "y1": 20.0, "x2": x + 40.0, "y2": 120.0, "conf": 0.9}
+            for f in range(50)
+            for no, x in ((left, 0.0), (right, 300.0))
+        ]
+        pq.write_table(pa.Table.from_pylist(rows), path)
+
+    storage = LocalStorage(tmp_path / "storage")
+    session = factory()
+    video = session.scalar(select(Video))
+    user = session.scalar(select(User))
+    team = Team(owner_id=user.id, name="A", color_primary="#FF0000")
+    session.add(team)
+    base = storage.path_for(video.storage_dir)
+    base.mkdir(parents=True)
+    write(base / "tracks_raw.parquet", left=1, right=2)
+    tracks_service.populate_tracks(session, video, storage)
+    edits_service.assign_tracks(
+        session, user, storage, video_id=video.id, track_nos=[1], team_id=team.id, number=7
+    )
+    edits_service.hide_or_restore(session, user, storage, video_id=video.id, track_no=2, hide=True)
+
+    monkeypatch.setattr(
+        processor_module, "track_video", lambda _src, dst, **_kw: write(dst, left=2, right=1)
+    )
+    job = Job(owner_id=user.id, video_id=video.id, kind="track", status="running")
+    session.add(job)
+    session.commit()
+    LocalGPUProcessor(storage).process(session, job)
+
+    assert job.status == "done", job.error
+    assert job.stage == "2 tracks, 2/2 edits kept"
+    seven = session.scalar(select(Player).where(Player.number == 7))
+    tracks = {t.track_no: t for t in session.scalars(select(Track))}
+    assert tracks[2].player_id == seven.id and not tracks[2].hidden
+    assert tracks[1].player_id is None and tracks[1].hidden
+    # The log only grows: old edits undone, translated ones appended.
+    # DE: Das Log wächst nur: alte Edits rückgängig, übersetzte angehängt.
+    assert sorted(e.undone for e in session.scalars(select(TrackEdit))) == [
+        False,
+        False,
+        True,
+        True,
+    ]
+    session.close()

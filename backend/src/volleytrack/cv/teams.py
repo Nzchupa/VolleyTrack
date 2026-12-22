@@ -335,7 +335,11 @@ def sample_jersey_colors(
     last_needed = max(plan)
     report_every = max(1, int(round(fps)))
     try:
-        frame_idx = 0
+        # One jump to the first planned frame: after an edit only a short piece is read.
+        # DE: Ein Sprung zum ersten Frame: nach einem Edit wird nur ein kurzes Stück gelesen.
+        frame_idx = max(0, min(plan) - int(round(fps)))
+        if frame_idx > 0:
+            cap.set(cv2.CAP_PROP_POS_FRAMES, frame_idx)
         while frame_idx <= last_needed and cap.grab():
             planned = plan.get(frame_idx)
             if planned:

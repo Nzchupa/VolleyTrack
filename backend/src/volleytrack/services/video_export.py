@@ -17,6 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from volleytrack.core.storage import Storage
+from volleytrack.cv.edits import replay
 from volleytrack.cv.export_video import (
     BALL_TRAIL_FRAMES,
     OVERLAY_MODES,
@@ -217,6 +218,7 @@ def build_render_inputs(
     start = int(options.get("frame_start") or 0)
     end = options.get("frame_end")
     info = identities_service.track_info(db, storage, video)
+    edits = track_edits_service.non_undone_edits(db, video.id)
     team_colors = {
         team.id: team.color_primary
         for team in db.scalars(select(Team).where(Team.owner_id == video.owner_id))
@@ -233,7 +235,7 @@ def build_render_inputs(
         filters = [("t_s", ">=", start / fps - margin_s)]
         if end is not None:
             filters.append(("t_s", "<=", end / fps + margin_s))
-        rows = pq.read_table(tracks_path, filters=filters).to_pylist()
+        rows = replay(edits).renumber(pq.read_table(tracks_path, filters=filters).to_pylist())
         if not options.get("all_people"):
             rows = [r for r in rows if is_player(info, int(r["track_no"]))]
         rows = fill_box_gaps(rows, max_gap_frames=max(1, round(OVERLAY_MAX_GAP_S * fps)))
@@ -264,7 +266,6 @@ def build_render_inputs(
     dots: dict[int, list[MapDot]] | None = None
     positions_path = storage.path_for(f"{video.storage_dir}/positions.parquet")
     if options.get("minimap") and positions_path.exists():
-        edits = track_edits_service.non_undone_edits(db, video.id)
         resolved: dict[str, int | None] = {}
         dots = defaultdict(list)
         for row in pq.read_table(positions_path).to_pylist():

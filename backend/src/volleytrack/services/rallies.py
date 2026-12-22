@@ -6,8 +6,9 @@ DE: Rally-CRUD- und Befüllungs-Services.
 from __future__ import annotations
 
 import json
+from collections import defaultdict
 
-from sqlalchemy import delete, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from volleytrack.core.storage import Storage
@@ -15,6 +16,11 @@ from volleytrack.db.models import Event, Rally, User, Video
 from volleytrack.db.repositories import videos as videos_repo
 
 POINT_SOURCES = ("manual", "auto")
+# ``Rally.source``: found by the pipeline, found but corrected by the owner, or added by
+# the owner. Only "auto" rows are replaced by a new detection.
+# DE: Gefunden („auto“), gefunden und vom Besitzer korrigiert („edited“) oder von ihm
+# angelegt („manual“). Nur „auto“ wird durch eine neue Erkennung ersetzt.
+EDITED = "edited"
 
 
 def _get_rally(db: Session, user: User, rally_id: str) -> Rally | None:
@@ -86,8 +92,11 @@ def update_rally(db: Session, user: User, rally_id: str, **fields) -> Rally | No
     fields.pop("point_source", None)
     if "serving_team_id" in fields:
         rally.serving_source = "manual" if fields["serving_team_id"] is not None else None
+    before = _span(rally)
     for key, value in fields.items():
         setattr(rally, key, value)
+    if rally.source == "auto" and _span(rally) != before:
+        rally.source = EDITED
     if rally.frame_end <= rally.frame_start:
         raise ValueError("frame_end must be after frame_start")
     db.commit()
@@ -106,55 +115,87 @@ def delete_rally(db: Session, user: User, rally_id: str) -> bool:
     rally = _get_rally(db, user, rally_id)
     if rally is None:
         return False
-    rally.deleted = True
+    # A found rally stays as a marker, or the next stats run would find it again.
+    # DE: Ein gefundener Ballwechsel bleibt als Markierung, sonst käme er wieder.
+    if rally.source == "manual":
+        db.delete(rally)
+    else:
+        rally.deleted = True
     db.commit()
     return True
 
 
-def populate_rallies(db: Session, video: Video, rallies: list) -> int:
-    """Recreate the auto rally rows for a video, keeping what the owner entered.
+def _overlap_share(a: tuple[int, int], b: tuple[int, int], *, of: int | None = None) -> float:
+    """Shared frames of two rallies as a share of ``of`` frames (default: the shorter one)."""
+    shared = min(a[1], b[1]) - max(a[0], b[0])
+    length = of if of is not None else min(a[1] - a[0], b[1] - b[0])
+    return shared / max(length, 1)
 
-    Point winner, manual server and set-start override of an old auto rally move to the
-    new auto rally that overlaps it most, so re-processing does not lose the score.
-    DE: Auto-Ballwechsel neu anlegen; Punktgewinner, manueller Aufschlag und Satzbeginn
-    eines alten Auto-Ballwechsels gehen an den neuen mit der größten Überlappung.
+
+SAME_RALLY_SHARE = 0.5
+
+
+def populate_rallies(db: Session, video: Video, rallies: list) -> int:
+    """Bring the auto rallies in line with a new detection, keeping the owner's work.
+
+    - Rallies the owner made or whose bounds they moved stay as they are, and a detected
+      rally on the same spot is dropped.
+    - A rally the owner deleted stays deleted, so it is not found again.
+    - An auto rally with a point winner, server or set start entered by hand takes over
+      the bounds of the new rally on its spot. Without exactly one such rally it stays as
+      it was, so the score never loses a point.
+    DE: Auto-Ballwechsel an eine neue Erkennung angleichen, ohne Arbeit des Besitzers zu
+    verlieren: Eigene und verschobene bleiben, gelöschte kommen nicht wieder, und
+    Auto-Ballwechsel mit Eingaben übernehmen nur neue Grenzen oder bleiben unverändert.
     """
-    old = list(
-        db.scalars(
-            select(Rally).where(
-                Rally.video_id == video.id, Rally.source == "auto", Rally.deleted.is_(False)
-            )
-        )
-    )
-    kept = [
-        r
-        for r in old
-        if r.point_team_id is not None or r.serving_source == "manual" or r.set_start is not None
-    ]
-    db.execute(delete(Rally).where(Rally.video_id == video.id, Rally.source == "auto"))
-    new_rows = []
+    stored = list(db.scalars(select(Rally).where(Rally.video_id == video.id)))
+    fixed = [r for r in stored if not r.deleted and r.source != "auto"]
+    deleted = [r for r in stored if r.deleted]
+    old_auto = [r for r in stored if not r.deleted and r.source == "auto"]
+
+    new: list[tuple[int, int]] = []
     for rally in rallies:
-        row = Rally(
-            video_id=video.id,
-            frame_start=rally.frame_start,
-            frame_end=rally.frame_end,
-            source="auto",
-        )
-        db.add(row)
-        new_rows.append(row)
-    for prev in kept:
-        best, best_overlap = None, 0
-        for row in new_rows:
-            overlap = min(prev.frame_end, row.frame_end) - max(prev.frame_start, row.frame_start)
-            if overlap > best_overlap:
-                best, best_overlap = row, overlap
-        if best is None or best.point_team_id is not None:
+        span = (rally.frame_start, rally.frame_end)
+        if any(_overlap_share(span, _span(r)) > SAME_RALLY_SHARE for r in fixed):
             continue
-        best.point_team_id = prev.point_team_id
-        best.point_source = prev.point_source
-        best.set_start = prev.set_start
-        if prev.serving_source == "manual":
-            best.serving_team_id = prev.serving_team_id
-            best.serving_source = "manual"
+        # Measured on the new rally: a long one that also covers a deleted piece is real.
+        # DE: Am neuen Ballwechsel gemessen: ein langer, der ein gelöschtes Stück mit
+        # überdeckt, ist echt.
+        length = span[1] - span[0]
+        if any(_overlap_share(span, _span(r), of=length) > SAME_RALLY_SHARE for r in deleted):
+            continue
+        new.append(span)
+
+    claims: dict[int | None, list[Rally]] = defaultdict(list)
+    for prev in old_auto:
+        if not (
+            prev.point_source == "manual"
+            or prev.serving_source == "manual"
+            or prev.set_start is not None
+        ):
+            db.delete(prev)
+            continue
+        shares = [_overlap_share(_span(prev), span) for span in new]
+        best = max(range(len(new)), key=shares.__getitem__, default=None)
+        if best is not None and shares[best] <= SAME_RALLY_SHARE:
+            best = None
+        claims[best].append(prev)
+    for index, claimed in claims.items():
+        if index is not None and len(claimed) == 1:
+            claimed[0].frame_start, claimed[0].frame_end = new[index]
+        else:
+            for prev in claimed:
+                prev.source = EDITED
+    for index, (frame_start, frame_end) in enumerate(new):
+        if index not in claims:
+            db.add(
+                Rally(
+                    video_id=video.id, frame_start=frame_start, frame_end=frame_end, source="auto"
+                )
+            )
     db.commit()
-    return len(rallies)
+    return len(new)
+
+
+def _span(rally: Rally) -> tuple[int, int]:
+    return rally.frame_start, rally.frame_end

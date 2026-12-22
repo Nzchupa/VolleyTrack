@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from volleytrack.core.storage import Storage
 from volleytrack.cv.lineup import match_slots_to_zones
-from volleytrack.db.models import Lineup, Rally, Track, User, Video
+from volleytrack.db.models import Lineup, Rally, Track, User, Video, new_uuid
 from volleytrack.db.repositories import teams as teams_repo
 from volleytrack.db.repositories import videos as videos_repo
 from volleytrack.services import identities as identities_service
@@ -67,8 +67,12 @@ def save_lineup(
     from_frame: int,
     zones: dict,
     libero: int | None,
+    replaces: str | None = None,
 ) -> tuple[Lineup, dict] | None:
     """Create or replace the lineup of (video, team, from_frame) and apply it.
+
+    ``replaces`` is the lineup being edited: with a new team or start it is removed, so
+    editing never leaves a second copy.
 
     DE: Aufstellung für (Video, Team, Start-Frame) anlegen oder ersetzen und anwenden.
     """
@@ -84,6 +88,14 @@ def save_lineup(
             Lineup.owner_id == user.id,
         )
     )
+    if replaces is not None and (lineup is None or lineup.id != replaces):
+        edited = db.scalar(
+            select(Lineup).where(
+                Lineup.id == replaces, Lineup.video_id == video_id, Lineup.owner_id == user.id
+            )
+        )
+        if edited is not None:
+            db.delete(edited)
     if lineup is None:
         lineup = Lineup(owner_id=user.id, video_id=video_id, team_id=team_id, from_frame=from_frame)
         db.add(lineup)
@@ -193,6 +205,9 @@ def apply_lineup(db: Session, user: User, storage: Storage, video: Video, lineup
     )
     positions = slot_positions_at(db, storage, video, frame, lineup.team_id)
     slot_zone = match_slots_to_zones(positions)
+    # The whole lineup is one undo step and one refresh.
+    # DE: Die ganze Aufstellung ist ein Undo-Schritt und eine Neuberechnung.
+    batch = new_uuid()
     result: dict[str, dict] = {}
     for slot, zone in sorted(slot_zone.items()):
         number = lineup.zones.get(str(zone))
@@ -208,8 +223,12 @@ def apply_lineup(db: Session, user: User, storage: Storage, video: Video, lineup
             from_frame=lineup.from_frame or None,
             to_frame=next_start,
             storage=storage,
+            batch=batch,
+            refresh=False,
         )
         result[slot] = {"zone": zone, "number": int(number)}
+    if result:
+        track_edits_service.enqueue_refresh(db, user, video_id=video.id)
     matched_zones = {str(v["zone"]) for v in result.values()}
     return {
         "frame": frame,

@@ -15,6 +15,7 @@ import typer
 
 from volleytrack.cv import ball as ball_cv
 from volleytrack.cv.detect import DEFAULT_PRESET, PRESETS, UltralyticsDetector, detect_video
+from volleytrack.cv.edits import replay
 from volleytrack.cv.geometry import (
     COURT_POINTS,
     estimate_homography,
@@ -169,8 +170,11 @@ def postprocess(
     polygon = np.array(calibration["visible_polygon"], dtype=np.float32)
 
     rows = pq.read_table(tracks_path).to_pylist()
-    filtered = filter_tracks(rows, homography=homography, fps=fps)
     edits = json.loads(edits_path.read_text()) if edits_path else []
+    state = replay(edits)
+    filtered = filter_tracks(
+        state.renumber(rows), homography=homography, fps=fps, force_keep=state.kept
+    )
     edited = apply_edits(filtered.kept_rows, edits)
     positions = compute_positions(edited, homography=homography, visible_polygon=polygon, fps=fps)
     write_positions(positions, positions_path)

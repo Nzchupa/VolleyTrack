@@ -295,3 +295,25 @@ cd ../frontend && pnpm lint && pnpm typecheck && pnpm test && pnpm build        
 - Queue page shows error texts, reconnects, and polls while the socket is down; the event page
   refreshes after "Обробити" and when processing ends.
 - Not tested against real Modal, nor `start.bat` on Windows.
+
+## Code review 2026-12-22, package B: lost manual work
+
+- Processing a video again keeps numbers, merges, splits and deletions on the same people
+  (D40): each new tracking run numbers people differently, and edits used to hit whoever got the
+  old number. Slot moves (A3 → B4) are not carried over. Queue shows "edits kept X/Y".
+- Split gives two real tracks that can be numbered; merged tracks keep number, slot, team and
+  boxes; restoring a filtered or referee track works; undoing a number removes it.
+- Undo last works after a page reload, step by step, and takes back a whole slot or lineup at once.
+- Rallies: any track edit used to bring back deleted auto rallies and reset moved bounds.
+- Editor: choose what to merge with and where to split; keys no longer fire inside fields and
+  buttons (Enter on "Видалити" also assigned a number).
+- Lineup: editing keeps its start and never leaves a copy; "Додати" opens an empty form.
+- Calibration: a copied calibration is shown at once (saving used to overwrite it with the old
+  points); clicked players stay when the frame slider moves.
+- A merge reads no video again, a split only its own piece (jersey colours cached per piece).
+- Tested on synthetic tracks, not on a real re-processed match.
+
+### How to verify
+- Give a player a number, press "Обробити": the number is on the same person, the "Трекінг" line in
+  the queue ends with "edits kept 1/1".
+- Delete an auto rally, make any track edit, wait for the queue: the rally stays deleted.

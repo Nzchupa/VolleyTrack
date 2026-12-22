@@ -61,7 +61,9 @@ export default function CalibrationPage() {
   const [placedPoints, setPlacedPoints] = useState<Record<string, PlacedPoint>>({})
   const [nearSideTeamId, setNearSideTeamId] = useState('')
   const [mode, setMode] = useState<Mode>('court')
-  const [drafts, setDrafts] = useState<DraftAnchor[]>([])
+  // Players clicked but not saved yet, per frame: moving the slider must not lose them.
+  // DE: Angeklickte, noch nicht gespeicherte Spieler je Frame; der Regler verwirft sie nicht.
+  const [unsaved, setUnsaved] = useState<Record<number, DraftAnchor[]>>({})
   const queryClient = useQueryClient()
 
   const video = useQuery({
@@ -88,20 +90,21 @@ export default function CalibrationPage() {
     retry: false,
   })
 
-  // Load the saved points once, so a single point can be corrected without redoing all.
-  const loadedSaved = useRef(false)
+  // Show the saved points, so a single one can be corrected without redoing all; points
+  // the user is placing are never replaced.
+  // DE: Gespeicherte Punkte zeigen; Punkte, die gerade gesetzt werden, bleiben.
+  const touched = useRef(false)
   useEffect(() => {
-    if (loadedSaved.current || !saved.data) {
+    if (touched.current || !saved.data) {
       return
     }
-    loadedSaved.current = true
     const points: Record<string, PlacedPoint> = {}
     for (const [name, [x_px, y_px]] of Object.entries(saved.data.points)) {
       points[name] = { x_px, y_px }
     }
-    setPlacedPoints((prev) => (Object.keys(prev).length > 0 ? prev : points))
+    setPlacedPoints(points)
     setFrameIdx(saved.data.frame_idx)
-    setNearSideTeamId((prev) => prev || saved.data.near_side_team_id || '')
+    setNearSideTeamId(saved.data.near_side_team_id ?? '')
   }, [saved.data])
 
   const width = video.data?.width ?? 1280
@@ -137,34 +140,43 @@ export default function CalibrationPage() {
         height,
         near_side_team_id: nearSideTeamId || null,
       }),
-    onSuccess: () => {
+    onSuccess: (calibration) => {
+      touched.current = false
       toast.success(t('common.saved'))
-      void queryClient.invalidateQueries({
-        queryKey: ['calibration', videoId],
-      })
+      queryClient.setQueryData(['calibration', videoId], calibration)
       void queryClient.invalidateQueries({ queryKey: ['anchors', videoId] })
     },
     onError: (error) => toast.error(error.message),
   })
 
-  // Players clicked on the current frame: load the saved ones when the frame changes.
-  // DE: Angeklickte Spieler des aktuellen Frames: gespeicherte beim Frame-Wechsel laden.
-  // Unsaved edits are kept when the list refetches; a frame change always reloads.
-  // DE: Ungespeicherte Änderungen bleiben beim Neuladen; ein Frame-Wechsel lädt neu.
-  const loadedFrame = useRef<number | null>(null)
-  const [dirty, setDirty] = useState(false)
-  useEffect(() => {
-    if (!anchors.data || (loadedFrame.current === frameIdx && dirty)) {
-      return
-    }
-    loadedFrame.current = frameIdx
-    setDirty(false)
-    setDrafts(anchors.data.filter((a) => a.frame_idx === frameIdx).map(toDraft))
-  }, [anchors.data, frameIdx, dirty])
+  const savedDrafts = useMemo(
+    () => (anchors.data ?? []).filter((a) => a.frame_idx === frameIdx).map(toDraft),
+    [anchors.data, frameIdx],
+  )
+  const drafts = unsaved[frameIdx] ?? savedDrafts
+  const dirty = frameIdx in unsaved
 
+  function changeDrafts(change: (drafts: DraftAnchor[]) => DraftAnchor[]) {
+    setUnsaved((prev) => ({ ...prev, [frameIdx]: change(prev[frameIdx] ?? savedDrafts) }))
+  }
+
+  function forgetDrafts(frame: number) {
+    setUnsaved((prev) =>
+      Object.fromEntries(Object.entries(prev).filter(([key]) => Number(key) !== frame)),
+    )
+  }
+
+  // Frames with clicked players, saved or not, so an unsaved one can be found again.
+  // DE: Frames mit angeklickten Spielern, gespeichert oder nicht.
   const savedFrames = useMemo(
-    () => [...new Set((anchors.data ?? []).map((a) => a.frame_idx))].sort((a, b) => a - b),
-    [anchors.data],
+    () =>
+      [
+        ...new Set([
+          ...(anchors.data ?? []).map((a) => a.frame_idx),
+          ...Object.keys(unsaved).map(Number),
+        ]),
+      ].sort((a, b) => a - b),
+    [anchors.data, unsaved],
   )
   const homography = preview.data?.homography ?? saved.data?.homography ?? null
   const calibrated = Boolean(saved.data) || save.isSuccess
@@ -206,11 +218,20 @@ export default function CalibrationPage() {
     [drafts, homography, sideTeams, dirty],
   )
 
+  const replaceAnchors = (frame: number, anchorsNow: PlayerAnchor[]) => {
+    queryClient.setQueryData<PlayerAnchor[]>(['anchors', videoId], (prev) => [
+      ...(prev ?? []).filter((a) => a.frame_idx !== frame),
+      ...anchorsNow,
+    ])
+    forgetDrafts(frame)
+    void queryClient.invalidateQueries({ queryKey: ['anchors', videoId] })
+  }
+
   const saveAnchors = useMutation({
-    mutationFn: () =>
+    mutationFn: ({ frame, drafts }: { frame: number; drafts: DraftAnchor[] }) =>
       anchorsApi.save(
         videoId!,
-        frameIdx,
+        frame,
         drafts.map((draft) => ({
           x_px: draft.x_px,
           y_px: draft.y_px,
@@ -219,29 +240,30 @@ export default function CalibrationPage() {
           libero: draft.libero,
         })),
       ),
-    onSuccess: (result) => {
+    onSuccess: (result, { frame }) => {
       toast.success(t('calibration.players.saved', { count: result.length }))
-      setDrafts(result.map(toDraft))
-      setDirty(false)
-      void queryClient.invalidateQueries({ queryKey: ['anchors', videoId] })
+      replaceAnchors(frame, result)
       void queryClient.invalidateQueries({ queryKey: ['lineups', videoId] })
     },
     onError: (error) => toast.error(error.message),
   })
 
   const deleteAnchors = useMutation({
-    mutationFn: () => anchorsApi.remove(videoId!, frameIdx),
-    onSuccess: () => {
-      setDrafts([])
-      setDirty(false)
-      void queryClient.invalidateQueries({ queryKey: ['anchors', videoId] })
-    },
+    mutationFn: (frame: number) => anchorsApi.remove(videoId!, frame),
+    onSuccess: (_result, frame) => replaceAnchors(frame, []),
     onError: (error) => toast.error(error.message),
   })
 
   const copyFrom = useMutation({
     mutationFn: (otherVideoId: string) => calibrationApi.copyFrom(videoId!, otherVideoId),
-    onSuccess: () => toast.success(t('calibration.copied')),
+    // The copy replaces what is on screen; saving the old points would undo it.
+    // DE: Die Kopie ersetzt die Anzeige; Speichern der alten Punkte höbe sie auf.
+    onSuccess: (calibration) => {
+      touched.current = false
+      queryClient.setQueryData(['calibration', videoId], calibration)
+      void queryClient.invalidateQueries({ queryKey: ['anchors', videoId] })
+      toast.success(t('calibration.copied'))
+    },
     onError: (error) => toast.error(error.message),
   })
 
@@ -251,8 +273,7 @@ export default function CalibrationPage() {
   function placePoint(x_px: number, y_px: number) {
     if (mode === 'players') {
       draftCounter += 1
-      setDirty(true)
-      setDrafts((prev) => [
+      changeDrafts((prev) => [
         ...prev,
         {
           key: `new-${draftCounter}`,
@@ -269,6 +290,7 @@ export default function CalibrationPage() {
     if (!selectedName) {
       return
     }
+    touched.current = true
     setPlacedPoints((prev) => ({ ...prev, [selectedName]: { x_px, y_px } }))
     setSelectedName(null)
   }
@@ -345,15 +367,13 @@ export default function CalibrationPage() {
                   frameIdx={frameIdx}
                   saving={saveAnchors.isPending || deleteAnchors.isPending}
                   onChange={(key, patch) => {
-                    setDirty(true)
-                    setDrafts((prev) => prev.map((d) => (d.key === key ? { ...d, ...patch } : d)))
+                    changeDrafts((prev) => prev.map((d) => (d.key === key ? { ...d, ...patch } : d)))
                   }}
                   onRemove={(key) => {
-                    setDirty(true)
-                    setDrafts((prev) => prev.filter((d) => d.key !== key))
+                    changeDrafts((prev) => prev.filter((d) => d.key !== key))
                   }}
-                  onSave={() => saveAnchors.mutate()}
-                  onDeleteFrame={() => deleteAnchors.mutate()}
+                  onSave={() => saveAnchors.mutate({ frame: frameIdx, drafts })}
+                  onDeleteFrame={() => deleteAnchors.mutate(frameIdx)}
                   onGoToFrame={setFrameIdx}
                 />
               ) : (
@@ -401,7 +421,10 @@ export default function CalibrationPage() {
                   <Select
                     className="w-44"
                     value={nearSideTeamId}
-                    onChange={(event) => setNearSideTeamId(event.target.value)}
+                    onChange={(event) => {
+                      touched.current = true
+                      setNearSideTeamId(event.target.value)
+                    }}
                   >
                     <option value="">{t('events.noTeam')}</option>
                     {teams.data?.map((team) => (

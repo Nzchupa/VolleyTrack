@@ -56,6 +56,7 @@ def overlay(
         to_s=to_s,
         keypoints=kp,
         track_info=identities_service.track_info(db, storage, video),
+        edits=track_edits_service.non_undone_edits(db, video.id),
         all_people=all_people,
     )
     if data is None:
@@ -133,7 +134,14 @@ def video_heatmap(video_id: str, track_id: str, db: Db, user: CurrentUser, stora
 
 
 @router.get("/tracks/{track_id}/thumb")
-def track_thumb(track_id: str, db: Db, user: CurrentUser, storage: StorageDep):
+def track_thumb(
+    track_id: str,
+    db: Db,
+    user: CurrentUser,
+    storage: StorageDep,
+    frame_idx: int | None = None,
+):
+    """The player cut out of the video: at the track's start, or nearest to ``frame_idx``."""
     track = db.scalar(
         select(Track)
         .join(Video, Track.video_id == Video.id)
@@ -143,7 +151,12 @@ def track_thumb(track_id: str, db: Db, user: CurrentUser, storage: StorageDep):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "track not found")
     video = db.get(Video, track.video_id)
     data = analysis_service.track_thumb(
-        storage, video, track_no=track.track_no, frame_idx=track.frame_from
+        storage,
+        video,
+        track_no=track.track_no,
+        frame_idx=track.frame_from if frame_idx is None else frame_idx,
+        cached=frame_idx is None,
+        edits=track_edits_service.non_undone_edits(db, video.id),
     )
     if data is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "thumbnail not available")
