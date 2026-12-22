@@ -5,23 +5,43 @@ DE: Job-Services: Abfrage, Claim, Abbruch, Retry und das Anlegen der Verarbeitun
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from volleytrack.core.storage import Storage
-from volleytrack.db.models import Job, User, utcnow
+from volleytrack.db.models import Job, User, Video, utcnow
 from volleytrack.db.repositories import videos as videos_repo
 
 # "ball" runs right after "detect" so both GPU passes stay together; "stats" uses it.
 # DE: "ball" läuft direkt nach "detect", damit beide GPU-Läufe zusammenbleiben.
 PROCESSING_KINDS = ("detect", "ball", "track", "postprocess", "stats")
-PREDECESSOR = {
-    PROCESSING_KINDS[i]: PROCESSING_KINDS[i - 1] for i in range(1, len(PROCESSING_KINDS))
-}
 UPSTREAM_FAILED = "upstream failed"
 EXPORT_KIND = "export"
+ACTIVE_STATUSES = ("queued", "running")
+
+
+class AlreadyProcessing(Exception):
+    """The video already has an unfinished processing run (DE: Verarbeitung läuft schon)."""
+
+
+def _chain_window(job: Job) -> tuple[datetime, datetime]:
+    """Jobs enqueued together are 1 µs apart, so this range holds exactly one chain.
+
+    DE: Zusammen angelegte Jobs liegen 1 µs auseinander; der Bereich fasst genau eine Kette.
+    """
+    span = timedelta(microseconds=len(PROCESSING_KINDS))
+    return job.created_at - span, job.created_at + span
+
+
+def status_after_stop(storage: Storage, video: Video, otherwise: str) -> str:
+    """Video status after a run failed or was cancelled: old results still count.
+
+    DE: Videostatus nach Fehler/Abbruch: alte Ergebnisse gelten weiter.
+    """
+    done = storage.exists(f"{video.storage_dir}/stats.json")
+    return "processed" if done else otherwise
 
 
 def list_jobs(db: Session, user: User, *, status: str | None = None) -> list[Job]:
@@ -36,7 +56,9 @@ def get_job(db: Session, user: User, job_id: str) -> Job | None:
 
 
 def cancel_downstream(db: Session, job: Job, *, error: str = UPSTREAM_FAILED) -> int:
-    """Cancel the later jobs of the same chain (same video, created after ``job``).
+    """Cancel the later jobs of the same chain (enqueued together with ``job``).
+
+    Separately queued work (another run, a refresh after an edit) is left alone.
 
     Exports are not part of the chain: cancelling one stops nothing else.
     DE: Exporte gehören nicht zur Kette: ihr Abbruch stoppt nichts anderes.
@@ -48,7 +70,8 @@ def cancel_downstream(db: Session, job: Job, *, error: str = UPSTREAM_FAILED) ->
             Job.video_id == job.video_id,
             Job.kind != EXPORT_KIND,
             Job.created_at > job.created_at,
-            Job.status.in_(["queued", "running"]),
+            Job.created_at <= _chain_window(job)[1],
+            Job.status.in_(ACTIVE_STATUSES),
         )
     ).all()
     for downstream in later:
@@ -57,13 +80,21 @@ def cancel_downstream(db: Session, job: Job, *, error: str = UPSTREAM_FAILED) ->
     return len(later)
 
 
-def cancel_job(db: Session, user: User, job_id: str) -> Job | None:
+def cancel_job(db: Session, user: User, job_id: str, storage: Storage | None = None) -> Job | None:
     job = get_job(db, user, job_id)
     if job is None:
         return None
     if job.status in ("queued", "running"):
         job.status = "cancelled"
         cancel_downstream(db, job)
+        video = db.get(Video, job.video_id)
+        if (
+            storage is not None
+            and video is not None
+            and job.kind != EXPORT_KIND
+            and video.status == "processing"
+        ):
+            video.status = status_after_stop(storage, video, "calibrated")
         db.commit()
     return job
 
@@ -118,16 +149,26 @@ def retry_job(db: Session, user: User, job_id: str) -> Job | None:
         job.status = "queued"
         job.error = None
         job.progress = 0.0
-        downstream = db.scalars(
-            select(Job).where(
-                Job.video_id == job.video_id,
-                Job.kind != EXPORT_KIND,
-                Job.created_at > job.created_at,
-                Job.status == "cancelled",
-                Job.error == UPSTREAM_FAILED,
-            )
-        ).all()
-        for item in downstream:
+        start, end = _chain_window(job)
+        chain = (
+            []
+            if job.kind == EXPORT_KIND
+            else db.scalars(
+                select(Job).where(
+                    Job.video_id == job.video_id,
+                    Job.kind != EXPORT_KIND,
+                    Job.created_at.between(start, end),
+                    Job.status.in_(["failed", "cancelled"]),
+                )
+            ).all()
+        )
+        for item in chain:
+            # Earlier unfinished steps are needed too; later ones only if they stopped
+            # because of this one.
+            # DE: Frühere unfertige Schritte sind nötig; spätere nur, wenn sie wegen
+            # dieses Schritts gestoppt wurden.
+            if item.created_at > job.created_at and item.error != UPSTREAM_FAILED:
+                continue
             item.status = "queued"
             item.error = None
             item.progress = 0.0
@@ -136,42 +177,46 @@ def retry_job(db: Session, user: User, job_id: str) -> Job | None:
 
 
 def _is_ready(db: Session, job: Job) -> bool:
-    """A chain job is ready only when its predecessor of the same video is done."""
+    """A job waits only for earlier work on the same video that will still run.
+
+    Finished, failed and cancelled jobs never block: a failure already cancelled its own
+    chain, and an edit made afterwards works on the results that are there. Exports are
+    never waited for.
+    DE: Ein Job wartet nur auf frühere Arbeit am selben Video, die noch laufen wird.
+    Beendete, gescheiterte und abgebrochene Jobs blockieren nie.
+    """
     if job.kind == "proxy":
         return True
-    if job.kind == EXPORT_KIND:
-        # Wait until processing queued before the export has finished, so the export
-        # never reads half-written tracks or positions.
-        # DE: Warten, bis vorher angelegte Verarbeitung fertig ist, damit der Export nie
-        # halb geschriebene Tracks oder Positionen liest.
-        busy = db.scalar(
-            select(Job.id)
-            .where(
-                Job.video_id == job.video_id,
-                Job.kind != EXPORT_KIND,
-                Job.status.in_(["queued", "running"]),
-                Job.created_at < job.created_at,
-            )
-            .limit(1)
-        )
-        return busy is None
-    predecessor_kind = PREDECESSOR.get(job.kind)
-    if predecessor_kind is None:
-        return True  # detect has no predecessor in the chain
-    predecessor = db.scalar(
-        select(Job)
+    busy = db.scalar(
+        select(Job.id)
         .where(
             Job.video_id == job.video_id,
-            Job.kind == predecessor_kind,
+            Job.id != job.id,
+            Job.kind != EXPORT_KIND,
+            Job.status.in_(ACTIVE_STATUSES),
             Job.created_at < job.created_at,
         )
-        .order_by(Job.created_at.desc())
         .limit(1)
     )
-    # No predecessor row (e.g. finished jobs were cleared from the queue, then an edit
-    # queued postprocess + stats): nothing to wait for. Missing inputs fail the job.
-    # DE: Kein Vorgänger (z. B. beendete Jobs entfernt): nichts abzuwarten.
-    return predecessor is None or predecessor.status == "done"
+    return busy is None
+
+
+def _check_not_processing(db: Session, video_id: str) -> None:
+    """Two runs of one video would do (and in the cloud: cost) the same twice.
+
+    DE: Zwei Läufe eines Videos täten (und kosteten in der Cloud) dasselbe doppelt.
+    """
+    busy = db.scalar(
+        select(Job.id)
+        .where(
+            Job.video_id == video_id,
+            Job.kind.in_(["detect", "ball", "track"]),
+            Job.status.in_(ACTIVE_STATUSES),
+        )
+        .limit(1)
+    )
+    if busy is not None:
+        raise AlreadyProcessing(video_id)
 
 
 def claim_next_job(db: Session) -> Job | None:
@@ -217,6 +262,7 @@ def enqueue_process(db: Session, user: User, video_id: str, preset: str) -> None
     video = videos_repo.get_video(db, user.id, video_id)
     if video is None:
         return None
+    _check_not_processing(db, video_id)
     base = utcnow()
     for index, kind in enumerate(PROCESSING_KINDS):
         db.add(
@@ -241,6 +287,7 @@ def enqueue_ball(db: Session, user: User, video_id: str, preset: str) -> None | 
     video = videos_repo.get_video(db, user.id, video_id)
     if video is None:
         return None
+    _check_not_processing(db, video_id)
     base = utcnow()
     db.add(Job(owner_id=user.id, video_id=video_id, kind="ball", preset=preset, created_at=base))
     db.add(

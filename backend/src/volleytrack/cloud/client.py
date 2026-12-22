@@ -15,20 +15,28 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import shutil
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
-from volleytrack.cloud.config import APP_NAME, DATA_VOLUME, FUNCTION_NAME, PROGRESS_DICT
+from volleytrack.cloud.config import APP_NAME, DATA_VOLUME, PROGRESS_DICT, function_name
 
-PollState = Literal["running", "done", "lost", "failed"]
+logger = logging.getLogger("volleytrack.worker")
+
+PollState = Literal["running", "done", "lost", "failed", "unreachable"]
 
 # A lost call (expired, deleted) is started again at most this often per pass.
 # DE: Ein verlorener Aufruf wird pro Durchlauf höchstens so oft neu gestartet.
 MAX_RESTARTS = 3
+# Modal may be unreachable this long before the job gives up (Wi-Fi drop, laptop asleep).
+# DE: So lange darf Modal nicht erreichbar sein, bevor der Job aufgibt.
+MAX_UNREACHABLE_S = 30 * 60.0
+MAX_BACKOFF_S = 60.0
 
 
 class CloudPassCancelled(Exception):
@@ -38,11 +46,26 @@ class CloudPassCancelled(Exception):
     """
 
 
+class CloudSetupError(RuntimeError):
+    """The cloud side is not ready. ``code`` starts the text, so the UI can translate it.
+
+    DE: Die Cloud-Seite ist nicht bereit. ``code`` steht am Anfang, damit die UI übersetzt.
+    """
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(f"{code}: {message}")
+        self.code = code
+
+
 class CloudBackend(Protocol):
     """Remote storage + function calls. Keys are paths inside the data volume.
 
     DE: Entfernter Speicher + Funktionsaufrufe. Schlüssel sind Pfade im Daten-Volume.
     """
+
+    def check_deployed(self) -> None:
+        """Raise ``CloudSetupError`` unless this version of the code is deployed."""
+        ...
 
     def remote_size(self, key: str) -> int | None: ...
 
@@ -51,7 +74,10 @@ class CloudBackend(Protocol):
     def spawn(self, spec: dict[str, Any], gpu: str) -> str: ...
 
     def poll(self, call_id: str, timeout_s: float) -> tuple[PollState, dict | None]:
-        """``done`` + summary, ``running``, ``lost`` (start again) or ``failed`` + error."""
+        """State of a call, plus the summary (``done``) or the error (``failed``).
+
+        ``lost``: start again. ``unreachable``: Modal did not answer, the call may still run.
+        """
         ...
 
     def cancel(self, call_id: str) -> None: ...
@@ -135,12 +161,32 @@ def run_cloud_pass(
     if call_id is None:
         call_id = spawn()
     restarts = 0
+    unreachable_since: float | None = None
+    backoff_s = poll_s
     while True:
         if is_cancelled():
+            # If this fails, the call file stays and the worker's cleanup tries again.
+            # DE: Schlägt das fehl, bleibt die Datei und das Aufräumen versucht es erneut.
             backend.cancel(call_id)
             job.call_file.unlink(missing_ok=True)
             raise CloudPassCancelled(job.out_key)
         state, result = backend.poll(call_id, poll_s)
+        if state == "unreachable":
+            now = time.monotonic()
+            unreachable_since = unreachable_since or now
+            if now - unreachable_since > MAX_UNREACHABLE_S:
+                raise CloudSetupError(
+                    "cloud_unreachable", str((result or {}).get("error", "no answer"))
+                )
+            stage("cloud: no connection, waiting")
+            time.sleep(backoff_s)
+            backoff_s = min(MAX_BACKOFF_S, backoff_s * 2)
+            continue
+        unreachable_since, backoff_s = None, poll_s
+        if state == "done" and not _has_outputs(backend, job.out_key):
+            # Finished earlier, and its files were already cleaned up: run it again.
+            # DE: Schon früher fertig und bereits aufgeräumt: neu starten.
+            state = "lost"
         if state == "done":
             break
         if state == "failed":
@@ -148,6 +194,7 @@ def run_cloud_pass(
             # continues from the remote checkpoint) instead of re-reading this error.
             # DE: Der entfernte Lauf schlug fehl: Aufruf vergessen, damit ein Retry neu
             # startet (ab dem entfernten Checkpoint) statt diesen Fehler erneut zu lesen.
+            backend.cancel(call_id)
             job.call_file.unlink(missing_ok=True)
             error = (result or {}).get("error", "unknown error")
             raise RuntimeError(f"cloud pass failed: {error}")
@@ -163,9 +210,19 @@ def run_cloud_pass(
 
     stage("cloud: downloading results")
     _download_outputs(backend, job.out_key, job.local_out)
-    backend.remove(job.out_key)
+    # The results are here: forget the call first, so a network error while tidying up
+    # neither fails the job nor makes a retry attach to a call without files.
+    # DE: Ergebnisse sind da: erst den Aufruf vergessen, dann aufräumen (darf scheitern).
     job.call_file.unlink(missing_ok=True)
+    try:
+        backend.remove(job.out_key)
+    except Exception:  # noqa: BLE001 - only leftovers; the worker's cleanup removes them
+        logger.warning("could not remove cloud outputs %s", job.out_key)
     return dict(result or {})
+
+
+def _has_outputs(backend: CloudBackend, out_key: str) -> bool:
+    return any(Path(path).name == "checkpoint.json" for path in backend.list_files(out_key))
 
 
 def _download_outputs(backend: CloudBackend, out_key: str, local_out: Path) -> None:
@@ -174,8 +231,6 @@ def _download_outputs(backend: CloudBackend, out_key: str, local_out: Path) -> N
     DE: Erst in einen Temp-Ordner laden, dann tauschen: ein Fehler lässt den alten Lauf.
     """
     names = sorted(Path(path).name for path in backend.list_files(out_key))
-    if not any(name.startswith("part-") or name == "checkpoint.json" for name in names):
-        raise RuntimeError("cloud pass finished without output files")
     tmp = local_out.with_name(local_out.name + ".cloud-tmp")
     shutil.rmtree(tmp, ignore_errors=True)
     tmp.mkdir(parents=True)
@@ -210,32 +265,36 @@ class ModalBackend:
         self,
         *,
         app_name: str = APP_NAME,
-        function_name: str = FUNCTION_NAME,
         volume_name: str = DATA_VOLUME,
         progress_name: str = PROGRESS_DICT,
     ) -> None:
         try:
             import modal
         except ImportError as exc:
-            raise RuntimeError(
-                "the Modal SDK is missing; run `uv sync --extra gpu --extra cloud`"
+            raise CloudSetupError(
+                "cloud_sdk_missing", "run `uv sync --extra gpu --extra cloud`"
             ) from exc
         self._modal = modal
         self._volume = modal.Volume.from_name(volume_name, create_if_missing=True)
-        self._function = modal.Function.from_name(app_name, function_name)
+        self._function = modal.Function.from_name(app_name, function_name())
+        self._app_name = app_name
         self._progress = modal.Dict.from_name(progress_name, create_if_missing=True)
 
     def check_deployed(self) -> None:
-        """Raise a clear error when the app was not deployed yet.
+        """Raise a clear error when the app is not deployed or older than this code.
 
-        DE: Klare Fehlermeldung, wenn die App noch nicht deployt wurde.
+        DE: Klare Fehlermeldung, wenn die App fehlt oder älter als dieser Code ist.
         """
         try:
             self._function.hydrate()
         except self._modal.exception.NotFoundError as exc:
-            raise RuntimeError(
-                "Modal app is not deployed; run "
-                "`uv run modal deploy -m volleytrack.cloud.modal_app` in backend/"
+            try:
+                self._modal.App.lookup(self._app_name)
+                code = "cloud_outdated"
+            except self._modal.exception.NotFoundError:
+                code = "cloud_not_deployed"
+            raise CloudSetupError(
+                code, "run `uv run modal deploy -m volleytrack.cloud.modal_app` in backend/"
             ) from exc
 
     def remote_size(self, key: str) -> int | None:
@@ -250,22 +309,42 @@ class ModalBackend:
             batch.put_file(str(local), key)
 
     def spawn(self, spec: dict[str, Any], gpu: str) -> str:
-        self.check_deployed()
+        try:
+            # Otherwise the old 100 % of an earlier run shows until the first report.
+            # DE: Sonst erscheinen bis zur ersten Meldung die alten 100 %.
+            self._progress.pop(spec["progress_key"])
+        except KeyError:
+            pass
         return self._function.with_options(gpu=gpu).spawn(spec).object_id
 
     def poll(self, call_id: str, timeout_s: float) -> tuple[PollState, dict | None]:
         errors = self._modal.exception
         try:
             call = self._modal.FunctionCall.from_id(call_id)
-            return "done", call.get(timeout=timeout_s)
-        except (errors.OutputExpiredError, errors.NotFoundError):
+            result = call.get(timeout=timeout_s)
+        except (
+            errors.OutputExpiredError,
+            errors.NotFoundError,
+            errors.FunctionTimeoutError,
+            errors.InternalFailure,
+        ):
+            # FunctionTimeoutError: the 24 h limit; a new call continues from the checkpoint.
+            # DE: FunctionTimeoutError: 24-h-Grenze; ein neuer Aufruf setzt fort.
             return "lost", None
-        except errors.TimeoutError:
+        except TimeoutError:
+            # Modal raises the *builtin* TimeoutError for "no result yet", which is not
+            # related to modal.exception.TimeoutError.
+            # DE: Modal wirft für „noch kein Ergebnis“ den *eingebauten* TimeoutError.
             return "running", None
-        except errors.ConnectionError:
-            raise  # transport problem: the call may still run; a retry attaches again
-        except Exception as exc:  # noqa: BLE001 - the remote pass raised this
+        except (errors.RemoteError, errors.ExecutionError, errors.DeserializationError) as exc:
             return "failed", {"error": f"{type(exc).__name__}: {exc}"}
+        except (errors.Error, OSError) as exc:
+            return "unreachable", {"error": f"{type(exc).__name__}: {exc}"}
+        except Exception as exc:  # noqa: BLE001 - anything else came from the remote pass
+            return "failed", {"error": f"{type(exc).__name__}: {exc}"}
+        if isinstance(result, dict) and "error" in result:
+            return "failed", result
+        return "done", result
 
     def cancel(self, call_id: str) -> None:
         try:
@@ -274,7 +353,10 @@ class ModalBackend:
             pass
 
     def progress(self, key: str) -> tuple[int, int] | None:
-        value = self._progress.get(key)
+        try:
+            value = self._progress.get(key)
+        except (self._modal.exception.Error, OSError):
+            return None  # only the display; the next poll notices a lost connection
         if not isinstance(value, dict):
             return None
         return int(value.get("done", 0)), int(value.get("total", 0))

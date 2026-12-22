@@ -42,15 +42,18 @@ def run_worker(
         try:
             job = jobs_service.claim_next_job(session)
             if job is None:
+                processor.maintain(session)
                 if once:
                     break
                 time.sleep(poll_interval)
                 continue
             logger.info("processing job %s (%s)", job.id, job.kind)
             processor.process(session, job)
+            processor.maintain(session)
         except Exception:  # noqa: BLE001 - one broken job must not stop the worker
             logger.exception("worker loop error")
             session.rollback()
+            time.sleep(poll_interval)  # a lasting error must not spin and flood the log
         finally:
             session.close()
         if once:

@@ -151,7 +151,7 @@ export interface CloudStatus {
   installed: boolean
   configured: boolean
   ready: boolean
-  problem: 'sdk_missing' | 'token_missing' | null
+  problem: 'sdk_missing' | 'token_missing' | 'not_deployed' | 'outdated' | null
   gpu: string
 }
 

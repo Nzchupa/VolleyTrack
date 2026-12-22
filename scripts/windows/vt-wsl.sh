@@ -6,7 +6,7 @@
 #   vt-wsl.sh setup     install deps if they changed, apply migrations
 #   vt-wsl.sh api|worker|frontend   run one service in the foreground
 #   vt-wsl.sh wait      block until API and frontend answer (max ~120 s)
-#   vt-wsl.sh status    exit 0 if the API answers
+#   vt-wsl.sh status    exit 0 if API and worker run; a half-running app is stopped first
 #   vt-wsl.sh stop      stop all three services
 
 # Non-interactive WSL shells don't read ~/.bashrc, so uv (~/.local/bin) and Node (nvm)
@@ -130,6 +130,27 @@ cmd_wait() {
   return 1
 }
 
+worker_alive() { pgrep -f "python -m volleytrack.worker" >/dev/null 2>&1; }
+
+# Start again from scratch when only one of the two is left: a dead worker leaves jobs
+# queued forever, and a second worker cannot run next to a living one.
+# DE: Komplett neu starten, wenn nur einer der beiden läuft: ohne Worker bleiben Jobs in der
+# DE: Warteschlange, und ein zweiter Worker läuft nicht neben einem lebenden.
+cmd_status() {
+  local api=1 i
+  url_ok "$API_URL" && api=0
+  if [ "$api" = 0 ] && worker_alive; then return 0; fi
+  if [ "$api" = 0 ] || worker_alive; then
+    log "Only a part of VolleyTrack is running; restarting it ..."
+    cmd_stop
+    for i in $(seq 1 10); do
+      url_ok "$API_URL" || worker_alive || break
+      sleep 1
+    done
+  fi
+  return 1
+}
+
 cmd_stop() {
   local name pid stopped=0
   for name in api worker frontend; do
@@ -157,7 +178,7 @@ case "${1:-}" in
   worker) run_service worker backend .venv/bin/python -m volleytrack.worker ;;
   frontend) need node "section 2, nvm"; run_service frontend frontend node_modules/.bin/vite ;;
   wait) cmd_wait ;;
-  status) url_ok "$API_URL" ;;
+  status) cmd_status ;;
   stop) cmd_stop ;;
   *) echo "usage: $0 {setup|api|worker|frontend|wait|status|stop}" >&2; exit 2 ;;
 esac

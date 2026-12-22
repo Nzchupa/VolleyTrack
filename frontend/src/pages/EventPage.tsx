@@ -97,6 +97,19 @@ const STATUS_VARIANT: Record<string, 'default' | 'secondary' | 'muted' | 'destru
   failed: 'destructive',
 }
 
+const DERIVED_QUERIES = [
+  'videos',
+  'video',
+  'overlay',
+  'positions',
+  'tracks',
+  'lineups',
+  'rallies',
+  'score',
+  'heatmap',
+  'event-stats',
+]
+
 function VideoTab({ eventId }: { eventId: string }) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
@@ -128,7 +141,29 @@ function VideoTab({ eventId }: { eventId: string }) {
     refetchInterval: anyActive ? 4000 : false,
   })
   const settings = useQuery({ queryKey: ['settings'], queryFn: settingsApi.get })
+  // When the last job ends, everything derived from it is out of date.
+  // DE: Endet der letzte Job, ist alles daraus Abgeleitete veraltet.
+  const wasActive = useRef(false)
+  useEffect(() => {
+    if (wasActive.current && anyActive === false) {
+      for (const key of DERIVED_QUERIES) {
+        void queryClient.invalidateQueries({ queryKey: [key] })
+      }
+    }
+    if (anyActive !== undefined) {
+      wasActive.current = anyActive
+    }
+  }, [anyActive, queryClient])
   const jobsFor = (videoId: string) => (jobs.data ?? []).filter((job) => job.video_id === videoId)
+
+  const isProcessing = (videoId: string) =>
+    process.isPending ||
+    findBall.isPending ||
+    jobsFor(videoId).some(
+      (job) =>
+        ['detect', 'ball', 'track'].includes(job.kind) &&
+        (job.status === 'queued' || job.status === 'running'),
+    )
 
   useEffect(() => {
     const value = (settings.data?.default_preset as { value?: string } | undefined)?.value
@@ -145,6 +180,7 @@ function VideoTab({ eventId }: { eventId: string }) {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['videos', eventId] })
+      queryClient.invalidateQueries({ queryKey: ['jobs'] })
       setUploading(false)
       toast.success(t('common.saved'))
     },
@@ -178,7 +214,10 @@ function VideoTab({ eventId }: { eventId: string }) {
   const process = useMutation({
     mutationFn: ({ id, preset: selected }: { id: string; preset: string }) =>
       videosApi.process(id, selected),
-    onSuccess: () => toast.success(t('event.processQueued')),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['jobs'] })
+      toast.success(t('event.processQueued'))
+    },
     onError: (error) => toast.error(error.message),
   })
 
@@ -322,7 +361,12 @@ function VideoTab({ eventId }: { eventId: string }) {
                 <Button
                   size="sm"
                   variant="secondary"
-                  disabled={video.status === 'imported' || video.status === 'proxy_ready'}
+                  disabled={
+                    video.status === 'imported' ||
+                    video.status === 'proxy_ready' ||
+                    isProcessing(video.id)
+                  }
+                  title={isProcessing(video.id) ? t('event.processing') : undefined}
                   onClick={() => start(video.id, 'process')}
                 >
                   {t('event.process')}
@@ -332,6 +376,7 @@ function VideoTab({ eventId }: { eventId: string }) {
                     size="sm"
                     variant="outline"
                     title={t('event.findBallHint')}
+                    disabled={isProcessing(video.id)}
                     onClick={() => start(video.id, 'ball')}
                   >
                     {t('event.findBall')}

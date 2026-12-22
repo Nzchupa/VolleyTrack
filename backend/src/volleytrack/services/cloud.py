@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import importlib.util
 
-from volleytrack.cloud.client import modal_configured
+from volleytrack.cloud.client import CloudSetupError, ModalBackend, modal_configured
 from volleytrack.cloud.estimate import estimate
 from volleytrack.core.config import get_settings
 from volleytrack.core.storage import Storage
@@ -42,6 +42,21 @@ def cloud_status() -> dict:
     }
 
 
+def deploy_problem() -> str | None:
+    """Ask Modal whether this version of the app is deployed (network, about a second).
+
+    ``None`` also when Modal cannot be reached: the job reports that itself.
+    DE: Modal fragen, ob diese App-Version deployt ist; ``None`` auch ohne Verbindung.
+    """
+    try:
+        ModalBackend().check_deployed()
+    except CloudSetupError as exc:
+        return exc.code.removeprefix("cloud_")
+    except Exception:  # noqa: BLE001 - offline or Modal down; not a setup problem
+        return None
+    return None
+
+
 def video_estimate(storage: Storage, video: Video, *, preset: str = "cloud") -> dict:
     """Status plus the estimate for one video (frames from duration × proxy fps).
 
@@ -58,4 +73,7 @@ def video_estimate(storage: Storage, video: Video, *, preset: str = "cloud") -> 
         stride=PRESETS[preset].stride,
         measured_path=storage.path_for(MEASURED_FPS_FILE),
     )
-    return {"status": cloud_status(), "estimate": result.to_dict()}
+    status = cloud_status()
+    if status["ready"] and (problem := deploy_problem()):
+        status = {**status, "ready": False, "problem": problem}
+    return {"status": status, "estimate": result.to_dict()}

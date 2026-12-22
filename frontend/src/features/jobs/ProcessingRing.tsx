@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import type { Job } from '@/lib/api'
 import { cn } from '@/lib/utils'
 
+import { jobErrorText } from './jobError'
 import { latestByStage, overallProgress, STAGES } from './stages'
 
 const SIZE = 44
@@ -37,7 +38,7 @@ export function ProcessingRing({ jobs }: { jobs: Job[] }) {
     : t('job.allDone')
 
   return (
-    <div className="flex items-center gap-2" title={label} aria-label={`${label}, ${pct}%`}>
+    <div className="flex items-center gap-2" title={current?.error ? `${label}: ${jobErrorText(t, current.error)}` : label} aria-label={`${label}, ${pct}%`}>
       <svg width={SIZE} height={SIZE} viewBox={`0 0 ${SIZE} ${SIZE}`} className="-rotate-90">
         {STAGES.map((stage, index) => {
           const job = byStage[stage]

@@ -276,3 +276,22 @@ cd ../frontend && pnpm lint && pnpm typecheck && pnpm test && pnpm build        
   then undo): "Гравці" shows minutes/metres, "Розіграші" lists rallies.
 - Open "Калібрувати": the 4 saved points and the near-side team are shown.
 - Open the editor: page and API stay responsive while thumbnails load; panel is on the right.
+
+## Code review 2026-12-22, package A: cloud and queue
+
+- Cloud: "not finished yet" (builtin `TimeoutError`) was read as a failure, so every cloud run
+  failed after ~3 s while the GPU kept billing. Connection loss now waits up to 30 min and keeps
+  the call; the 24 h limit starts a new call from the checkpoint; remote errors come back as values.
+- The deployed function name contains a hash of the cloud code: not deployed / outdated is noticed
+  before the upload (also in the estimate dialog). **A new `modal deploy` is needed once.**
+- The worker removes the video from Modal as soon as no cloud job needs it, also after failure,
+  cancel, crash or deleting the video (markers in `data/cloud/`).
+- Queue: a job waits only for earlier work that will still run (a cancelled run no longer blocks
+  later edits/exports); a failure stops only its own chain; retry restarts the failed step first;
+  a second run of the same video is refused (409) and the button is disabled.
+- A failed or cancelled re-process keeps the video "processed" with its old results.
+- One worker per data folder (`data/worker.lock`); `start.bat` restarts a half-running app.
+- `checkpoint.json` is written atomically; an unreadable one starts the pass fresh.
+- Queue page shows error texts, reconnects, and polls while the socket is down; the event page
+  refreshes after "Обробити" and when processing ends.
+- Not tested against real Modal, nor `start.bat` on Windows.

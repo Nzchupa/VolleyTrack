@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { RotateCcw, Trash2, XCircle } from 'lucide-react'
@@ -9,6 +9,7 @@ import { BackButton } from '@/components/BackButton'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Progress } from '@/components/ui/progress'
+import { jobErrorText } from '@/features/jobs/jobError'
 import { jobsApi, type Job } from '@/lib/api'
 
 const STATUS_VARIANT: Record<string, 'default' | 'secondary' | 'muted' | 'destructive'> = {
@@ -23,19 +24,42 @@ export default function QueuePage() {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
 
-  const jobs = useQuery({ queryKey: ['jobs'], queryFn: () => jobsApi.list() })
+  const [live, setLive] = useState(false)
+
+  // The socket pushes updates; without it (API restarting) poll instead.
+  // DE: Der Socket liefert Updates; ohne ihn (API-Neustart) wird abgefragt.
+  const jobs = useQuery({
+    queryKey: ['jobs'],
+    queryFn: () => jobsApi.list(),
+    refetchInterval: live ? false : 3000,
+  })
 
   useEffect(() => {
     if (typeof WebSocket === 'undefined') {
       return
     }
     const protocol = window.location.protocol === 'https:' ? 'wss' : 'ws'
-    const socket = new WebSocket(`${protocol}://${window.location.host}/api/ws/jobs`)
-    socket.onmessage = (event) => {
-      const data = JSON.parse(event.data) as Job[]
-      queryClient.setQueryData(['jobs'], data)
+    let socket: WebSocket
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let stopped = false
+    const connect = () => {
+      socket = new WebSocket(`${protocol}://${window.location.host}/api/ws/jobs`)
+      socket.onmessage = (event) => {
+        setLive(true)
+        queryClient.setQueryData(['jobs'], JSON.parse(event.data) as Job[])
+      }
+      socket.onclose = () => {
+        if (stopped) return
+        setLive(false)
+        timer = setTimeout(connect, 3000)
+      }
     }
-    return () => socket.close()
+    connect()
+    return () => {
+      stopped = true
+      clearTimeout(timer)
+      socket.close()
+    }
   }, [queryClient])
 
   const cancel = useMutation({
@@ -81,6 +105,11 @@ export default function QueuePage() {
         </Button>
       </div>
 
+      {jobs.isError && (
+        <p role="alert" className="mt-4 text-sm text-destructive">
+          {t('job.offline')}
+        </p>
+      )}
       {jobs.data && jobs.data.length > 0 ? (
         <div className="mt-4 space-y-2">
           {jobs.data.map((job) => (
@@ -123,10 +152,15 @@ export default function QueuePage() {
               </div>
               <Progress value={job.progress * 100} className="mt-2" />
               <p className="mt-1 text-xs text-muted-foreground">{job.stage ?? ''}</p>
+              {job.error && (
+                <p className="mt-1 text-sm break-words text-destructive">
+                  {jobErrorText(t, job.error)}
+                </p>
+              )}
             </div>
           ))}
         </div>
-      ) : (
+      ) : jobs.isError ? null : (
         <div className="mt-6 flex items-center justify-center rounded-lg border border-dashed border-border p-10 text-center">
           <p className="text-muted-foreground">{t('pages.queue.empty')}</p>
         </div>
