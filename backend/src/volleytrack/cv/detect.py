@@ -406,7 +406,10 @@ def _write_checkpoint(
     frames_done: int,
     complete: bool,
 ) -> None:
-    checkpoint_path.write_text(
+    # Write aside and rename: a power cut must not leave half a file.
+    # DE: Daneben schreiben und umbenennen; ein Absturz hinterlässt keine halbe Datei.
+    tmp = checkpoint_path.with_suffix(".tmp")
+    tmp.write_text(
         json.dumps(
             {
                 "last_frame_idx": int(last_frame_idx),
@@ -419,6 +422,16 @@ def _write_checkpoint(
             }
         )
     )
+    tmp.replace(checkpoint_path)
+
+
+def _read_checkpoint(checkpoint_path: Path) -> dict | None:
+    """The stored checkpoint; None when missing or unreadable (then start fresh)."""
+    try:
+        data = json.loads(checkpoint_path.read_text())
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
 
 
 def _count_detections(detections_dir: Path) -> int:
@@ -469,9 +482,7 @@ def detect_video(
     start_frame = 0
     part_no = 0
     frames_resumed = 0
-    checkpoint = (
-        json.loads(checkpoint_path.read_text()) if resume and checkpoint_path.exists() else None
-    )
+    checkpoint = _read_checkpoint(checkpoint_path) if resume else None
     if checkpoint is not None and (
         checkpoint.get("complete") is False
         and checkpoint.get("preset") == preset

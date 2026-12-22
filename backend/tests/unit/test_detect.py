@@ -241,3 +241,12 @@ def test_crop_detector_keeps_crop_keypoints_when_full_frame_is_empty() -> None:
     detector = CropDetector(_ListDetector(empty), _ListDetector(crop), (800, 200, 1400, 500))
     [out] = detector.detect([np.zeros((1080, 1920, 3), dtype=np.uint8)])
     assert out.keypoints is not None and out.keypoints.shape == (1, 17, 3)
+
+
+def test_detect_video_ignores_a_truncated_checkpoint(sample_video, tmp_path) -> None:
+    # Regression: half a file (power cut) made every later run of this video fail.
+    # DE: Regression: eine halbe Datei ließ jeden weiteren Lauf dieses Videos scheitern.
+    detections_dir = tmp_path / "detections"
+    detections_dir.mkdir()
+    (detections_dir / "checkpoint.json").write_text('{"last_fra')
+    assert detect_video(sample_video, detections_dir, FakeDetector()).frames_done == 25

@@ -21,6 +21,9 @@ class FakeProcessor:
     def __init__(self) -> None:
         self.processed: list[str] = []
 
+    def maintain(self, db) -> None:
+        pass
+
     def process(self, db, job) -> None:
         self.processed.append(job.kind)
         job.status = "done"
@@ -735,4 +738,68 @@ def test_postprocess_uses_clicked_players_and_bridges_gaps(factory, tmp_path, sa
     boxes = pq.read_table(base / "estimated_boxes.parquet").to_pylist()
     assert {b["track_no"] for b in boxes} == {1}
     assert len(boxes) == 25
+    session.close()
+
+
+def test_edit_after_cancelled_reprocess_still_runs(factory) -> None:
+    # Regression: the refresh waited forever for the cancelled "track" job.
+    # DE: Regression: die Aktualisierung wartete ewig auf den abgebrochenen Track-Job.
+    from volleytrack.services.track_edits import _enqueue_refresh
+
+    session = factory()
+    user, video = session.scalar(select(User)), session.scalar(select(Video))
+    jobs_service.enqueue_process(session, user, video.id, "balanced")
+    detect = jobs_service.claim_next_job(session)
+    jobs_service.cancel_job(session, user, detect.id)
+    _enqueue_refresh(session, user, video_id=video.id)
+    session.commit()
+    assert jobs_service.claim_next_job(session).kind == "postprocess"
+    session.close()
+
+
+def test_second_run_is_refused_and_failure_spares_other_work(factory) -> None:
+    from volleytrack.services.track_edits import _enqueue_refresh
+
+    session = factory()
+    user, video = session.scalar(select(User)), session.scalar(select(Video))
+    jobs_service.enqueue_process(session, user, video.id, "balanced")
+    for enqueue in (jobs_service.enqueue_process, jobs_service.enqueue_ball):
+        with pytest.raises(jobs_service.AlreadyProcessing):
+            enqueue(session, user, video.id, "balanced")
+    detect = jobs_service.claim_next_job(session)
+    session.query(Job).filter(Job.kind == "postprocess").update({"status": "running"})
+    _enqueue_refresh(session, user, video_id=video.id)
+    session.commit()
+    detect.status = "failed"
+    assert jobs_service.cancel_downstream(session, detect) == 4
+    session.commit()
+    assert jobs_service.claim_next_job(session).kind == "postprocess"  # the separate refresh
+    session.close()
+
+
+def test_retry_of_a_later_step_restarts_the_failed_one(factory) -> None:
+    session = factory()
+    user, video = session.scalar(select(User)), session.scalar(select(Video))
+    jobs_service.enqueue_process(session, user, video.id, "balanced")
+    detect = jobs_service.claim_next_job(session)
+    detect.status = "failed"
+    jobs_service.cancel_downstream(session, detect)
+    session.commit()
+    track = session.scalar(select(Job).where(Job.kind == "track"))
+    jobs_service.retry_job(session, user, track.id)
+    assert jobs_service.claim_next_job(session).kind == "detect"
+    session.close()
+
+
+def test_failed_reprocess_keeps_a_processed_video_usable(factory, tmp_path) -> None:
+    from volleytrack.core.storage import LocalStorage
+    from volleytrack.worker.processor import LocalGPUProcessor
+
+    storage = LocalStorage(tmp_path / "storage")
+    storage.save("x/stats.json", b"{}")
+    job_id = _add_job(factory, "track", status="running")
+    session = factory()
+    LocalGPUProcessor(storage).process(session, session.get(Job, job_id))
+    assert session.get(Job, job_id).status == "failed"
+    assert session.scalar(select(Video)).status == "processed"
     session.close()

@@ -13,12 +13,14 @@ from __future__ import annotations
 
 import os
 import time
+import traceback
 from pathlib import Path
 
 import modal
 
 from volleytrack.cloud.config import (
     APP_NAME,
+    CODE_HASH_ENV,
     DATA_MOUNT,
     DATA_VOLUME,
     DEFAULT_GPU,
@@ -26,6 +28,8 @@ from volleytrack.cloud.config import (
     MODELS_VOLUME,
     PROGRESS_DICT,
     TIMEOUT_S,
+    code_hash,
+    function_name,
 )
 
 app = modal.App(APP_NAME)
@@ -46,7 +50,7 @@ image = (
     )
     # Ultralytics writes its settings next to the cached weights.
     # DE: Ultralytics legt seine Einstellungen neben die gecachten Gewichte.
-    .env({"YOLO_CONFIG_DIR": f"{MODELS_MOUNT}/config"})
+    .env({"YOLO_CONFIG_DIR": f"{MODELS_MOUNT}/config", CODE_HASH_ENV: code_hash()})
     .add_local_python_source("volleytrack")
 )
 
@@ -59,6 +63,7 @@ COMMIT_EVERY_S = 120.0
 
 
 @app.function(
+    name=function_name(),
     image=image,
     gpu=os.environ.get("VT_MODAL_GPU", DEFAULT_GPU),
     volumes={DATA_MOUNT: data_volume, MODELS_MOUNT: models_volume},
@@ -88,6 +93,13 @@ def run_pass(spec: dict) -> dict:
     os.chdir(MODELS_MOUNT)
     try:
         return run(spec, Path(DATA_MOUNT), progress=report)
+    except Exception as exc:  # noqa: BLE001 - returned, so it cannot look like a network error
+        # The client also gets exceptions of the connection itself; only an error that
+        # comes back as a value is certainly one of this pass.
+        # DE: Der Client sieht auch Verbindungsfehler als Exceptions; nur ein als Wert
+        # zurückgegebener Fehler stammt sicher aus diesem Lauf.
+        traceback.print_exc()
+        return {"error": f"{type(exc).__name__}: {exc}"}
     finally:
         data_volume.commit()
         models_volume.commit()

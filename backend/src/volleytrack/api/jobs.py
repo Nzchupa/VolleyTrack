@@ -39,8 +39,8 @@ def get_job(job_id: str, db: Db, user: CurrentUser):
 
 
 @router.post("/jobs/{job_id}/cancel", response_model=schemas.JobOut)
-def cancel_job(job_id: str, db: Db, user: CurrentUser):
-    job = jobs_service.cancel_job(db, user, job_id)
+def cancel_job(job_id: str, db: Db, user: CurrentUser, storage: StorageDep):
+    job = jobs_service.cancel_job(db, user, job_id, storage)
     if job is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "job not found")
     return job

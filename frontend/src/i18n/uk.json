@@ -108,7 +108,8 @@
       "failed": "Помилка"
     },
     "findBall": "Знайти м'яч",
-    "findBallHint": "Знайти м'яч у вже обробленому відео без повторної детекції гравців"
+    "findBallHint": "Знайти м'яч у вже обробленому відео без повторної детекції гравців",
+    "processing": "Відео вже обробляється"
   },
   "job": {
     "kind": {
@@ -131,7 +132,16 @@
     },
     "remove": "Прибрати з черги",
     "clearFinished": "Прибрати завершені",
-    "allDone": "Обробку завершено"
+    "allDone": "Обробку завершено",
+    "error": {
+      "cloud_not_deployed": "Застосунок не розгорнуто на Modal. Виконай у WSL в папці backend/: uv run modal deploy -m volleytrack.cloud.modal_app",
+      "cloud_outdated": "У хмарі стара версія застосунку. Виконай у WSL в папці backend/: uv run modal deploy -m volleytrack.cloud.modal_app",
+      "cloud_sdk_missing": "Не встановлено Modal SDK. Перезапусти start.bat (він доставить пакет) або виконай у backend/: uv sync --extra gpu --extra cloud",
+      "cloud_unreachable": "Modal не відповідає понад 30 хвилин. Перевір інтернет і натисни «Повторити».",
+      "upstream_failed": "Зупинено, бо попередній крок не завершився.",
+      "media_deleted": "Зупинено, бо медіа видалено."
+    },
+    "offline": "Немає зв'язку із застосунком. Прогрес оновиться, щойно він відповість."
   },
   "preset": {
     "fast": "Швидкий",
@@ -383,7 +393,9 @@
     "setupHint": "Інструкція: docs/CLOUD.md.",
     "problem": {
       "sdk_missing": "Не встановлено Modal SDK. Перезапусти start.bat (він доставить пакет) або виконай у backend/: uv sync --extra gpu --extra cloud",
-      "token_missing": "Немає токена Modal. Виконай у WSL: modal setup"
+      "token_missing": "Немає токена Modal. Виконай у WSL: modal setup",
+      "not_deployed": "Застосунок не розгорнуто на Modal. Виконай у WSL в папці backend/: uv run modal deploy -m volleytrack.cloud.modal_app",
+      "outdated": "У хмарі стара версія застосунку. Виконай у WSL в папці backend/: uv run modal deploy -m volleytrack.cloud.modal_app"
     }
   }
 }

@@ -27,6 +27,8 @@ from volleytrack.services import videos as videos_service
 
 router = APIRouter(tags=["videos"])
 
+ALREADY_PROCESSING = "video is already being processed"
+
 Db = Annotated[Session, Depends(get_db)]
 CurrentUser = Annotated[User, Depends(get_current_user)]
 StorageDep = Annotated[Storage, Depends(get_storage)]
@@ -163,8 +165,10 @@ def process_video(video_id: str, payload: schemas.ProcessRequest, db: Db, user: 
         raise HTTPException(status.HTTP_409_CONFLICT, "proxy is not ready")
     if db.scalar(select(Calibration).where(Calibration.video_id == video_id)) is None:
         raise HTTPException(status.HTTP_409_CONFLICT, "video is not calibrated")
-    if jobs_service.enqueue_process(db, user, video_id, payload.preset) is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "video not found")
+    try:
+        jobs_service.enqueue_process(db, user, video_id, payload.preset)
+    except jobs_service.AlreadyProcessing as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, ALREADY_PROCESSING) from exc
     return {"queued": True}
 
 
@@ -178,5 +182,8 @@ def find_ball(video_id: str, payload: schemas.ProcessRequest, db: Db, user: Curr
     _check_preset(payload.preset)
     if video.status != "processed":
         raise HTTPException(status.HTTP_409_CONFLICT, "video is not processed")
-    jobs_service.enqueue_ball(db, user, video_id, payload.preset)
+    try:
+        jobs_service.enqueue_ball(db, user, video_id, payload.preset)
+    except jobs_service.AlreadyProcessing as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, ALREADY_PROCESSING) from exc
     return {"queued": True}

@@ -18,7 +18,13 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
 from volleytrack.cloud import remote
-from volleytrack.cloud.client import CloudPass, CloudPassCancelled, run_cloud_pass
+from volleytrack.cloud.client import (
+    CloudPass,
+    CloudPassCancelled,
+    CloudSetupError,
+    ModalBackend,
+    run_cloud_pass,
+)
 from volleytrack.cloud.estimate import estimate, record_fps
 from volleytrack.cv.detect import FakeDetector
 from volleytrack.db.models import Base, Event, Job, User, Video
@@ -39,7 +45,12 @@ class FakeBackend:
         self.cancelled: list[str] = []
         self.removed: list[str] = []
         self.running_polls = running_polls
+        self.not_deployed = False
         self.poll_script: list[str] = []  # forced states, e.g. ["lost"] or ["failed"]
+
+    def check_deployed(self):
+        if self.not_deployed:
+            raise CloudSetupError("cloud_not_deployed", "run modal deploy")
 
     def remote_size(self, key):
         path = self.root / key
@@ -323,6 +334,7 @@ def test_modal_processor_runs_detect_and_ball_in_the_cloud(factory, tmp_path, sa
         job = session.get(Job, job_id)
         assert job.status == "done", job.error
         assert job.stage.startswith("cloud: ")
+        processor.maintain(session, force=True)
         session.close()
 
     owner = backend.spawned[0]["out_dir"].split("/")[0]
@@ -371,3 +383,174 @@ def test_modal_app_declares_the_function() -> None:
 
     assert modal_app.app.name == "volleytrack"
     assert hasattr(modal_app.run_pass, "spawn")
+
+
+def _modal_backend(outcome):
+    """Real ``ModalBackend`` whose calls end with ``outcome`` (an exception or a value).
+
+    DE: Echtes ``ModalBackend``, dessen Aufrufe mit ``outcome`` enden.
+    """
+    modal = pytest.importorskip("modal")
+    from types import SimpleNamespace
+
+    class Call:
+        def get(self, timeout):
+            if isinstance(outcome, BaseException):
+                raise outcome
+            return outcome
+
+    backend = ModalBackend.__new__(ModalBackend)
+    backend._modal = SimpleNamespace(
+        exception=modal.exception, FunctionCall=SimpleNamespace(from_id=lambda _id: Call())
+    )
+    return backend
+
+
+@pytest.mark.parametrize(
+    ("make", "state"),
+    [
+        # Modal reports "not finished yet" with the builtin TimeoutError.
+        # DE: Modal meldet „noch nicht fertig“ mit dem eingebauten TimeoutError.
+        (lambda e: TimeoutError(), "running"),
+        (lambda e: e.FunctionTimeoutError("24 h"), "lost"),
+        (lambda e: e.OutputExpiredError(), "lost"),
+        (lambda e: e.InternalFailure("worker died"), "lost"),
+        (lambda e: e.ServiceError("unavailable"), "unreachable"),
+        (lambda e: e.ConnectionError("no network"), "unreachable"),
+        (lambda e: OSError("reset"), "unreachable"),
+        (lambda e: e.RemoteError("boom"), "failed"),
+        (lambda e: ValueError("boom"), "failed"),
+        (lambda e: {"error": "ValueError: boom"}, "failed"),
+        (lambda e: {"frames_processed": 5}, "done"),
+    ],
+)
+def test_modal_poll_states(make, state) -> None:
+    modal = pytest.importorskip("modal")
+    assert _modal_backend(make(modal.exception)).poll("fc-1", 0.0)[0] == state
+
+
+def test_connection_loss_keeps_the_running_call(tmp_path, sample_video, monkeypatch) -> None:
+    backend = FakeBackend(tmp_path / "vol", running_polls=0)
+    job = _pass(tmp_path, sample_video)
+    backend.poll_script = ["unreachable", "unreachable"]
+    result, stages, _ = _run(backend, job)
+    assert result["frames_processed"] == 25
+    assert len(backend.spawned) == 1  # never paid twice
+    assert "cloud: no connection, waiting" in stages
+
+    # Offline for too long: the job fails, but the call id stays for the next try.
+    # DE: Zu lange offline: der Job scheitert, die Aufruf-ID bleibt erhalten.
+    monkeypatch.setattr("volleytrack.cloud.client.MAX_UNREACHABLE_S", -1.0)
+    backend.poll_script = ["unreachable"]
+    with pytest.raises(CloudSetupError, match="cloud_unreachable"):
+        _run(backend, job)
+    assert job.call_file.exists()
+
+
+def test_cleanup_error_does_not_fail_a_finished_pass(tmp_path, sample_video, monkeypatch) -> None:
+    backend = FakeBackend(tmp_path / "vol", running_polls=0)
+    job = _pass(tmp_path, sample_video)
+
+    def broken(_key):
+        raise ConnectionError("lost")
+
+    monkeypatch.setattr(backend, "remove", broken)
+    result, _, _ = _run(backend, job)
+    assert result["frames_processed"] == 25
+    assert not job.call_file.exists()
+
+
+def _cloud_setup(factory, tmp_path, sample_video, **kwargs):
+    from volleytrack.core.storage import LocalStorage
+    from volleytrack.worker.cloud_processor import ModalProcessor
+
+    storage = LocalStorage(tmp_path / "storage")
+    storage.save("v/proxy.mp4", sample_video.read_bytes())
+    backend = FakeBackend(tmp_path / "vol", **kwargs)
+    return backend, ModalProcessor(storage, lambda: backend, poll_s=0)
+
+
+def test_not_deployed_fails_before_the_upload(factory, tmp_path, sample_video) -> None:
+    backend, processor = _cloud_setup(factory, tmp_path, sample_video)
+    backend.not_deployed = True
+    job_id = _running_job(factory, "detect", "cloud")
+    session = factory()
+    processor.process(session, session.get(Job, job_id))
+    assert session.get(Job, job_id).error.startswith("cloud_not_deployed: ")
+    assert backend.uploads == []
+    session.close()
+
+
+def test_failed_run_and_deleted_video_leave_nothing_in_the_cloud(
+    factory, tmp_path, sample_video
+) -> None:
+    backend, processor = _cloud_setup(factory, tmp_path, sample_video)
+    backend.poll_script = ["failed"]
+    job_id = _running_job(factory, "detect", "cloud")
+    session = factory()
+    processor.process(session, session.get(Job, job_id))
+    assert session.get(Job, job_id).status == "failed"
+    remote_proxy = next(backend.root.rglob("proxy.mp4"))
+    processor.maintain(session, force=True)
+    assert not remote_proxy.exists()
+
+    # A half-finished pass keeps its coordinates until the video is deleted in the app.
+    # DE: Ein halber Lauf behält seine Koordinaten, bis das Video gelöscht wird.
+    leftover = remote_proxy.parent / "detections" / "checkpoint.json"
+    leftover.parent.mkdir(parents=True, exist_ok=True)
+    leftover.write_text("{}")
+    processor.maintain(session, force=True)
+    assert leftover.exists()
+    session.query(Job).delete()
+    session.delete(session.scalar(select(Video)))
+    session.commit()
+    processor.maintain(session, force=True)
+    assert not leftover.exists()
+    assert list((tmp_path / "storage" / "cloud").iterdir()) == []
+    session.close()
+
+
+def test_cleanup_waits_for_queued_cloud_jobs_and_stops_orphaned_calls(
+    factory, tmp_path, sample_video
+) -> None:
+    backend, processor = _cloud_setup(factory, tmp_path, sample_video)
+    job_id = _running_job(factory, "detect", "cloud")
+    session = factory()
+    processor.process(session, session.get(Job, job_id))
+    ball_id = _running_job(factory, "ball", "cloud")
+    processor.maintain(session, force=True)
+    assert any(backend.root.rglob("proxy.mp4"))  # the ball pass still needs it
+
+    marker = next((tmp_path / "storage" / "cloud").iterdir())
+    (marker / "call_ball_detections.json").write_text(json.dumps({"call_id": "fc-9"}))
+    session.get(Job, ball_id).status = "cancelled"
+    session.commit()
+    processor.maintain(session, force=True)
+    assert backend.cancelled == ["fc-9"]
+    assert not any(backend.root.rglob("proxy.mp4"))
+    session.close()
+
+
+def test_code_hash_covers_everything_that_runs_remotely() -> None:
+    """A module missing in REMOTE_SOURCES would let old cloud code run unnoticed.
+
+    DE: Ein fehlendes Modul ließe alten Cloud-Code unbemerkt laufen.
+    """
+    import subprocess
+    import sys
+
+    from volleytrack.cloud.config import REMOTE_SOURCES, function_name
+
+    code = (
+        "import sys, volleytrack.cloud.remote, volleytrack.cloud.config, volleytrack.cv.ball;"
+        "print(*[m for m in sys.modules if m.startswith('volleytrack.')])"
+    )
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    packages = {"volleytrack.cloud", "volleytrack.cv"}
+    loaded = {
+        m.removeprefix("volleytrack.").replace(".", "/") + ".py"
+        for m in out.stdout.split()
+        if m not in packages
+    }
+    assert loaded | {"cloud/modal_app.py"} == set(REMOTE_SOURCES)
+    assert function_name().startswith("run_pass_")

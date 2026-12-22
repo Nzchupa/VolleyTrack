@@ -112,12 +112,19 @@ class JobCancelled(Exception):
 class Processor(Protocol):
     def process(self, db: Session, job: Job) -> None: ...
 
+    def maintain(self, db: Session) -> None:
+        """Called between jobs and while idle (DE: zwischen Jobs und im Leerlauf)."""
+        ...
+
 
 class LocalGPUProcessor:
     """Processes jobs by calling the pure ``cv/`` functions (v1, SPEC §7)."""
 
     def __init__(self, storage: Storage) -> None:
         self.storage = storage
+
+    def maintain(self, db: Session) -> None:
+        return None
 
     def process(self, db: Session, job: Job) -> None:
         video = db.get(Video, job.video_id)
@@ -166,7 +173,9 @@ class LocalGPUProcessor:
                     # export leaves the processed video as it is.
                     # DE: Den Fehler auch am Video anzeigen; ein gescheiterter Export
                     # lässt das verarbeitete Video unverändert.
-                    video.status = "failed"
+                    # An already processed video keeps its old results, so it stays usable.
+                    # DE: Ein schon verarbeitetes Video behält seine alten Ergebnisse.
+                    video.status = jobs_service.status_after_stop(self.storage, video, "failed")
         finally:
             self._commit_unless_deleted(db, job_id)
 

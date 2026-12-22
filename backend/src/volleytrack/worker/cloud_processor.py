@@ -10,11 +10,15 @@ andere bleibt lokal; der Cloud-Lauf liefert dieselben Parquet-Teile und Checkpoi
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
+import shutil
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from volleytrack.cloud.client import (
@@ -33,6 +37,14 @@ from volleytrack.services.cloud import MEASURED_FPS_FILE
 from volleytrack.worker.processor import JobCancelled, LocalGPUProcessor
 
 logger = logging.getLogger("volleytrack.worker")
+
+
+# One folder per video with files on Modal: ``upload.json`` (what is there) and the ids of
+# running calls. Outside the video folder, so it survives deleting the video.
+# DE: Ein Ordner je Video mit Dateien bei Modal; außerhalb des Video-Ordners, damit er das
+# Löschen des Videos überlebt.
+CLOUD_DIR = "cloud"
+CLEANUP_EVERY_S = 60.0
 
 
 def is_cloud_preset(preset: str | None) -> bool:
@@ -57,6 +69,7 @@ class ModalProcessor(LocalGPUProcessor):
         self._backend_factory = backend_factory
         self._backend: CloudBackend | None = None
         self._poll_s = poll_s
+        self._next_cleanup = 0.0
 
     def backend(self) -> CloudBackend:
         if self._backend is None:
@@ -94,13 +107,21 @@ class ModalProcessor(LocalGPUProcessor):
             job.stage = f"cloud {label} {done}/{total}"
             db.commit()
 
+        # Before the upload: the video must not leave the laptop for a run that cannot start.
+        # DE: Vor dem Upload: das Video soll nicht für einen unmöglichen Lauf in die Cloud.
+        self.backend().check_deployed()
+        marker = self._marker_dir(video.id)
+        marker.mkdir(parents=True, exist_ok=True)
+        (marker / "upload.json").write_text(
+            json.dumps({"prefix": self._prefix(video), "proxy": True})
+        )
         cloud_pass = CloudPass(
             spec=spec,
             local_video=self._path(video, "proxy.mp4"),
             video_key=f"{self._prefix(video)}/proxy.mp4",
             local_out=self._path(video, out_name),
             out_key=f"{self._prefix(video)}/{out_name}",
-            call_file=self._path(video, f"cloud_call_{out_name}.json"),
+            call_file=marker / f"call_{out_name}.json",
             gpu=gpu,
         )
         try:
@@ -124,15 +145,55 @@ class ModalProcessor(LocalGPUProcessor):
         record_fps(self._measured_path(), spec["kind"], gpu, summary.processing_fps)
         return summary
 
-    def _remove_remote_video(self, video: Video) -> None:
-        """The proxy is only needed until the last cloud pass; do not keep it on Modal.
+    def _marker_dir(self, video_id: str) -> Path:
+        return self.storage.path_for(f"{CLOUD_DIR}/{video_id}")
 
-        DE: Der Proxy wird nur bis zum letzten Cloud-Lauf gebraucht; nicht bei Modal lassen.
+    def maintain(self, db: Session, *, force: bool = False) -> None:
+        """Remove videos from Modal that no cloud job needs any more.
+
+        Covers every way a run can end: finished, failed, cancelled, crashed, or the video
+        was deleted in the app. It retries until Modal answers. Passes that stopped halfway
+        keep only their coordinates there, so "Повторити" can continue.
+        DE: Videos bei Modal entfernen, die kein Cloud-Job mehr braucht, egal wie der Lauf
+        endete. Halb fertige Läufe behalten dort nur Koordinaten zum Fortsetzen.
         """
-        try:
-            self.backend().remove(f"{self._prefix(video)}/proxy.mp4")
-        except Exception:  # noqa: BLE001 - cleanup must not fail a finished pass
-            logger.warning("could not remove the cloud copy of video %s", video.id)
+        now = time.monotonic()
+        root = self.storage.path_for(CLOUD_DIR)
+        if (now < self._next_cleanup and not force) or not root.is_dir():
+            return
+        self._next_cleanup = now + CLEANUP_EVERY_S
+        for marker in sorted(root.iterdir()):
+            try:
+                self._clean_remote(db, marker)
+            except Exception as exc:  # noqa: BLE001 - offline: try again on the next round
+                logger.warning("cloud cleanup of video %s failed: %s", marker.name, exc)
+
+    def _clean_remote(self, db: Session, marker: Path) -> None:
+        video = db.get(Video, marker.name)
+        active = db.scalars(
+            select(Job.preset).where(
+                Job.video_id == marker.name,
+                Job.kind.in_(["detect", "ball"]),
+                Job.status.in_(["queued", "running"]),
+            )
+        ).all()
+        if any(is_cloud_preset(preset) for preset in active):
+            return
+        upload = marker / "upload.json"
+        state = json.loads(upload.read_text())
+        calls = sorted(marker.glob("call_*.json"))
+        gone = video is None or video.media_deleted
+        if not (calls or state["proxy"] or gone):
+            return
+        for call_file in calls:
+            self.backend().cancel(json.loads(call_file.read_text())["call_id"])
+            call_file.unlink()
+        if gone:
+            self.backend().remove(state["prefix"])
+            shutil.rmtree(marker)
+            return
+        self.backend().remove(f"{state['prefix']}/proxy.mp4")
+        upload.write_text(json.dumps({**state, "proxy": False}))
 
     def _process_detect(self, db: Session, job: Job, video: Video) -> None:
         if not is_cloud_preset(job.preset):
@@ -151,8 +212,6 @@ class ModalProcessor(LocalGPUProcessor):
         }
         summary = self._run(db, job, video, spec, "detections", "detecting", 1.0)
         self._finish_detect(job, video, summary, plan.crop, where="cloud: ")
-        if not get_settings().BALL_ENABLED:
-            self._remove_remote_video(video)
 
     def _process_ball(self, db: Session, job: Job, video: Video) -> None:
         if not is_cloud_preset(job.preset):
@@ -176,7 +235,6 @@ class ModalProcessor(LocalGPUProcessor):
         }
         summary = self._run(db, job, video, spec, "ball_detections", "ball", 0.95)
         self._finish_ball(db, job, video, summary, where="cloud: ")
-        self._remove_remote_video(video)
 
     def _upload_weights(self, local: Path) -> str:
         """Upload own ball weights once (keyed by content) and return their remote key.
