@@ -120,6 +120,39 @@ def test_upload_creates_video_and_proxy_job(api, sample_video) -> None:
     assert job is not None and job.kind == "proxy" and job.status == "queued"
 
 
+def test_failed_upload_leaves_no_file(api, sample_video, monkeypatch) -> None:
+    from fastapi.testclient import TestClient
+
+    client, storage = api.client, api.storage
+    event_id = client.post("/api/events", json={"title": "Full"}).json()["id"]
+    real_open = storage.open
+
+    def disk_full(key: str, mode: str = "rb"):
+        out = real_open(key, mode)
+        out.write(b"some bytes")
+
+        class Full:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc) -> None:
+                out.close()
+
+            def write(self, _data: bytes) -> None:
+                raise OSError(28, "No space left on device")
+
+        return Full()
+
+    monkeypatch.setattr(storage, "open", disk_full)
+    response = TestClient(client.app, raise_server_exceptions=False).post(
+        f"/api/events/{event_id}/videos",
+        files={"file": ("sample.mp4", sample_video.read_bytes(), "video/mp4")},
+    )
+    assert response.status_code == 500
+    assert not [p for p in storage.root.rglob("original*")]
+    assert client.get(f"/api/events/{event_id}/videos").json() == []
+
+
 def test_stream_supports_http_range(api, sample_video) -> None:
     client, session, storage = api.client, api.session, api.storage
     event_id = client.post("/api/events", json={"title": "Stream"}).json()["id"]

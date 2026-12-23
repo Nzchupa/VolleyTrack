@@ -165,3 +165,64 @@ def test_draw_ball_marker_and_trail() -> None:
     empty = np.zeros_like(frame)
     draw_ball(empty, ball, 10, scale=1.0)
     assert not empty.any()  # no ball on this frame → nothing drawn
+
+
+@pytest.mark.parametrize("sound_s", [None, 0.5, 5.0], ids=["silent", "short", "long"])
+def test_export_is_as_long_as_the_video(tmp_path, long_sample_video, sound_s) -> None:
+    # Regression: the export ended where a shorter sound track ended.
+    # DE: Regression: der Export endete dort, wo eine kürzere Tonspur endete.
+    import subprocess
+
+    original = long_sample_video
+    if sound_s is not None:
+        original = tmp_path / "original.mp4"
+        sine = ["-f", "lavfi", "-i", f"sine=frequency=440:duration={sound_s}"]
+        cmd = ["ffmpeg", "-y", "-i", str(long_sample_video), *sine, "-c:v", "copy"]
+        subprocess.run([*cmd, "-c:a", "aac", str(original)], check=True, capture_output=True)
+    dst = tmp_path / "out.mp4"
+    result = render_export(
+        long_sample_video,
+        dst,
+        boxes_by_frame={},
+        styles={},
+        options=ExportOptions(),
+        audio_src=original,
+        encoder="libx264",
+    )
+    assert result.frames == _frame_count(dst) == 50
+    assert abs(ffprobe(dst).duration_s - 2.0) < 0.1
+
+
+def test_export_of_a_cut_off_video_fails(tmp_path, long_sample_video, monkeypatch) -> None:
+    class Announces(export_video.cv2.VideoCapture):
+        def get(self, prop: int) -> float:
+            value = super().get(prop)
+            return 500.0 if prop == export_video.cv2.CAP_PROP_FRAME_COUNT else value
+
+    monkeypatch.setattr(export_video.cv2, "VideoCapture", Announces)
+    with pytest.raises(RuntimeError, match="frame 50 of 500"):
+        render_export(
+            long_sample_video,
+            tmp_path / "out.mp4",
+            boxes_by_frame={},
+            styles={},
+            options=ExportOptions(),
+            encoder="libx264",
+        )
+    assert not (tmp_path / "out.mp4").exists()
+
+
+def test_overlay_blocks_are_loaded_once_and_dropped() -> None:
+    from volleytrack.services.video_export import BLOCK_FRAMES, FrameBlocks
+
+    loaded: list[int] = []
+
+    def load(first: int, stop: int) -> dict[int, list[int]]:
+        loaded.append(first // BLOCK_FRAMES)
+        return {frame: [frame] for frame in range(first, stop)}
+
+    blocks = FrameBlocks(load)
+    for frame in range(3 * BLOCK_FRAMES):
+        assert export_video.held_at(blocks, frame) == [frame]
+    assert loaded == [0, 1, 2]
+    assert sorted(blocks._blocks) == [1, 2]

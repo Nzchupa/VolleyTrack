@@ -29,6 +29,8 @@ REMOTE_SOURCES = (
     "cv/ball.py",
     "cv/detect.py",
     "cv/geometry.py",
+    "cv/keypoints.py",
+    "cv/rows.py",
 )
 CODE_HASH_ENV = "VT_CODE_HASH"
 

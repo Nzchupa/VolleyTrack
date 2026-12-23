@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
+from collections.abc import Callable
 from pathlib import Path
 
 import pyarrow.parquet as pq
@@ -204,10 +205,37 @@ def delete_export_files(db: Session, storage: Storage, job: Job) -> None:
             storage.delete_tree(key)
 
 
+# A block of about a minute of overlay is in memory at a time; two hours at once took
+# several gigabytes.
+# DE: Etwa eine Minute Overlay ist gleichzeitig im Speicher; zwei Stunden auf einmal
+# brauchten mehrere Gigabyte.
+BLOCK_FRAMES = 1500
+
+
+class FrameBlocks[T]:
+    """Frame → items, loaded in blocks while the render moves forward.
+
+    DE: Frame → Einträge, blockweise geladen, während das Rendern vorwärts läuft.
+    """
+
+    def __init__(self, load: Callable[[int, int], dict[int, list[T]]]) -> None:
+        self._load = load
+        self._blocks: dict[int, dict[int, list[T]]] = {}
+
+    def get(self, frame: int) -> list[T] | None:
+        no = frame // BLOCK_FRAMES
+        if no not in self._blocks:
+            # Keep the block before: its last frames may still be shown.
+            # DE: Den Block davor behalten: seine letzten Frames werden evtl. noch gezeigt.
+            self._blocks = {k: v for k, v in self._blocks.items() if k == no - 1}
+            self._blocks[no] = self._load(no * BLOCK_FRAMES, (no + 1) * BLOCK_FRAMES)
+        return self._blocks[no].get(frame)
+
+
 def build_render_inputs(
     db: Session, storage: Storage, video: Video, options: dict
-) -> tuple[dict[int, list[OverlayBox]], dict[int, TrackStyle], dict[int, list[MapDot]] | None]:
-    """Overlay boxes, track styles and minimap dots for the export's frame range.
+) -> tuple[FrameBlocks[OverlayBox], dict[int, TrackStyle], FrameBlocks[MapDot] | None]:
+    """Overlay boxes, track styles and minimap dots for the export.
 
     Same data as the browser player: raw tracks with short gaps filled on read, labels
     number → slot → #raw, team colour from the team library.
@@ -219,6 +247,8 @@ def build_render_inputs(
     end = options.get("frame_end")
     info = identities_service.track_info(db, storage, video)
     edits = track_edits_service.non_undone_edits(db, video.id)
+    state = replay(edits)
+    everyone = bool(options.get("all_people"))
     team_colors = {
         team.id: team.color_primary
         for team in db.scalars(select(Team).where(Team.owner_id == video.owner_id))
@@ -227,29 +257,28 @@ def build_render_inputs(
         no: TrackStyle(label=meta["label"], color=team_colors.get(meta.get("team_id") or "", ""))
         for no, meta in info.items()
     }
-
-    boxes: dict[int, list[OverlayBox]] = defaultdict(list)
     tracks_path = storage.path_for(f"{video.storage_dir}/tracks_raw.parquet")
-    if tracks_path.exists():
-        margin_s = OVERLAY_MAX_GAP_S
-        filters = [("t_s", ">=", start / fps - margin_s)]
-        if end is not None:
-            filters.append(("t_s", "<=", end / fps + margin_s))
-        rows = replay(edits).renumber(pq.read_table(tracks_path, filters=filters).to_pylist())
-        if not options.get("all_people"):
+    estimated_path = storage.path_for(f"{video.storage_dir}/estimated_boxes.parquet")
+    positions_path = storage.path_for(f"{video.storage_dir}/positions.parquet")
+    # Frames outside the range are never shown (DE: Frames außerhalb werden nie gezeigt).
+    limit = end if end is not None else float("inf")
+
+    def load_boxes(first: int, stop: int) -> dict[int, list[OverlayBox]]:
+        boxes: dict[int, list[OverlayBox]] = defaultdict(list)
+        if not tracks_path.exists():
+            return boxes
+        max_gap = max(1, round(OVERLAY_MAX_GAP_S * fps))
+        filters = [("frame_idx", ">=", first - max_gap), ("frame_idx", "<", stop + max_gap)]
+        rows = state.renumber(pq.read_table(tracks_path, filters=filters).to_pylist())
+        if not everyone:
             rows = [r for r in rows if is_player(info, int(r["track_no"]))]
-        rows = fill_box_gaps(rows, max_gap_frames=max(1, round(OVERLAY_MAX_GAP_S * fps)))
-        estimated = read_estimated_boxes(
-            storage.path_for(f"{video.storage_dir}/estimated_boxes.parquet"),
-            from_s=start / fps,
-            to_s=(end / fps) if end is not None else float("inf"),
-        )
-        if not options.get("all_people"):
+        rows = fill_box_gaps(rows, max_gap_frames=max_gap)
+        estimated = read_estimated_boxes(estimated_path, from_s=first / fps, to_s=stop / fps)
+        if not everyone:
             estimated = [r for r in estimated if is_player(info, int(r["track_no"]))]
-        rows = merge_estimated(rows, estimated)
-        for row in rows:
+        for row in merge_estimated(rows, estimated):
             frame = int(row["frame_idx"])
-            if frame < start or (end is not None and frame >= end):
+            if not (max(first, start) <= frame < min(stop, limit)):
                 continue
             boxes[frame].append(
                 OverlayBox(
@@ -262,22 +291,23 @@ def build_render_inputs(
                     keypoints=compact_keypoints(row.get("kp")),
                 )
             )
+        return boxes
 
-    dots: dict[int, list[MapDot]] | None = None
-    positions_path = storage.path_for(f"{video.storage_dir}/positions.parquet")
-    if options.get("minimap") and positions_path.exists():
-        resolved: dict[str, int | None] = {}
-        dots = defaultdict(list)
-        for row in pq.read_table(positions_path).to_pylist():
+    resolved: dict[str, int | None] = {}
+
+    def load_dots(first: int, stop: int) -> dict[int, list[MapDot]]:
+        dots: dict[int, list[MapDot]] = defaultdict(list)
+        filters = [("frame_idx", ">=", first), ("frame_idx", "<", stop)]
+        for row in pq.read_table(positions_path, filters=filters).to_pylist():
             frame = int(row["frame_idx"])
-            if frame < start or (end is not None and frame >= end):
+            if not (start <= frame < limit):
                 continue
             track_id = str(row["track_id"])
             if track_id not in resolved:
                 resolved[track_id] = identities_service.resolve_track_no(track_id, edits)
             no = resolved[track_id]
             meta = info.get(no, {}) if no is not None else {}
-            if meta.get("player") is False and not options.get("all_people"):
+            if meta.get("player") is False and not everyone:
                 continue
             dots[frame].append(
                 MapDot(
@@ -287,7 +317,10 @@ def build_render_inputs(
                     color=team_colors.get(meta.get("team_id") or "", ""),
                 )
             )
-    return dict(boxes), styles, dots
+        return dots
+
+    with_map = options.get("minimap") and positions_path.exists()
+    return FrameBlocks(load_boxes), styles, FrameBlocks(load_dots) if with_map else None
 
 
 def ball_points(storage: Storage, video: Video, options: dict) -> dict[int, BallPoint] | None:

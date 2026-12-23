@@ -17,7 +17,7 @@ import numpy as np
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from volleytrack.core.storage import Storage
+from volleytrack.core.storage import Storage, write_text_atomic
 from volleytrack.cv.edits import replay
 from volleytrack.cv.geometry import NET_Y_M
 from volleytrack.cv.identity import (
@@ -27,6 +27,7 @@ from volleytrack.cv.identity import (
 )
 from volleytrack.cv.postprocess import foot_points
 from volleytrack.cv.rallies import base_track_no
+from volleytrack.cv.rows import Rows
 from volleytrack.db.models import Player, Team, Track, Video
 from volleytrack.services import track_edits as track_edits_service
 
@@ -55,7 +56,7 @@ def compute_identities(
     db: Session,
     video: Video,
     storage: Storage,
-    rows: list[dict],
+    rows: Rows,
     homography: np.ndarray,
     *,
     pins: dict[int, str] | None = None,
@@ -71,13 +72,11 @@ def compute_identities(
     ``pins``: Tracks, die einem angeklickten Spieler zugeordnet sind.
     """
     tracks = {t.track_no: t for t in db.scalars(select(Track).where(Track.video_id == video.id))}
-    by_track: dict[int, list[dict]] = defaultdict(list)
-    for row in rows:
-        track = tracks.get(int(row["track_no"]))
-        if track is not None and not track.hidden:
-            by_track[int(row["track_no"])].append(row)
-    for track_rows in by_track.values():
-        track_rows.sort(key=lambda r: int(r["frame_idx"]))
+    by_track = {
+        no: track_rows.sorted_by("frame_idx")
+        for no, track_rows in Rows.of(rows).groups("track_no").items()
+        if no in tracks and not tracks[no].hidden
+    }
 
     xy = {no: foot_points(track_rows, homography) for no, track_rows in by_track.items()}
     groups: dict[int, str | None] = {no: tracks[no].team_id for no in by_track}
@@ -119,8 +118,9 @@ def compute_identities(
     identities = stitch_identities(
         tracklets, group_labels=group_labels, capacity=capacity, pins=pins
     )
-    _path(storage, video).write_text(
-        json.dumps({str(no): label for no, label in sorted(identities.items())}, indent=1)
+    write_text_atomic(
+        _path(storage, video),
+        json.dumps({str(no): label for no, label in sorted(identities.items())}, indent=1),
     )
     return identities
 

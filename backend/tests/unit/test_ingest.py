@@ -85,3 +85,28 @@ def test_vfr_source_probes_and_transcodes_to_cfr(tmp_path) -> None:
     assert proxy.exists() and proxy.stat().st_size > 0
     proxy_meta = ffprobe(proxy)
     assert proxy_meta.fps == pytest.approx(round(meta.fps))
+
+
+def test_transcode_reports_progress_and_leaves_nothing_when_stopped(sample_video, tmp_path) -> None:
+    out = tmp_path / "out" / "proxy.mp4"
+    seen: list[tuple[int, int]] = []
+    transcode_proxy(sample_video, out, progress_callback=lambda *p: seen.append(p))
+    assert seen and all(total == 1 for _, total in seen)
+
+    before = out.read_bytes()
+
+    def stop(_done: int, _total: int) -> None:
+        raise InterruptedError
+
+    with pytest.raises(InterruptedError):
+        transcode_proxy(sample_video, out, progress_callback=stop)
+    assert [p.name for p in out.parent.iterdir()] == ["proxy.mp4"]
+    assert out.read_bytes() == before
+
+
+def test_transcode_failure_says_why(tmp_path) -> None:
+    broken = tmp_path / "broken.mp4"
+    broken.write_bytes(b"not a video")
+    with pytest.raises(Exception, match="."):
+        transcode_proxy(broken, tmp_path / "proxy.mp4")
+    assert not (tmp_path / "proxy.mp4").exists()

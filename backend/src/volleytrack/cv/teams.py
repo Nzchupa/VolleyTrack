@@ -17,6 +17,10 @@ import numpy as np
 
 from volleytrack.cv.geometry import NET_Y_M
 from volleytrack.cv.keypoints import torso_rect
+from volleytrack.cv.rows import Rows
+
+# Frames looked at per track. DE: Betrachtete Frames je Track.
+MAX_COLOUR_SAMPLES = 30
 
 
 def hex_to_lab(hex_color: str) -> tuple[float, float, float]:
@@ -294,12 +298,21 @@ def _torso_lab(frame: np.ndarray, row: dict) -> tuple[float, float, float] | Non
     return bgr_to_lab((float(bgr[0]), float(bgr[1]), float(bgr[2])))
 
 
+def spread_rows(rows: Rows, max_samples: int = MAX_COLOUR_SAMPLES) -> Rows:
+    """At most ``max_samples`` rows of a track, spread evenly over its frames.
+
+    DE: Höchstens ``max_samples`` Zeilen eines Tracks, gleichmäßig über seine Frames.
+    """
+    ordered = rows.sorted_by("frame_idx")
+    return ordered[:: max(1, len(ordered) // max_samples)][:max_samples]
+
+
 def sample_jersey_colors(
     video_path: Path,
     rows: list[dict],
     *,
     fps: float,
-    max_samples: int = 30,
+    max_samples: int = MAX_COLOUR_SAMPLES,
     progress_callback: Callable[[int, int], None] | None = None,
 ) -> dict[str, tuple[float, float, float]]:
     """Sample each track's torso median colour in CIELAB (up to ``max_samples`` frames).

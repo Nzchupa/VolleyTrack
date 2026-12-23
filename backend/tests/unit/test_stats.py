@@ -129,3 +129,57 @@ def test_estimated_positions_count_for_distance_but_not_top_speed() -> None:
     assert stats["max_speed_mps"] < 1.5
     assert stats["sprints"] == 0
     assert stats["distance_m"] > 7.0  # the estimated stretch is still walked
+
+
+def _walk(track_id: str, frames: range, *, speed: float = 1.0, y_m: float = 3.0) -> list[dict]:
+    return [
+        {
+            "frame_idx": f,
+            "track_id": track_id,
+            "x_m": speed / 25.0 * f,
+            "y_m": y_m,
+            "speed_mps": speed,
+            "visible": True,
+        }
+        for f in frames
+    ]
+
+
+def test_two_tracks_on_one_player_count_once() -> None:
+    # Regression: overlapping tracks of one player doubled their time and distance.
+    # DE: Regression: überlappende Tracks eines Spielers verdoppelten Zeit und Distanz.
+    alone = player_stats(_walk("1", range(100)), fps=25.0)
+    double = player_stats(_walk("1", range(100)) + _walk("2", range(30, 80), y_m=3.5), fps=25.0)
+    assert double["visible_s"] == alone["visible_s"] == 4.0
+    assert double["distance_m"] == pytest.approx(alone["distance_m"])
+
+
+def test_changing_to_a_track_elsewhere_is_no_walk() -> None:
+    stats = player_stats(_walk("1", range(50)) + _walk("2", range(50, 100), y_m=9.0), fps=25.0)
+    assert stats["distance_m"] == pytest.approx(2 * 49 / 25.0)
+
+
+def test_short_runs_with_a_gap_are_not_one_sprint() -> None:
+    bursts = _walk("1", range(0, 8), speed=5.0) + _walk("1", range(100, 108), speed=5.0)
+    assert player_stats(bursts, fps=25.0)["sprints"] == 0
+    assert player_stats(_walk("1", range(0, 16), speed=5.0), fps=25.0)["sprints"] == 1
+
+
+def test_combine_weights_zones_by_time() -> None:
+    from volleytrack.services.stats import combine
+
+    def part(visible_s: float, zone_1: float) -> dict:
+        return {
+            "key": "player:T:7",
+            "label": "№7",
+            "visible_s": visible_s,
+            "distance_m": visible_s,
+            "max_speed_mps": visible_s / 100,
+            "sprints": 1,
+            "zones_pct": {"1": zone_1, "2": 1 - zone_1},
+        }
+
+    total = combine([part(540.0, 1.0), part(60.0, 0.0)])
+    assert total["zones_pct"] == pytest.approx({"1": 0.9, "2": 0.1})
+    assert total["distance_per_min"] == pytest.approx(60.0)
+    assert (total["max_speed_mps"], total["sprints"]) == (5.4, 2)

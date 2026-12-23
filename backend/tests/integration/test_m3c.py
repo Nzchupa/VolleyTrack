@@ -1040,3 +1040,130 @@ def test_cloud_preset_checks_and_estimate(api, sample_video, monkeypatch) -> Non
     assert body["estimate"]["gpu"] == "L40S"  # default MODAL_GPU
     assert body["estimate"]["passes"][0] == "person"
     assert client.get("/api/videos/nope/cloud-estimate").status_code == 404
+
+
+def _second_video(api, event_id: str, sample_video) -> str:
+    return api.client.post(
+        f"/api/events/{event_id}/videos",
+        files={"file": ("s2.mp4", sample_video.read_bytes(), "video/mp4")},
+    ).json()["id"]
+
+
+def test_player_is_one_person_across_the_videos_of_an_event(api, sample_video) -> None:
+    # Regression: zones came from the first video only, compare kept the last video only,
+    # and the heatmap showed one track of one video.
+    # DE: Regression: Zonen nur aus dem ersten, Vergleich nur aus dem letzten Video, und
+    # die Heatmap zeigte einen Track eines Videos.
+    client, storage = api.client, api.storage
+    event_id, first_id = _seed(api, sample_video)
+    second_id = _second_video(api, event_id, sample_video)
+    videos = client.get(f"/api/events/{event_id}/videos").json()
+    assert [(v["id"], v["order_index"]) for v in videos] == [(first_id, 0), (second_id, 1)]
+
+    team_id = client.post("/api/teams", json={"name": "A"}).json()["id"]
+    key = f"player:{team_id}:7"
+    spots = {first_id: (100.0, "1", 1.5), second_id: (300.0, "6", 7.5)}
+    for video_id, (visible_s, zone, x_m) in spots.items():
+        base = api.session.get(Video, video_id).storage_dir
+        player = {
+            "key": key,
+            "team_id": team_id,
+            "number": 7,
+            "label": "№7",
+            "track_ids": ["4", "9"],
+            "visible_s": visible_s,
+            "distance_m": visible_s,
+            "sprints": 1,
+            "max_speed_mps": 3.0,
+            "zones_pct": {zone: 1.0},
+        }
+        storage.save(
+            f"{base}/stats.json", json.dumps({"players": {key: player}, "rallies": []}).encode()
+        )
+        row = {"t_s": 0.0, "y_m": 3.0, "speed_mps": 0.0, "visible": True, "interpolated": False}
+        _save_parquet(
+            storage,
+            f"{base}/positions.parquet",
+            [{**row, "frame_idx": f, "track_id": "9", "x_m": x_m} for f in range(5)]
+            + [{**row, "frame_idx": f, "track_id": "8", "x_m": 4.5} for f in range(5)],
+        )
+
+    player = client.get(f"/api/events/{event_id}/stats").json()["players"][key]
+    assert (player["visible_s"], player["videos"]) == (400.0, 2)
+    assert player["zones_pct"] == {"1": 0.25, "6": 0.75}
+
+    compared = client.get("/api/compare", params={"event_ids": event_id}).json()["players"]
+    assert compared[0]["sprints"] == 2
+    assert compared[0]["zones_pct"] == {"1": 0.25, "6": 0.75}
+    other = client.get("/api/compare", params={"event_ids": event_id, "team_id": "x"}).json()
+    assert other["players"] == []
+
+    url = f"/api/events/{event_id}/heatmap"
+    grid = client.get(url, params={"key": key}).json()["heatmap"]
+    row = max(grid, key=max)
+    cells = [row[int((x + 4.0) / 0.25)] for x in (1.5, 4.5, 7.5)]
+    assert cells[0] > 0.5 and cells[2] > 0.5 and cells[1] < 0.1
+    assert client.get(url, params={"key": "nobody"}).status_code == 404
+
+
+def test_new_calibration_keeps_results_and_recomputes_them(api, sample_video) -> None:
+    from volleytrack.db.models import Job
+
+    client, session = api.client, api.session
+    event_id, video_id = _seed(api, sample_video)
+    video = session.get(Video, video_id)
+    video.status = "processed"
+    video.width, video.height = 320, 240
+    session.query(Job).delete()
+    session.commit()
+    body = {
+        "frame_idx": 0,
+        "points": {
+            "corner_bl": [20, 230],
+            "corner_br": [300, 230],
+            "corner_tl": [80, 60],
+            "corner_tr": [240, 60],
+        },
+        "width": 320,
+        "height": 240,
+    }
+
+    def jobs() -> list[str]:
+        return sorted(job.kind for job in session.scalars(select(Job)))
+
+    url = f"/api/videos/{video_id}/calibration"
+    assert client.put(url, json=body).status_code == 200
+    session.refresh(video)
+    assert video.status == "processed"
+    assert jobs() == ["postprocess", "stats"]
+    session.query(Job).delete()
+    session.commit()
+    assert client.put(url, json=body).status_code == 200
+    assert jobs() == []  # nothing changed
+
+    # Copy to a video with twice the resolution, then to one with another shape.
+    # DE: Kopie auf ein Video mit doppelter Auflösung, dann auf eines mit anderem Format.
+    other_id = _second_video(api, event_id, sample_video)
+    copy_url = f"/api/videos/{other_id}/calibration/copy-from/{video_id}"
+    other = session.get(Video, other_id)
+    other.width, other.height = 640, 480
+    session.commit()
+    copied = client.post(copy_url)
+    assert copied.status_code == 200, copied.text
+    assert copied.json()["points"]["corner_br"] == [600, 460]
+    other.width = 480
+    session.commit()
+    assert client.post(copy_url).status_code == 409
+
+
+def test_export_lists_who_stood_where(api, sample_video) -> None:
+    from openpyxl import load_workbook
+
+    client = api.client
+    event_id, video_id = _seed(api, sample_video)
+    client.post(f"/api/videos/{video_id}/rallies", json={"frame_start": 2, "frame_end": 90})
+    exported = client.get(f"/api/events/{event_id}/export.xlsx")
+    sheet = load_workbook(io.BytesIO(exported.content))["Розстановка"]
+    rows = [[cell.value for cell in row] for row in sheet.iter_rows()]
+    assert rows[0] == ["№ розіграшу", "команда", "гравець", "зона", "x, м", "y, м"]
+    assert [[r[0], *r[2:]] for r in rows[1:]] == [[1, "#1", 3, 4.5, 9]]

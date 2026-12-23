@@ -6,15 +6,24 @@ DE: Excel-Export (SPEC §5.11) über openpyxl.
 from __future__ import annotations
 
 import io
+from collections import defaultdict
 
+import pyarrow.parquet as pq
 from openpyxl import Workbook
 from openpyxl.styles import Font
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from volleytrack.core.storage import Storage
+from volleytrack.cv.stats import zone
 from volleytrack.db.models import Team, User
+from volleytrack.db.repositories import videos as videos_repo
+from volleytrack.services import identities as identities_service
 from volleytrack.services import stats as stats_service
+from volleytrack.services import track_edits as track_edits_service
+
+EVENT_KINDS = {"match": "матч", "training": "тренування"}
+SOURCES = {"manual": "вручну", "auto": "автоматично"}
 
 
 def export_event_xlsx(db: Session, user: User, storage: Storage, event_id: str) -> bytes | None:
@@ -41,7 +50,7 @@ def export_event_xlsx(db: Session, user: User, storage: Storage, event_id: str) 
     sheet.title = "Подія"
     sheet.append(["Назва", event.title])
     sheet.append(["Дата", str(event.date or "")])
-    sheet.append(["Тип", event.kind])
+    sheet.append(["Тип", EVENT_KINDS.get(event.kind, event.kind)])
     team_a = team_names.get(score.get("team_a_id") or "", "")
     team_b = team_names.get(score.get("team_b_id") or "", "")
     sheet.append(["Команди", f"{team_a} — {team_b}" if team_a or team_b else ""])
@@ -57,18 +66,18 @@ def export_event_xlsx(db: Session, user: User, storage: Storage, event_id: str) 
         "гравець",
         "команда",
         "номер",
-        "visible_min",
-        "distance_m",
-        "distance_per_min",
-        "avg_kmh",
-        "max_kmh",
-        "sprints",
-        "z1",
-        "z2",
-        "z3",
-        "z4",
-        "z5",
-        "z6",
+        "у кадрі, хв",
+        "дистанція, м",
+        "м за хвилину",
+        "середня, км/год",
+        "макс., км/год",
+        "спринти",
+        "зона 1, %",
+        "зона 2, %",
+        "зона 3, %",
+        "зона 4, %",
+        "зона 5, %",
+        "зона 6, %",
     ]
     ws.append(headers)
     for cell in ws[1]:
@@ -96,7 +105,18 @@ def export_event_xlsx(db: Session, user: User, storage: Storage, event_id: str) 
     # Sheet 3 — Розіграші
     ws = workbook.create_sheet("Розіграші")
     ws.append(
-        ["№", "відео", "start", "end", "duration_s", "подає", "сет", "очко", "рахунок", "джерело"]
+        [
+            "№",
+            "відео",
+            "початок",
+            "кінець",
+            "тривалість, с",
+            "подає",
+            "сет",
+            "очко",
+            "рахунок",
+            "джерело",
+        ]
     )
     for cell in ws[1]:
         cell.font = bold
@@ -116,13 +136,18 @@ def export_event_xlsx(db: Session, user: User, storage: Storage, event_id: str) 
                 rally.get("set_no"),
                 team_names.get(rally.get("point_team_id") or "", ""),
                 _score_text(rally),
-                rally.get("point_source") or "",
+                SOURCES.get(rally.get("point_source") or "", ""),
             ]
         )
 
-    # Sheet 4 — Розстановка (empty in v1 until assignment)
+    # Sheet 4 — Розстановка: who stood where when each rally started
     ws = workbook.create_sheet("Розстановка")
-    ws.append(["rally_no", "team", "number", "x_m", "y_m"])
+    ws.append(["№ розіграшу", "команда", "гравець", "зона", "x, м", "y, м"])
+    for cell in ws[1]:
+        cell.font = bold
+    ws.freeze_panes = "A2"
+    for row in _formation_rows(db, user, storage, rallies, team_names):
+        ws.append(row)
 
     # Sheet 5 — Довідка
     ws = workbook.create_sheet("Довідка")
@@ -131,17 +156,59 @@ def export_event_xlsx(db: Session, user: User, storage: Storage, event_id: str) 
         cell.font = bold
     ws.append(["Дистанція", "Сума кроків за валідні видимі семпли (м)"])
     ws.append(["Макс. швидкість", "Максимум швидкості, усередненої вікном 0.5 с (м/с)"])
+    ws.append(["Розстановка", "Позиції на початку розіграшу; x — ширина 0–9 м, y — довжина 0–18 м"])
     ws.append(
         [
             "Рахунок",
             "Після розіграшу; сет до 25 (5-й до 15) з перевагою 2 очки. "
-            "Джерело очка: manual (вручну) або auto (автоматично)",
+            "Джерело очка: вручну або автоматично (за мʼячем)",
         ]
     )
 
     buffer = io.BytesIO()
     workbook.save(buffer)
     return buffer.getvalue()
+
+
+def _formation_rows(
+    db: Session, user: User, storage: Storage, rallies: list[dict], team_names: dict[str, str]
+) -> list[list]:
+    """Rows ``[rally no, team, player, zone, x, y]`` for the start frame of every rally.
+
+    DE: Zeilen für den Start-Frame jedes Ballwechsels.
+    """
+    starts: dict[str, dict[int, list[int]]] = defaultdict(lambda: defaultdict(list))
+    for no, rally in enumerate(rallies, start=1):
+        starts[rally["video_id"]][int(rally["frame_start"])].append(no)
+
+    rows: list[list] = []
+    for video_id, by_frame in starts.items():
+        video = videos_repo.get_video(db, user.id, video_id)
+        path = storage.path_for(f"{video.storage_dir}/positions.parquet") if video else None
+        if video is None or path is None or not path.exists():
+            continue
+        info = identities_service.track_info(db, storage, video)
+        edits = track_edits_service.non_undone_edits(db, video.id)
+        for p in pq.read_table(path, filters=[("frame_idx", "in", list(by_frame))]).to_pylist():
+            track_no = identities_service.resolve_track_no(str(p["track_id"]), edits)
+            meta = info.get(track_no, {}) if track_no is not None else {}
+            if not p["visible"] or meta.get("player") is False:
+                continue
+            number = meta.get("number")
+            label = f"№{number}" if number is not None else meta.get("label", f"#{p['track_id']}")
+            x_m, y_m = float(p["x_m"]), float(p["y_m"])
+            rows += [
+                [
+                    no,
+                    team_names.get(meta.get("team_id") or "", ""),
+                    label,
+                    zone(x_m, y_m),
+                    round(x_m, 2),
+                    round(y_m, 2),
+                ]
+                for no in by_frame[int(p["frame_idx"])]
+            ]
+    return sorted(rows, key=lambda r: (r[0], r[1], r[3]))
 
 
 def _score_text(rally: dict) -> str:

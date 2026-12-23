@@ -52,8 +52,12 @@ def overlay(
     if not path.exists():
         return None
     fps = video.fps or 25.0
+    columns = ["frame_idx", "t_s", "track_no", "x1", "y1", "x2", "y2", "conf"]
+    if keypoints and "kp" in pq.read_schema(path).names:
+        columns.append("kp")
     table = pq.read_table(
         path,
+        columns=columns,
         filters=[
             ("t_s", ">=", from_s - OVERLAY_MAX_GAP_S),
             ("t_s", "<=", to_s + OVERLAY_MAX_GAP_S),
@@ -143,14 +147,16 @@ def positions_window(
     path = storage.path_for(f"{video.storage_dir}/positions.parquet")
     if not path.exists():
         return None
-    rows = pq.read_table(path).to_pylist()
+    table = pq.read_table(
+        path,
+        columns=["frame_idx", "track_id", "x_m", "y_m"],
+        filters=[("t_s", ">=", from_s), ("t_s", "<=", to_s)],
+    )
     frames: dict[int, list] = defaultdict(list)
-    for row in rows:
-        t = float(row["t_s"])
-        if from_s <= t <= to_s:
-            frames[int(row["frame_idx"])].append(
-                [row["track_id"], float(row["x_m"]), float(row["y_m"])]
-            )
+    for row in table.to_pylist():
+        frames[int(row["frame_idx"])].append(
+            [row["track_id"], float(row["x_m"]), float(row["y_m"])]
+        )
     # Display info per positions track id (merged "m3" and split "12a" resolve to the
     # raw track behind them), so the minimap can label and assign circles.
     # DE: Anzeige-Infos je Positions-Track-ID (für Beschriftung und Zuordnung im Minimap).
@@ -219,7 +225,11 @@ def track_thumb(
     # Read only this track's rows instead of the whole table.
     # DE: Nur die Zeilen dieses Tracks lesen statt der ganzen Tabelle.
     state = replay(edits or [])
-    table = pq.read_table(track_path, filters=[("track_no", "in", state.raw_sources(track_no))])
+    table = pq.read_table(
+        track_path,
+        columns=["frame_idx", "track_no", "x1", "y1", "x2", "y2"],
+        filters=[("track_no", "in", state.raw_sources(track_no))],
+    )
     rows = [r for r in state.renumber(table.to_pylist()) if r["track_no"] == track_no]
     if not rows:
         return None

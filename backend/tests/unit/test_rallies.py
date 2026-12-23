@@ -70,3 +70,25 @@ def test_activity_ignores_people_beside_the_court() -> None:
             )  # fmt: skip
     activity = activity_signal(positions, fps=10.0, smooth_s=0.0)
     assert all(value == 2.0 for value in activity.values())
+
+
+def test_activity_of_a_clip_shorter_than_the_window() -> None:
+    # Regression: np.convolve returned more values than frames and stats crashed.
+    # DE: Regression: np.convolve lieferte mehr Werte als Frames, die Statistik stürzte ab.
+    positions = [
+        {"frame_idx": f, "visible": True, "speed_mps": 2.0, "x_m": 4.0, "y_m": 4.0}
+        for f in range(10)
+    ]
+    signal = activity_signal(positions, fps=25.0)
+    assert list(signal) == list(range(10))
+    # No dip at the start and end of the video either.
+    # DE: Auch kein Abfall an Anfang und Ende des Videos.
+    assert min(signal.values()) == max(signal.values()) == 2.0
+
+
+def test_rally_does_not_run_across_frames_without_players() -> None:
+    # 20 s without anyone visible (camera moved) between two rallies.
+    # DE: 20 s ohne sichtbare Spieler (Kamera bewegt) zwischen zwei Ballwechseln.
+    activity = _activity([(0, 50, 2.0), (250, 300, 2.0)])
+    rallies = detect_rallies(activity, fps=10.0)
+    assert [(r.frame_start, r.frame_end) for r in rallies] == [(0, 49), (250, 299)]

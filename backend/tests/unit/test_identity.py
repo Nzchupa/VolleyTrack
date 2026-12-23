@@ -166,3 +166,30 @@ def test_clicked_players_never_share_a_slot() -> None:
     # Capacity 1 keeps one slot; both clicked, so the overflow one is dropped, never merged.
     # DE: Kapazität 1 behält einen Slot; der überzählige fällt weg, wird nie verschmolzen.
     assert len(set(pinned.values())) == 1 and len(pinned) == 1
+
+
+def test_slots_do_not_run_into_a_dead_end() -> None:
+    # Regression: two slots, never more than two people at once. Joining the closest pair
+    # first (1 and 3) left 2 and 4 with nowhere to go, and a real player lost their slot.
+    # DE: Regression: zwei Slots, nie mehr als zwei Personen gleichzeitig. Das nächste Paar
+    # (1 und 3) zuerst zu verbinden nahm einem echten Spieler den Slot.
+    def tracklet(no: int, start: float, end: float, x: float) -> Tracklet:
+        return Tracklet(no, "t", start, end, (x, 3.0), (x, 3.0), court_s=end - start)
+
+    tracklets = [
+        tracklet(1, 0, 20, 1.0),
+        tracklet(2, 0, 50, 8.0),
+        tracklet(3, 70, 100, 1.0),
+        tracklet(4, 35, 85, 5.0),
+    ]
+    slots = stitch_identities(tracklets, group_labels={"t": "A"}, capacity={"t": 2})
+    assert slots == {1: "A1", 4: "A1", 2: "A2", 3: "A2"}
+
+
+def test_a_visitor_gets_no_slot_when_all_are_taken() -> None:
+    def tracklet(no: int, start: float, end: float, court_s: float) -> Tracklet:
+        return Tracklet(no, "t", start, end, (no, 3.0), (no, 3.0), court_s=court_s)
+
+    tracklets = [tracklet(1, 0, 60, 60), tracklet(2, 0, 60, 60), tracklet(3, 10, 30, 2)]
+    slots = stitch_identities(tracklets, group_labels={"t": "A"}, capacity={"t": 2})
+    assert slots == {1: "A1", 2: "A2"}

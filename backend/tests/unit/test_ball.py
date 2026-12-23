@@ -252,3 +252,49 @@ def test_no_parabola_across_a_hit() -> None:
     rows += [_box(f, *_flight(f)) for f in range(68, 85)]
     frames = {r["frame_idx"] for r in build_ball_track(rows, fps=FPS, width_px=WIDTH)}
     assert not frames & set(range(53, 68))
+
+
+def test_landing_is_where_the_ball_touches_the_floor() -> None:
+    # A camera 3 m high, 6 m behind the end line, looking down the court. The ball lies on
+    # the floor; the tracker reports its centre.
+    # DE: Kamera 3 m hoch, 6 m hinter der Grundlinie. Der Ball liegt auf dem Boden; der
+    # Tracker meldet seinen Mittelpunkt.
+    from volleytrack.cv.ball import BALL_RADIUS_M, _floor_contact
+
+    f, pitch = 1000.0, np.deg2rad(15.0)
+    view = np.array(
+        [[1, 0, 0], [0, -np.sin(pitch), -np.cos(pitch)], [0, np.cos(pitch), -np.sin(pitch)]]
+    )
+    camera = np.array([[f, 0, 960.0], [0, f, 540.0], [0, 0, 1.0]]) @ view
+    centre = np.array([4.5, -6.0, 3.0])
+    homography = np.linalg.inv(np.column_stack([camera[:, 0], camera[:, 1], -camera @ centre]))
+    for x, y in ((2.0, 0.1), (8.0, 12.0)):
+        p = camera @ (np.array([x, y, BALL_RADIUS_M]) - centre)
+        ball = p[:2] / p[2]
+        found = _floor_contact(homography, *ball)
+        assert np.hypot(found[0] - x, found[1] - y) < 0.12
+        raw = np.append(ball, 1.0) @ homography.T
+        assert abs(raw[1] / raw[2] - y) > 0.2  # what was reported before
+
+
+def test_known_landing_is_not_searched_again() -> None:
+    # A dig at frame 40 and the floor at 60: from the end moved to the landing, the dig
+    # would come first.
+    # DE: Abwehr bei Frame 40, Boden bei 60: vom verschobenen Ende aus käme die Abwehr zuerst.
+    ball = [
+        {
+            "frame_idx": f,
+            "x_px": 300.0,
+            "y_px": 200.0 - 6 * abs(f - 40 if f < 50 else f - 60),
+            "interpolated": False,
+        }
+        for f in range(20, 75)
+    ]
+    hint = rally_hint(20, 72, ball, fps=FPS, homography=None, landing_frame=60)
+    assert (hint["end_frame"], hint["confidence"]) == (60, "high")
+
+
+def test_rallies_do_not_overlap() -> None:
+    from volleytrack.cv.ball import separate_rallies
+
+    assert separate_rallies([(300, 500), (0, 310)]) == [(0, 310), (311, 500)]

@@ -10,7 +10,6 @@ from pathlib import Path
 from typing import Annotated
 
 import numpy as np
-import pyarrow.parquet as pq
 import typer
 
 from volleytrack.cv import ball as ball_cv
@@ -31,6 +30,7 @@ from volleytrack.cv.postprocess import (
 )
 from volleytrack.cv.rallies import activity_signal, detect_rallies
 from volleytrack.cv.render import debug_render as _render_tracks
+from volleytrack.cv.rows import Rows
 from volleytrack.cv.stats import compute_stats, heatmap, render_heatmap, serve_formation
 from volleytrack.cv.track import track_video
 
@@ -169,11 +169,11 @@ def postprocess(
     homography = np.array(calibration["homography"])
     polygon = np.array(calibration["visible_polygon"], dtype=np.float32)
 
-    rows = pq.read_table(tracks_path).to_pylist()
+    rows = Rows.read(tracks_path)
     edits = json.loads(edits_path.read_text()) if edits_path else []
     state = replay(edits)
     filtered = filter_tracks(
-        state.renumber(rows), homography=homography, fps=fps, force_keep=state.kept
+        state.renumbered(rows), homography=homography, fps=fps, force_keep=state.kept
     )
     edited = apply_edits(filtered.kept_rows, edits)
     positions = compute_positions(edited, homography=homography, visible_polygon=polygon, fps=fps)
@@ -194,17 +194,14 @@ def stats(
     ] = None,
 ) -> None:
     """Compute player stats, rallies and serve formation → stats.json (SPEC §5.9)."""
-    positions = pq.read_table(positions_path).to_pylist()
+    positions = Rows.read(positions_path)
     rallies = detect_rallies(activity_signal(positions, fps=fps), fps=fps)
     result = compute_stats(positions, fps=fps)
     result["rallies"] = [{"frame_start": r.frame_start, "frame_end": r.frame_end} for r in rallies]
     result["serve_formation"] = serve_formation(positions, rallies, fps=fps)
 
     if heatmap_dir:
-        by_track: dict[str, list[dict]] = {}
-        for position in positions:
-            by_track.setdefault(position["track_id"], []).append(position)
-        for track_id, track_positions in by_track.items():
+        for track_id, track_positions in positions.groups("track_id").items():
             render_heatmap(heatmap(track_positions), heatmap_dir / f"{track_id}.png")
 
     output.write_text(json.dumps(result, indent=2, default=str))

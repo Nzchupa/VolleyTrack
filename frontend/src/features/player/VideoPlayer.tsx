@@ -17,11 +17,8 @@ import {
   type BallIndex,
   type OverlayIndex,
 } from './overlayFrames'
+import { PREFETCH_LEAD_S, WINDOW_S, WINDOW_STALE_MS } from './windows'
 
-const WINDOW_S = 20
-// Start loading the next window this long before playback reaches it.
-// DE: Das nächste Fenster so lange vorher laden, bevor die Wiedergabe es erreicht.
-const PREFETCH_LEAD_S = 5
 // Frames of ball trail drawn behind the ball (~0.3 s at 30 fps).
 // DE: Frames der Ballspur hinter dem Ball (~0,3 s bei 30 fps).
 const BALL_TRAIL_FRAMES = 10
@@ -74,6 +71,7 @@ export function VideoPlayer({
   const overlayQuery = (start: number) => ({
     queryKey: ['overlay', videoId, start, showSkeletons, allPeople],
     queryFn: () => overlayApi.get(videoId, start, start + WINDOW_S, showSkeletons, allPeople),
+    staleTime: WINDOW_STALE_MS,
   })
   const overlay = useQuery(overlayQuery(windowStart))
 

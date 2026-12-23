@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from volleytrack.api import schemas
 from volleytrack.core.auth import get_current_user
+from volleytrack.core.storage import Storage, get_storage
 from volleytrack.db.models import User
 from volleytrack.db.repositories import videos as videos_repo
 from volleytrack.db.session import get_db
@@ -21,6 +22,7 @@ router = APIRouter(tags=["calibration"])
 
 Db = Annotated[Session, Depends(get_db)]
 CurrentUser = Annotated[User, Depends(get_current_user)]
+StorageDep = Annotated[Storage, Depends(get_storage)]
 
 
 @router.get("/videos/{video_id}/calibration", response_model=schemas.CalibrationOut)
@@ -33,11 +35,16 @@ def get_calibration(video_id: str, db: Db, user: CurrentUser):
 
 @router.put("/videos/{video_id}/calibration", response_model=schemas.CalibrationOut)
 def save_calibration(
-    video_id: str, payload: schemas.CalibrationSaveRequest, db: Db, user: CurrentUser
+    video_id: str,
+    payload: schemas.CalibrationSaveRequest,
+    db: Db,
+    user: CurrentUser,
+    storage: StorageDep,
 ):
     calibration = calibration_service.save_calibration(
         db,
         user,
+        storage,
         video_id=video_id,
         frame_idx=payload.frame_idx,
         points=payload.points,
@@ -65,10 +72,12 @@ def preview_calibration(
     "/videos/{video_id}/calibration/copy-from/{other_video_id}",
     response_model=schemas.CalibrationOut,
 )
-def copy_calibration(video_id: str, other_video_id: str, db: Db, user: CurrentUser):
+def copy_calibration(
+    video_id: str, other_video_id: str, db: Db, user: CurrentUser, storage: StorageDep
+):
     try:
         calibration = calibration_service.copy_calibration(
-            db, user, video_id=video_id, other_video_id=other_video_id
+            db, user, storage, video_id=video_id, other_video_id=other_video_id
         )
     except ValueError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc

@@ -31,7 +31,7 @@ def test_apply_edits_merge() -> None:
     edited = apply_edits(rows, [{"op": "merge", "track_nos": [1, 2]}])
     assert len(edited) == 20
     assert {row["track_id"] for row in edited} == {"1"}
-    assert "track_no" not in edited[0]
+    assert {row["track_no"] for row in edited} == {1}
     assert rows[10]["track_no"] == 2  # the raw rows stay as they are
 
 
@@ -52,7 +52,7 @@ def test_filter_keeps_tracks_the_owner_touched() -> None:
 
 def test_apply_edits_delete_and_restore() -> None:
     rows = [_row(1, i, 10, 10, 50, 100) for i in range(10)]
-    assert apply_edits(rows, [{"op": "delete", "track_no": 1}]) == []
+    assert len(apply_edits(rows, [{"op": "delete", "track_no": 1}])) == 0
     assert (
         len(apply_edits(rows, [{"op": "delete", "track_no": 1}, {"op": "restore", "track_no": 1}]))
         == 10
@@ -64,7 +64,7 @@ def test_filter_tracks_drops_out_of_play() -> None:
     # bottom-centre at (30, 10) is far outside the play area.
     rows = [_row(1, i, 25, 5, 35, 10) for i in range(30)]
     result = filter_tracks(rows, homography=np.eye(3), fps=25.0)
-    assert result.kept_rows == []
+    assert len(result.kept_rows) == 0
 
 
 def test_in_play_area_boundaries() -> None:

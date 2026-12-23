@@ -317,3 +317,44 @@ cd ../frontend && pnpm lint && pnpm typecheck && pnpm test && pnpm build        
 - Give a player a number, press "Обробити": the number is on the same person, the "Трекінг" line in
   the queue ends with "edits kept 1/1".
 - Delete an auto rally, make any track edit, wait for the queue: the rally stays deleted.
+
+## Code review 2026-12-22, package C: wrong numbers
+
+- Events with several videos: zones are weighted by time over all videos, "Порівняння" uses all
+  videos of an event (it kept the last one), the heatmap covers all tracks and videos of a player.
+- Two tracks on one player no longer count time and distance twice; two short runs with a gap
+  between are not one sprint.
+- Calibration: one misplaced point of five or more no longer bends the court (threshold was 3 m
+  instead of pixels). A new calibration recomputes a processed video by itself; a copied one is
+  scaled to the video's resolution.
+- Camera motion is also checked before the calibration frame; a covered or turned camera counts.
+- Rallies: none runs through seconds without visible players, none overlap; clips shorter than 1 s
+  no longer crash the stats. Landing point is where the ball touches the floor, not its centre.
+- Videos keep upload order and can be moved (all had index 0); track edits work after "Видалити медіа".
+- Excel: "Розстановка" is filled, all headers are Ukrainian. Compare chart: no point for a match the
+  player missed (was 0 m).
+
+### How to verify
+- After any track edit or a new "Обробити": compare a player's distance and zones before and after.
+- Event with two videos: the player's minutes in "Гравці" are the sum of both.
+
+## Code review 2026-12-22, package D: matches of 1–2 hours
+
+- Memory: tracks, positions and ball candidates are read as columns (`cv/rows.py`) instead of one
+  Python dict per row. Synthetic 2-hour match (2.4 M boxes, 14 people), all CPU steps after
+  detection: 2.3 GB peak and about 32 s. The old code took 1.1 GB for a 10-minute one, growing with
+  length. Same statistics as before on that 10-minute match.
+- MP4 export keeps about a minute of overlay in memory instead of the whole match.
+- Slots A1–B6: joining the closest tracks first could end with no slot free for a real player; such
+  teams are now also filled in order of appearance, and the better result counts.
+- Minimap reads only the seconds it shows and loads the next piece ahead; `positions.parquet` is
+  sorted by frame. The overlay no longer asks for the next piece on every time update.
+- Postprocess commits before each slow step, so saving in the app no longer waits for it.
+- Transcoding and tracking show progress and can be cancelled; files appear only when complete.
+- Upload: progress stays when leaving the page, "Скасувати", warning before closing the tab; a
+  failed upload leaves no file behind.
+
+### How to verify
+- "Обробити" a long video, meanwhile save something in "Команди": it saves at once.
+- "Черга" → cancel a running "Проксі": it stops within seconds, "Повторити" works.
+- Start an upload, open "Події" and come back: the progress is still there.

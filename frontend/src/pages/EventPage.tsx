@@ -18,6 +18,7 @@ import { RalliesTab } from '@/features/analysis/RalliesTab'
 import { CloudConfirmDialog } from '@/features/cloud/CloudConfirmDialog'
 import { ProcessingRing } from '@/features/jobs/ProcessingRing'
 import { PlayerView } from '@/features/player/PlayerView'
+import { startUpload, useUpload } from '@/features/upload/uploads'
 import { downloadExport, eventsApi, jobsApi, settingsApi, videosApi, type Video } from '@/lib/api'
 
 export default function EventPage() {
@@ -114,8 +115,7 @@ function VideoTab({ eventId }: { eventId: string }) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const fileRef = useRef<HTMLInputElement>(null)
-  const [uploading, setUploading] = useState(false)
-  const [progress, setProgress] = useState(0)
+  const uploading = useUpload(eventId)
   const [selectedVideoId, setSelectedVideoId] = useState<string | null>(null)
   const [preset, setPreset] = useState('balanced')
   // A cloud run costs money: it starts only after the estimate dialog (D39).
@@ -173,21 +173,17 @@ function VideoTab({ eventId }: { eventId: string }) {
   }, [settings.data])
 
   const upload = useMutation({
-    mutationFn: (file: File) => {
-      setUploading(true)
-      setProgress(0)
-      return videosApi.upload(eventId, file, setProgress)
-    },
-    onSuccess: () => {
+    mutationFn: (file: File) => startUpload(eventId, file),
+    onSuccess: (video) => {
+      if (!video) {
+        toast.info(t('event.uploadCancelled'))
+        return
+      }
       queryClient.invalidateQueries({ queryKey: ['videos', eventId] })
       queryClient.invalidateQueries({ queryKey: ['jobs'] })
-      setUploading(false)
       toast.success(t('common.saved'))
     },
-    onError: (error) => {
-      setUploading(false)
-      toast.error(error.message)
-    },
+    onError: (error) => toast.error(error.message),
   })
 
   const remove = useMutation({
@@ -241,6 +237,19 @@ function VideoTab({ eventId }: { eventId: string }) {
     }
   }
 
+  const reorder = useMutation({
+    mutationFn: (changes: { id: string; position: number }[]) =>
+      Promise.all(changes.map(({ id, position }) => videosApi.update(id, position))),
+    onError: (error) => toast.error(error.message),
+    // The order decides the score and the rally list too.
+    // DE: Die Reihenfolge bestimmt auch Spielstand und Ballwechselliste.
+    onSettled: () => {
+      for (const key of ['videos', 'score', 'event-stats']) {
+        void queryClient.invalidateQueries({ queryKey: [key, eventId] })
+      }
+    },
+  })
+
   function move(video: Video, direction: -1 | 1) {
     const list = videos.data ?? []
     const index = list.findIndex((item) => item.id === video.id)
@@ -248,16 +257,23 @@ function VideoTab({ eventId }: { eventId: string }) {
     if (!other) {
       return
     }
-    Promise.all([
-      videosApi.update(video.id, other.order_index),
-      videosApi.update(other.id, video.order_index),
-    ]).then(() => queryClient.invalidateQueries({ queryKey: ['videos', eventId] }))
+    // Number the whole list: videos uploaded by older versions all had the index 0.
+    // DE: Ganze Liste nummerieren: Videos älterer Versionen hatten alle den Index 0.
+    const order = [...list]
+    order[index] = other
+    order[index + direction] = video
+    reorder.mutate(
+      order
+        .map((item, position) => ({ item, position }))
+        .filter(({ item, position }) => item.order_index !== position)
+        .map(({ item, position }) => ({ id: item.id, position })),
+    )
   }
 
   return (
     <div className="mt-4 space-y-4">
       <div className="flex items-center gap-2">
-        <Button onClick={() => fileRef.current?.click()}>
+        <Button disabled={uploading !== undefined} onClick={() => fileRef.current?.click()}>
           <Upload size={16} />
           {t('event.upload')}
         </Button>
@@ -295,7 +311,23 @@ function VideoTab({ eventId }: { eventId: string }) {
         }}
       />
 
-      {uploading && <Progress value={progress} />}
+      {uploading && (
+        <div className="space-y-2 rounded-lg border border-border bg-card p-3">
+          <div className="flex items-center gap-3 text-sm">
+            <span className="min-w-0 flex-1 truncate">{uploading.name}</span>
+            <span className="text-muted-foreground">
+              {uploading.progress < 100
+                ? `${Math.floor(uploading.progress)} %`
+                : t('event.uploadStoring')}
+            </span>
+            <Button size="sm" variant="outline" onClick={uploading.cancel}>
+              {t('common.cancel')}
+            </Button>
+          </div>
+          <Progress value={uploading.progress} />
+          <p className="text-xs text-muted-foreground">{t('event.uploadHint')}</p>
+        </div>
+      )}
 
       {videos.data && videos.data.length > 0 ? (
         <div className="space-y-2">
@@ -309,7 +341,7 @@ function VideoTab({ eventId }: { eventId: string }) {
                 <div className="flex flex-col">
                   <button
                     type="button"
-                    disabled={index === 0}
+                    disabled={index === 0 || reorder.isPending}
                     onClick={() => move(video, -1)}
                     className="rounded p-0.5 hover:bg-accent disabled:opacity-30"
                     aria-label={t('event.moveUp')}
@@ -318,7 +350,7 @@ function VideoTab({ eventId }: { eventId: string }) {
                   </button>
                   <button
                     type="button"
-                    disabled={index === list.length - 1}
+                    disabled={index === list.length - 1 || reorder.isPending}
                     onClick={() => move(video, 1)}
                     className="rounded p-0.5 hover:bg-accent disabled:opacity-30"
                     aria-label={t('event.moveDown')}

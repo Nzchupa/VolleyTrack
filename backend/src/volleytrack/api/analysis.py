@@ -128,9 +128,8 @@ def video_heatmap(video_id: str, track_id: str, db: Db, user: CurrentUser, stora
     positions_path = storage.path_for(f"{video.storage_dir}/positions.parquet")
     if not positions_path.exists():
         raise HTTPException(status.HTTP_404_NOT_FOUND, "positions not ready")
-    rows = pq.read_table(positions_path).to_pylist()
-    track_rows = [row for row in rows if row["track_id"] == track_id]
-    return {"heatmap": compute_heatmap(track_rows).tolist()}
+    rows = pq.read_table(positions_path, filters=[("track_id", "==", track_id)]).to_pylist()
+    return {"heatmap": compute_heatmap(rows).tolist()}
 
 
 @router.get("/tracks/{track_id}/thumb")

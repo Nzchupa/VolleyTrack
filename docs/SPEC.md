@@ -146,7 +146,10 @@ A video goes through jobs in order: `proxy → (user calibrates) → detect → 
 - Named court points (catalog): 4 corners, 4 attack-line × sideline intersections (`y = 6`, `y = 12`),
   2 centre-line × sideline intersections (`y = 9`), and the 2 net-post floor points are **not** used
   (posts stand off-court). User places **≥ 4** points; more is better.
-- Homography by `cv2.findHomography(..., RANSAC, 3.0)` when ≥ 5 points, plain DLT for 4.
+- Homography with RANSAC when ≥ 5 points, plain DLT for 4. Fitted court → image, so the outlier
+  threshold is in pixels: 1 % of the court's size in the picture, at least 3 px.
+- Calibrating a processed video again keeps its results on screen and recomputes positions and stats.
+  A copied calibration is scaled to the target's resolution (refused for another aspect ratio).
 - Store `reprojection_error_px` (mean). UI warns if > 8 px.
 - Validation: draw all court lines projected onto the frame; user confirms visually.
 - Visible polygon: project the image rectangle (shrunk by 2 % margin) to court metres via H⁻¹, clip to
@@ -155,9 +158,10 @@ A video goes through jobs in order: `proxy → (user calibrates) → detect → 
 - "Copy calibration from previous video of this event" button (then re-validate on this video's frame).
 
 ### 5.3 Camera motion check
-- After calibration, sample one frame every 2 s. Match ORB features (masking out person boxes once
+- Sample the whole video, one frame every 2 s, also before the calibration frame. Match ORB features (masking out person boxes once
   detections exist; before that, mask the court interior) to the calibration frame; estimate a
   similarity transform; `shift_px` = median keypoint displacement.
+- A sample that cannot be matched at all (camera turned away, lens covered) counts as moved.
 - Segments where `shift_px > 6` for ≥ 2 consecutive samples are stored in `camera_motion`.
 - v1: warn in UI, mark stats from those segments as unreliable (excluded from aggregates by default,
   toggle to include). Compensation is v2.
@@ -383,7 +387,8 @@ Result: `positions.parquet`.
   and B it lists the rallies with `needs_teams = true`.
 
 ### 5.9 Statistics (definitions — use exactly these)
-All per final Player (team + number) and also per unassigned track.
+All per final Player (team + number) and also per unassigned track. One sample per player and frame,
+also when several of their tracks overlap; max speed and sprints within unbroken stretches only.
 - **Visible time** `visible_s`: time with valid, visible samples.
 - **Distance** `distance_m`: sum of step lengths over valid visible samples.
 - **Distance per minute** `distance_per_min = distance_m / (visible_s / 60)` — used for comparisons.
@@ -417,7 +422,7 @@ Sheets (Ukrainian headers, bold, frozen first row, number formats, column widths
    zone 1–6 %.
 3. `Розіграші` — no., video, start (mm:ss), end, duration s, serving team, set, point winner,
    score after, point source.
-4. `Розстановка` — rally no., team, number, x_m, y_m at rally start.
+4. `Розстановка` — rally no., team, player, zone, x, y at rally start.
 5. `Довідка` — definitions from §5.9 in Ukrainian.
 
 ### 5.12 Rendered MP4 export (D33)

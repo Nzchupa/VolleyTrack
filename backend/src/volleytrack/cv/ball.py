@@ -25,6 +25,7 @@ from scipy.signal import savgol_filter
 
 from volleytrack.cv.detect import Detections
 from volleytrack.cv.geometry import COURT_LENGTH_M, COURT_WIDTH_M, NET_Y_M, project_points
+from volleytrack.cv.rows import Rows, write_parquet
 
 # COCO class id of "sports ball" in the stock YOLO weights.
 # DE: COCO-Klassen-ID von "sports ball" in den Standard-YOLO-Gewichten.
@@ -180,17 +181,15 @@ class BallTrackParams:
     smooth_window: int = 5
 
 
-def read_candidates(detections_dir: Path) -> list[dict]:
+def read_candidates(detections_dir: Path) -> Rows:
     """All raw ball candidates of a pass (rows of the detection Parquet schema)."""
-    parts = sorted(detections_dir.glob("part-*.parquet"))
-    rows: list[dict] = []
-    for part in parts:
-        rows.extend(pq.read_table(part).to_pylist())
-    return rows
+    names = ["frame_idx", "t_s", "x1", "y1", "x2", "y2", "conf"]
+    parts = [Rows.read(part, names) for part in sorted(detections_dir.glob("part-*.parquet"))]
+    return Rows.concat(parts, names)
 
 
 def _candidate_arrays(
-    rows: list[dict],
+    rows: Rows,
     width_px: float,
     params: BallTrackParams,
     roi: np.ndarray | None = None,
@@ -210,13 +209,12 @@ def _candidate_arrays(
     roi_contour = None if roi is None else np.asarray(roi, dtype=np.float32).reshape(-1, 1, 2)
     max_size = params.max_size_frac * width_px
     by_frame: dict[int, list[list[float]]] = defaultdict(list)
-    for row in rows:
-        w = float(row["x2"]) - float(row["x1"])
-        h = float(row["y2"]) - float(row["y1"])
-        if w <= 0 or h <= 0 or max(w, h) > max_size:
-            continue
-        if max(w, h) / min(w, h) > params.max_aspect:
-            continue
+    if not len(rows):
+        return {}
+    w = rows.column("x2").astype(np.float64) - rows.column("x1")
+    h = rows.column("y2").astype(np.float64) - rows.column("y1")
+    long, short = np.maximum(w, h), np.minimum(w, h)
+    for row in rows.take((short > 0) & (long <= max_size) & (long <= params.max_aspect * short)):
         cx = (float(row["x1"]) + float(row["x2"])) / 2
         cy = (float(row["y1"]) + float(row["y2"])) / 2
         if roi_contour is not None and cv2.pointPolygonTest(roi_contour, (cx, cy), False) < 0:
@@ -420,7 +418,7 @@ def _continues(
 
 
 def build_ball_track(
-    candidates: list[dict],
+    candidates: Rows | list[dict],
     *,
     fps: float,
     width_px: float,
@@ -436,9 +434,12 @@ def build_ball_track(
     DE: Eine Ballposition pro Frame, wo der Ball bekannt ist (erkannt oder interpoliert).
     """
     params = params or BallTrackParams()
+    candidates = Rows.of(candidates)
     times = dict(frame_times or {})
-    for row in candidates:
-        times.setdefault(int(row["frame_idx"]), float(row["t_s"]))
+    if len(candidates):
+        frames, first = np.unique(candidates.column("frame_idx"), return_index=True)
+        seen = zip(frames.tolist(), candidates.column("t_s")[first].tolist(), strict=True)
+        times = {**dict(seen), **times}
 
     cands = _candidate_arrays(candidates, width_px, params, roi, blockers)
     cands = _drop_static(cands, fps, width_px, params)
@@ -602,7 +603,7 @@ def _runs(mask: np.ndarray) -> list[tuple[int, int]]:
 
 def write_ball_track(rows: list[dict], path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    pq.write_table(pa.Table.from_pylist(rows, schema=BALL_TRACK_SCHEMA), path)
+    write_parquet(pa.Table.from_pylist(rows, schema=BALL_TRACK_SCHEMA), path)
 
 
 def read_ball_track(path: Path) -> list[dict]:
@@ -613,6 +614,9 @@ def read_ball_track(path: Path) -> list[dict]:
 # Rally hints
 # DE: Hinweise für Ballwechsel
 # ----------------------------------------------------------------------------------------
+
+
+BALL_RADIUS_M = 0.105
 
 
 @dataclass(frozen=True)
@@ -668,16 +672,19 @@ def _court_status(x_m: float, y_m: float, params: RallyHintParams) -> str | None
 
 
 def team_sides(
-    positions: list[dict], track_teams: dict[str, str], frame_start: int, frame_end: int
+    positions: Rows | list[dict], track_teams: dict[str, str], frame_start: int, frame_end: int
 ) -> dict[str, int]:
     """Court half of each team in a frame range: 0 = ``y_m < 9``, 1 = beyond the net.
 
     DE: Spielfeldhälfte jedes Teams im Frame-Bereich: 0 = ``y_m < 9``, 1 = jenseits des Netzes.
     """
     ys: dict[str, list[float]] = defaultdict(list)
-    for position in positions:
-        frame = int(position["frame_idx"])
-        if frame < frame_start or frame > frame_end or not position.get("visible", True):
+    rows = Rows.of(positions)
+    if not len(rows):
+        return {}
+    frames = rows.column("frame_idx")
+    for position in rows.take((frames >= frame_start) & (frames <= frame_end)):
+        if not position.get("visible", True):
             continue
         team = track_teams.get(str(position["track_id"]))
         if team:
@@ -694,12 +701,15 @@ def rally_hint(
     homography: np.ndarray | None,
     sides: dict[str, int] | None = None,
     params: RallyHintParams | None = None,
+    landing_frame: int | None = None,
 ) -> dict | None:
     """What the ball says about one rally: start/end frames, landing point, winner.
 
     The winner is a hint only: ball in on a side → the other side wins; ball out
     beyond a side → that side wins (the opponent hit it last, block touches aside).
-    ``None`` when the ball is seen in too few frames of the rally.
+    ``None`` when the ball is seen in too few frames of the rally. ``landing_frame`` is a
+    floor bounce found before (the rally end was then moved to it): it is used as it is,
+    since searching again from the moved end could find an earlier touch.
     DE: Was der Ball über einen Ballwechsel sagt. Der Sieger ist nur ein Hinweis:
     Ball im Feld einer Seite → die andere Seite gewinnt; Ball im Aus → diese Seite.
     """
@@ -715,6 +725,8 @@ def rally_hint(
 
     search_from = frame_end - int(round(params.bounce_before_end_s * fps))
     bounces = [b for b in find_bounces(window, fps) if int(b["frame_idx"]) >= search_from]
+    if landing_frame is not None:
+        bounces = [b for b in window if int(b["frame_idx"]) == landing_frame]
     bounce = bounces[0] if bounces else None
     landing = bounce or window[-1]
     hint: dict = {
@@ -730,7 +742,7 @@ def rally_hint(
     }
     if homography is None:
         return hint
-    x_m, y_m = project_points(homography, [[landing["x_px"], landing["y_px"]]])[0]
+    x_m, y_m = _floor_contact(homography, float(landing["x_px"]), float(landing["y_px"]))
     hint["landing_x_m"] = round(float(x_m), 2)
     hint["landing_y_m"] = round(float(y_m), 2)
     if not bounce:
@@ -747,6 +759,42 @@ def rally_hint(
         if len(winners) == 1:
             hint["winner_team_id"] = winners[0]
     return hint
+
+
+def _floor_contact(homography: np.ndarray, x_px: float, y_px: float) -> tuple[float, float]:
+    """Court position where a ball lying at this picture point touches the floor.
+
+    The tracked point is the ball's centre, a radius above the floor. Seen from a low
+    camera that projects up to half a metre too far back, enough to turn "in" into "out".
+    DE: Feldposition, an der ein Ball an diesem Bildpunkt den Boden berührt. Verfolgt wird
+    der Mittelpunkt, einen Radius über dem Boden; bei flacher Kamera läge er zu weit hinten.
+    """
+    x_m, y_m = project_points(homography, [[x_px, y_px]])[0]
+    # Pixels per metre across and along the view: their ratio is the sine of the camera's
+    # downward angle, 1 straight from above, where the centre hides the contact point.
+    # DE: Pixel je Meter quer und längs zur Sicht: ihr Verhältnis ist der Sinus des Winkels.
+    to_image = np.linalg.inv(homography)
+    here = project_points(to_image, [[x_m, y_m], [x_m + 0.1, y_m], [x_m, y_m + 0.1]])
+    across, along = np.linalg.svd((here[1:] - here[0]) / 0.1, compute_uv=False)
+    if not np.isfinite(across) or across <= 0:
+        return float(x_m), float(y_m)
+    drop_px = BALL_RADIUS_M * across * float(np.sqrt(max(0.0, 1.0 - (along / across) ** 2)))
+    x_m, y_m = project_points(homography, [[x_px, y_px + drop_px]])[0]
+    return float(x_m), float(y_m)
+
+
+def separate_rallies(bounds: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Cut overlaps: a rally starts after the previous one (time-ordered bounds) has ended.
+
+    DE: Überlappungen kürzen: ein Ballwechsel beginnt nach dem Ende des vorigen.
+    """
+    out: list[tuple[int, int]] = []
+    for start, end in sorted(bounds):
+        if out and start <= out[-1][1]:
+            start = out[-1][1] + 1
+        if start < end:
+            out.append((start, end))
+    return out
 
 
 def refine_rally_bounds(

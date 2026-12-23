@@ -7,6 +7,7 @@ DE: Tracking: ByteTrack-Lauf über die Detektions-Parts → tracks_raw.parquet.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -16,6 +17,7 @@ import pyarrow.parquet as pq
 
 from volleytrack.cv.anchors import BOOST_WINDOW_S, Anchor, boost_confidences, clicks_by_frame
 from volleytrack.cv.edits import TrackTable
+from volleytrack.cv.rows import ROW_GROUP_SIZE
 
 _SCHEMA = pa.schema(
     [
@@ -86,6 +88,7 @@ def track_video(
     frame_rate: float,
     stride: int = 1,
     anchors: list[Anchor] | None = None,
+    progress_callback: Callable[[int, int], None] | None = None,
 ) -> TrackSummary:
     """Run ByteTrack over detection parts and write ``tracks_raw.parquet``.
 
@@ -101,6 +104,11 @@ def track_video(
     DE: ``anchors`` (angeklickte Spieler) heben die Konfidenz der Box unter dem Klick
     für etwa eine Sekunde an, damit ByteTrack dort einen Track startet. Gespeichert
     wird die Konfidenz des Detektors.
+
+    ``progress_callback(frame, last_frame)`` may raise to stop. Rows are written part by
+    part, so memory does not grow with the length of the video.
+    DE: Der Callback darf zum Abbrechen eine Ausnahme werfen. Zeilen werden Part für Part
+    geschrieben, der Speicher wächst nicht mit der Videolänge.
     """
     from supervision import Detections as SVDetections
 
@@ -121,88 +129,110 @@ def track_video(
     if not parts:
         raise ValueError(f"no detection parts in {detections_dir}")
 
-    rows: list[dict] = []
     track_ids_seen: set[int] = set()
     frames = 0
-
-    for part in parts:
-        table = pq.read_table(part)
-        if table.num_rows == 0:
-            continue
-        fidx = table.column("frame_idx").to_numpy()
-        t_s = table.column("t_s").to_numpy()
-        x1 = table.column("x1").to_numpy()
-        y1 = table.column("y1").to_numpy()
-        x2 = table.column("x2").to_numpy()
-        y2 = table.column("y2").to_numpy()
-        conf = table.column("conf").to_numpy()
-        # Keypoints are absent in parts written before pose detection.
-        # DE: In Parts von vor der Pose-Erkennung fehlen die Punkte.
-        kp = table.column("kp").to_pylist() if "kp" in table.column_names else [None] * len(fidx)
-
-        n = len(fidx)
-        i = 0
-        while i < n:
-            j = i + 1
-            while j < n and fidx[j] == fidx[i]:
-                j += 1
-            if prev_frame is not None:
-                for _ in range(prev_frame + stride, int(fidx[i]), stride):
-                    tracker.update_with_detections(empty)
-                    frames += 1
-            prev_frame = int(fidx[i])
-            xyxy = np.stack([x1[i:j], y1[i:j], x2[i:j], y2[i:j]], axis=1).astype(np.float32)
-            frame_conf = conf[i:j].astype(np.float32)
-            frame_clicks = clicks.get(int(fidx[i]))
-            if frame_clicks:
-                frame_conf = boost_confidences(xyxy, frame_conf, frame_clicks)
-            tracked = tracker.update_with_detections(
-                SVDetections(
-                    xyxy=xyxy,
-                    confidence=frame_conf,
-                    class_id=np.zeros(j - i, dtype=int),
-                    # Carries the input row through ByteTrack's filtering and reordering.
-                    # DE: Trägt die Eingabezeile durch ByteTracks Filterung/Umordnung.
-                    data={"row": np.arange(i, j)},
-                )
-            )
-            # ByteTrack returns only the detections it matched to a track, in its own
-            # order, so read boxes from ``tracked`` — never index the input arrays with
-            # its positions (that was an IndexError when some boxes stayed unmatched).
-            # DE: ByteTrack liefert nur zugeordnete Erkennungen in eigener Reihenfolge,
-            # daher Boxen aus ``tracked`` lesen, nie die Eingabe-Arrays damit indizieren.
-            frame_ts = float(t_s[i])
-            if tracked.tracker_id is not None and len(tracked) > 0:
-                for box, tracker_id, src_row in zip(
-                    tracked.xyxy,
-                    tracked.tracker_id,
-                    tracked.data["row"],
-                    strict=True,
-                ):
-                    track_no = int(tracker_id)
-                    track_ids_seen.add(track_no)
-                    rows.append(
-                        {
-                            "frame_idx": int(fidx[i]),
-                            "t_s": frame_ts,
-                            "track_no": track_no,
-                            "x1": float(box[0]),
-                            "y1": float(box[1]),
-                            "x2": float(box[2]),
-                            "y2": float(box[3]),
-                            # The detector's score, not the anchor boost.
-                            # DE: Die Konfidenz des Detektors, nicht die Anker-Anhebung.
-                            "conf": float(conf[int(src_row)]),
-                            "kp": kp[int(src_row)],
-                        }
-                    )
-            frames += 1
-            i = j
-
+    boxes = 0
+    last_frame = _last_frame(parts)
     tracks_path.parent.mkdir(parents=True, exist_ok=True)
-    pq.write_table(pa.Table.from_pylist(rows, schema=_SCHEMA), tracks_path)
+    with pq.ParquetWriter(tracks_path, _SCHEMA) as writer:
+        for part in parts:
+            # Source row, track number and box of every tracked detection of this part.
+            # DE: Quellzeile, Tracknummer und Box jeder zugeordneten Erkennung dieses Parts.
+            src_rows: list[np.ndarray] = []
+            track_nos: list[np.ndarray] = []
+            tracked_boxes: list[np.ndarray] = []
+            table = pq.read_table(part)
+            if table.num_rows == 0:
+                continue
+            fidx = table.column("frame_idx").to_numpy()
+            x1 = table.column("x1").to_numpy()
+            y1 = table.column("y1").to_numpy()
+            x2 = table.column("x2").to_numpy()
+            y2 = table.column("y2").to_numpy()
+            conf = table.column("conf").to_numpy()
 
-    return TrackSummary(tracks=len(track_ids_seen), frames=frames, boxes=len(rows))
+            n = len(fidx)
+            i = 0
+            while i < n:
+                j = i + 1
+                while j < n and fidx[j] == fidx[i]:
+                    j += 1
+                if prev_frame is not None:
+                    for _ in range(prev_frame + stride, int(fidx[i]), stride):
+                        tracker.update_with_detections(empty)
+                        frames += 1
+                prev_frame = int(fidx[i])
+                xyxy = np.stack([x1[i:j], y1[i:j], x2[i:j], y2[i:j]], axis=1).astype(np.float32)
+                frame_conf = conf[i:j].astype(np.float32)
+                frame_clicks = clicks.get(int(fidx[i]))
+                if frame_clicks:
+                    frame_conf = boost_confidences(xyxy, frame_conf, frame_clicks)
+                tracked = tracker.update_with_detections(
+                    SVDetections(
+                        xyxy=xyxy,
+                        confidence=frame_conf,
+                        class_id=np.zeros(j - i, dtype=int),
+                        # Carries the input row through ByteTrack's filtering and reordering.
+                        # DE: Trägt die Eingabezeile durch ByteTracks Filterung/Umordnung.
+                        data={"row": np.arange(i, j)},
+                    )
+                )
+                # ByteTrack returns only the detections it matched to a track, in its own
+                # order, so read boxes from ``tracked`` — never index the input arrays with
+                # its positions (that was an IndexError when some boxes stayed unmatched).
+                # DE: ByteTrack liefert nur zugeordnete Erkennungen in eigener Reihenfolge,
+                # daher Boxen aus ``tracked`` lesen, nie die Eingabe-Arrays damit indizieren.
+                if tracked.tracker_id is not None and len(tracked) > 0:
+                    src_rows.append(np.asarray(tracked.data["row"], dtype=np.int64))
+                    track_nos.append(np.asarray(tracked.tracker_id, dtype=np.int32))
+                    tracked_boxes.append(np.asarray(tracked.xyxy, dtype=np.float32))
+                if progress_callback is not None and frames % 200 == 0:
+                    progress_callback(prev_frame, last_frame)
+                frames += 1
+                i = j
+
+            if src_rows:
+                nos = np.concatenate(track_nos)
+                tracked_rows = _tracked_table(
+                    table, np.concatenate(src_rows), nos, np.concatenate(tracked_boxes)
+                )
+                writer.write_table(tracked_rows, row_group_size=ROW_GROUP_SIZE)
+                track_ids_seen.update(nos.tolist())
+                boxes += len(nos)
+
+    return TrackSummary(tracks=len(track_ids_seen), frames=frames, boxes=boxes)
+
+
+def _last_frame(parts: list[Path]) -> int:
+    for part in reversed(parts):
+        frames = pq.read_table(part, columns=["frame_idx"]).column("frame_idx")
+        if len(frames):
+            return int(frames[-1].as_py())
+    return 0
+
+
+def _tracked_table(
+    detections: pa.Table, src_rows: np.ndarray, track_nos: np.ndarray, boxes: np.ndarray
+) -> pa.Table:
+    """Rows of ``tracks_raw.parquet``: the detections with their track number and box.
+
+    ``conf`` stays the detector's own score, not the anchor boost. Keypoints are absent in
+    parts written before pose detection.
+    DE: ``conf`` bleibt die Konfidenz des Detektors, nicht die Anker-Anhebung. In Parts von
+    vor der Pose-Erkennung fehlen die Punkte.
+    """
+    picked = detections.take(pa.array(src_rows))
+    columns = {
+        "frame_idx": picked.column("frame_idx"),
+        "t_s": picked.column("t_s"),
+        "track_no": pa.array(track_nos),
+        **{name: pa.array(boxes[:, i]) for i, name in enumerate(("x1", "y1", "x2", "y2"))},
+        "conf": picked.column("conf"),
+        "kp": picked.column("kp")
+        if "kp" in picked.column_names
+        else pa.nulls(len(src_rows), _SCHEMA.field("kp").type),
+    }
+    return pa.table(columns).select(_SCHEMA.names).cast(_SCHEMA)
 
 
 def read_track_table(path: Path) -> TrackTable:

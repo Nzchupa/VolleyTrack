@@ -150,3 +150,16 @@ def test_visible_polygon_with_horizon_inside_frame_covers_court() -> None:
     # DE: Die unteren Bildecken liegen weiterhin im Polygon.
     bottom = project_points(h, [[1200.0, 1050.0]])[0]
     assert cv2.pointPolygonTest(polygon.astype(np.float32), tuple(map(float, bottom)), False) >= 0
+
+
+def test_one_misplaced_click_does_not_bend_the_court() -> None:
+    # Regression: the outlier threshold was 3 metres instead of pixels, so a point clicked
+    # 60 px off moved the whole court.
+    # DE: Regression: die Schwelle galt in Metern statt Pixeln.
+    to_image = np.array([[60.0, 12.0, 300.0], [2.0, 14.0, 200.0], [0.0004, 0.012, 1.0]])
+    court = np.array([(0, 0), (9, 0), (0, 18), (9, 18), (0, 9), (9, 9), (0, 6), (9, 6)], float)
+    image = project_points(to_image, court)
+    image[6] += (60.0, 25.0)
+    homography = estimate_homography(image, court)
+    good = [0, 1, 2, 3, 4, 5, 7]
+    np.testing.assert_allclose(project_points(homography, image[good]), court[good], atol=0.05)

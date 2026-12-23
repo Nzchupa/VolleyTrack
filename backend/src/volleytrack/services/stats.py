@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import json
 
+import pyarrow.parquet as pq
 from sqlalchemy.orm import Session
 
 from volleytrack.core.storage import Storage
+from volleytrack.cv.stats import occupancy, smooth_heatmap
 from volleytrack.db.models import Player, User
 from volleytrack.db.repositories import events as events_repo
 from volleytrack.db.repositories import videos as videos_repo
@@ -25,51 +27,59 @@ def _load_players(storage: Storage, video) -> dict[str, dict]:
     return json.loads(stats_path.read_text()).get("players", {})
 
 
+def combine(parts: list[dict]) -> dict:
+    """Stats of one player over several stretches of play (videos or events).
+
+    Amounts add up, rates follow the summed amounts, and zone shares are weighted by the
+    time behind them, so ten minutes count more than one.
+    DE: Statistik eines Spielers über mehrere Abschnitte. Mengen werden addiert, Raten
+    folgen den Summen, Zonenanteile sind nach Zeit gewichtet.
+    """
+    first = parts[0]
+    visible_s = sum(p.get("visible_s", 0.0) for p in parts)
+    distance_m = sum(p.get("distance_m", 0.0) for p in parts)
+    zones: dict[str, float] = {}
+    for part in parts:
+        share = part.get("visible_s", 0.0) / visible_s if visible_s > 0 else 1.0 / len(parts)
+        for zone, value in part.get("zones_pct", {}).items():
+            zones[str(zone)] = zones.get(str(zone), 0.0) + share * value
+    return {
+        **{k: first.get(k) for k in ("key", "label", "team_id", "number", "identity")},
+        "visible_s": visible_s,
+        "distance_m": distance_m,
+        "distance_per_min": distance_m / (visible_s / 60.0) if visible_s > 0 else 0.0,
+        "avg_speed_mps": distance_m / visible_s if visible_s > 0 else 0.0,
+        "max_speed_mps": max(p.get("max_speed_mps", 0.0) for p in parts),
+        "sprints": sum(p.get("sprints", 0) for p in parts),
+        "zones_pct": zones,
+        "videos": sum(p.get("videos", 1) for p in parts),
+        "sources": [source for p in parts for source in p.get("sources", [])],
+    }
+
+
+def _event_players(db: Session, user: User, storage: Storage, event_id: str) -> dict[str, dict]:
+    """Players of an event over all its videos; unassigned tracks stay per video.
+
+    DE: Spieler eines Events über alle Videos; nicht zugeordnete Tracks je Video.
+    """
+    parts: dict[str, list[dict]] = {}
+    for video in videos_repo.list_videos(db, user.id, event_id):
+        for key, player in _load_players(storage, video).items():
+            if player.get("number") is None:
+                key = f"{video.id}:{key}"
+            track_ids = player.get("track_ids") or [player.get("track_id")]
+            source = {"video_id": video.id, "track_ids": [t for t in track_ids if t]}
+            parts.setdefault(key, []).append({**player, "key": key, "sources": [source]})
+    return {key: combine(items) for key, items in parts.items()}
+
+
 def event_stats(db: Session, user: User, storage: Storage, event_id: str) -> dict | None:
     """Aggregate stats over the event's videos; assigned players are summed."""
     event = events_repo.get_event(db, user.id, event_id)
     if event is None:
         return None
     videos = videos_repo.list_videos(db, user.id, event_id)
-
-    players: dict[str, dict] = {}
-    rallies: list[dict] = []
-    for video in videos:
-        stats_path = storage.path_for(f"{video.storage_dir}/stats.json")
-        if not stats_path.exists():
-            continue
-        data = json.loads(stats_path.read_text())
-        for key, player_stats in data.get("players", {}).items():
-            if player_stats.get("number") is not None:
-                if key not in players:
-                    players[key] = dict(player_stats)
-                    players[key]["videos"] = 1
-                    players[key]["video_id"] = video.id
-                else:
-                    total = players[key]
-                    total["distance_m"] += player_stats.get("distance_m", 0.0)
-                    total["sprints"] += player_stats.get("sprints", 0)
-                    total["visible_s"] = total.get("visible_s", 0.0) + player_stats.get(
-                        "visible_s", 0.0
-                    )
-                    total["max_speed_mps"] = max(
-                        total.get("max_speed_mps", 0.0), player_stats.get("max_speed_mps", 0.0)
-                    )
-                    # Rates follow the summed totals.
-                    # DE: Raten aus den summierten Werten.
-                    if total["visible_s"] > 0:
-                        total["avg_speed_mps"] = total["distance_m"] / total["visible_s"]
-                        total["distance_per_min"] = total["distance_m"] / (
-                            total["visible_s"] / 60.0
-                        )
-                    players[key]["videos"] += 1
-            else:
-                # Unassigned tracks stay per-video and are not summed.
-                players[f"{video.id}:{key}"] = {
-                    **player_stats,
-                    "key": f"{video.id}:{key}",
-                    "video_id": video.id,
-                }
+    players = _event_players(db, user, storage, event_id)
 
     # Rallies come from the table, not stats.json, so manual edits show up without a
     # re-run of the stats job; they carry the derived score (SPEC §5.8a).
@@ -91,6 +101,35 @@ def event_stats(db: Session, user: User, storage: Storage, event_id: str) -> dic
     }
 
 
+def player_heatmap(
+    db: Session, user: User, storage: Storage, event_id: str, key: str
+) -> list[list[float]] | None:
+    """Heatmap of one player of an event: all their tracks in all videos.
+
+    DE: Heatmap eines Spielers eines Events: alle seine Tracks in allen Videos.
+    """
+    if events_repo.get_event(db, user.id, event_id) is None:
+        return None
+    player = _event_players(db, user, storage, event_id).get(key)
+    if player is None:
+        return None
+    total = None
+    for source in player["sources"]:
+        video = videos_repo.get_video(db, user.id, source["video_id"])
+        path = storage.path_for(f"{video.storage_dir}/positions.parquet") if video else None
+        if path is None or not path.exists():
+            continue
+        rows = pq.read_table(
+            path,
+            filters=[("track_id", "in", source["track_ids"])],
+        ).to_pylist()
+        # Seconds, not samples: videos may differ in frame rate.
+        # DE: Sekunden statt Samples: Videos können verschiedene Bildraten haben.
+        seconds = occupancy(rows) / (video.fps or 25.0)
+        total = seconds if total is None else total + seconds
+    return smooth_heatmap(total).tolist() if total is not None else None
+
+
 def player_stats(
     db: Session, user: User, storage: Storage, player_id: str, event_ids: list[str] | None
 ) -> dict:
@@ -105,10 +144,9 @@ def player_stats(
         event = events_repo.get_event(db, user.id, event_id)
         if event is None:
             continue
-        for video in videos_repo.list_videos(db, user.id, event_id):
-            entry = _load_players(storage, video).get(key)
-            if entry:
-                events.append({"event_id": event_id, "stats": entry})
+        entry = _event_players(db, user, storage, event_id).get(key)
+        if entry:
+            events.append({"event_id": event_id, "stats": entry})
     return {"player_id": player_id, "number": player.number, "events": events}
 
 
@@ -125,31 +163,26 @@ def compare(
         if event is None:
             continue
         events.append({"id": event.id, "title": event.title})
-        for video in videos_repo.list_videos(db, user.id, event_id):
-            for key, stats in _load_players(storage, video).items():
-                if stats.get("number") is None:
-                    continue  # unassigned tracks are not compared across videos
-                per_player.setdefault(key, {})[event_id] = stats
+        for key, stats in _event_players(db, user, storage, event_id).items():
+            if stats.get("number") is None:
+                continue  # unassigned tracks are not compared across videos
+            if team_id and stats.get("team_id") != team_id:
+                continue
+            per_player.setdefault(key, {})[event_id] = stats
 
     players: list[dict] = []
     for key, by_event in per_player.items():
-        distances = [s.get("distance_per_min", 0.0) for s in by_event.values()]
-        speeds = [s.get("max_speed_mps", 0.0) for s in by_event.values()]
-        zones: dict[str, list[float]] = {}
-        for stats in by_event.values():
-            for zone, value in stats.get("zones_pct", {}).items():
-                zones.setdefault(str(zone), []).append(value)
-
-        first = next(iter(by_event.values()))
+        total = combine(list(by_event.values()))
         players.append(
             {
                 "key": key,
-                "label": first.get("label", key),
-                "number": first.get("number"),
-                "avg_distance_per_min": sum(distances) / len(distances) if distances else 0.0,
-                "max_speed_mps": max(speeds) if speeds else 0.0,
-                "sprints": sum(s.get("sprints", 0) for s in by_event.values()),
-                "zones_pct": {zone: sum(values) / len(values) for zone, values in zones.items()},
+                "label": total["label"] or key,
+                "number": total["number"],
+                "team_id": total["team_id"],
+                "avg_distance_per_min": total["distance_per_min"],
+                "max_speed_mps": total["max_speed_mps"],
+                "sprints": total["sprints"],
+                "zones_pct": total["zones_pct"],
                 "per_event": {
                     event_id: {"distance_per_min": s.get("distance_per_min", 0.0)}
                     for event_id, s in by_event.items()

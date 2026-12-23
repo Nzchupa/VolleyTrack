@@ -54,6 +54,22 @@ def foot_point(row: dict) -> tuple[float, float]:
     return (float(row["x1"]) + float(row["x2"])) / 2.0, float(row["y2"])
 
 
+def foot_points_px(boxes: np.ndarray, kp: np.ndarray | None) -> np.ndarray:
+    """``foot_point`` for many rows: boxes (n, 4) and keypoints (n, 51, NaN = none) → (n, 2).
+
+    DE: ``foot_point`` für viele Zeilen auf einmal.
+    """
+    out = np.column_stack([(boxes[:, 0] + boxes[:, 2]) / 2.0, boxes[:, 3]]).astype(np.float64)
+    if kp is not None and len(kp):
+        ankles = kp.reshape(-1, NUM_KEYPOINTS, 3)[:, [L_ANKLE, R_ANKLE]].astype(np.float64)
+        seen = ankles[:, :, 2] >= KP_MIN_CONF
+        count = seen.sum(axis=1)
+        some = count > 0
+        total = np.where(seen[:, :, None], ankles[:, :, :2], 0.0).sum(axis=1)
+        out[some] = total[some] / count[some, None]
+    return out
+
+
 def torso_center(row: dict) -> tuple[float, float] | None:
     """Centre of the shoulders and hips (the player's anchor point), if visible."""
     arr = as_array(row.get("kp"))
@@ -105,18 +121,31 @@ def is_seated(row: dict) -> bool | None:
     arr = as_array(row.get("kp"))
     if arr is None:
         return None
-    shoulders = _visible(arr, (L_SHOULDER, R_SHOULDER))
-    hips = _visible(arr, (L_HIP, R_HIP))
-    knees = _visible(arr, (L_KNEE, R_KNEE))
-    if not (len(shoulders) and len(hips) and len(knees)):
-        return None
-    shoulder_y = float(shoulders[:, 1].mean())
-    hip_y = float(hips[:, 1].mean())
-    knee_y = float(knees[:, 1].mean())
-    torso_h = hip_y - shoulder_y
-    if torso_h < 4:
-        return None  # lying, bent over or too small to judge
-    return (knee_y - hip_y) < SEATED_THIGH_RATIO * torso_h
+    votes = seated_votes(arr)
+    return bool(votes[0]) if len(votes) else None
+
+
+def seated_votes(kp: np.ndarray) -> np.ndarray:
+    """``is_seated`` for many rows (n, 51, NaN = none): the answers of the judgeable ones.
+
+    DE: ``is_seated`` für viele Zeilen: die Antworten der bewertbaren.
+    """
+    points = kp.reshape(-1, NUM_KEYPOINTS, 3).astype(np.float64)
+
+    def height(indices: tuple[int, ...]) -> np.ndarray:
+        """Mean y of the visible points, NaN if none is."""
+        part = points[:, list(indices)]
+        seen = part[:, :, 2] >= KP_MIN_CONF
+        total = np.where(seen, part[:, :, 1], 0.0).sum(axis=1)
+        count = seen.sum(axis=1)
+        return np.where(count > 0, total / np.maximum(count, 1), np.nan)
+
+    hip = height((L_HIP, R_HIP))
+    torso_h = hip - height((L_SHOULDER, R_SHOULDER))
+    thigh_h = height((L_KNEE, R_KNEE)) - hip
+    # Lying, bent over or too small: not judged. DE: Liegend, gebückt, zu klein: unbewertet.
+    judgeable = (torso_h >= 4) & ~np.isnan(thigh_h)
+    return thigh_h[judgeable] < SEATED_THIGH_RATIO * torso_h[judgeable]
 
 
 def compact(kp) -> list[int] | None:

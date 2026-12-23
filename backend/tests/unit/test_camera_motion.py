@@ -73,3 +73,28 @@ def test_detect_camera_motion_returns_none_for_static_video(tmp_path) -> None:
         sample_interval_s=0.1,
     )
     assert segments == []
+
+
+@pytest.mark.parametrize(
+    "other",
+    [np.roll(_textured_image(), 40, axis=1), np.full((240, 320), 90, dtype=np.uint8)],
+    ids=["moved", "covered"],
+)
+def test_motion_before_the_calibration_frame_is_found(tmp_path, other) -> None:
+    # Regression: only frames after the calibration were checked, and a picture without
+    # any match (lens covered) counted as "not moved".
+    # DE: Regression: nur Frames nach der Kalibrierung wurden geprüft, und ein Bild ohne
+    # Übereinstimmung (Linse verdeckt) galt als „nicht bewegt“.
+    video = tmp_path / "v.mp4"
+    writer = cv2.VideoWriter(str(video), cv2.VideoWriter_fourcc(*"mp4v"), 25.0, (320, 240))
+    for image in [other] * 30 + [_textured_image()] * 30:
+        writer.write(cv2.cvtColor(image, cv2.COLOR_GRAY2BGR))
+    writer.release()
+    [segment] = detect_camera_motion(
+        video,
+        fps=25.0,
+        calibration_frame_idx=50,
+        homography=np.diag([0.5, 0.5, 1.0]),
+        sample_interval_s=0.2,
+    )
+    assert (segment.frame_start, segment.frame_end) == (0, 30)
