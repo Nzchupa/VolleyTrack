@@ -46,6 +46,9 @@ BALL_PRESETS: dict[str, BallPreset] = {
     "fast": BallPreset(model="yolo11n.pt", imgsz=1280),
     "balanced": BallPreset(model="yolo11s.pt", imgsz=1920),
     "accurate": BallPreset(model="yolo11m.pt", imgsz=1920),
+    # Same as "accurate"; the pass looks at fewer frames (cv/eco.py, D41).
+    # DE: Wie "accurate"; der Lauf sieht weniger Frames an (D41).
+    "eco": BallPreset(model="yolo11m.pt", imgsz=1920),
     # Cloud only (D39): the largest detector; the proxy is at most 1920 px wide.
     # DE: Nur Cloud (D39): der größte Detektor; der Proxy ist höchstens 1920 px breit.
     "cloud": BallPreset(model="yolo11x.pt", imgsz=1920),
@@ -75,7 +78,7 @@ class UltralyticsBallDetector:
     def __init__(
         self,
         model_name: str = "yolo11s.pt",
-        imgsz: int = 1920,
+        imgsz: int | list[int] = 1920,
         class_id: int | None = COCO_SPORTS_BALL,
         conf: float = 0.05,
         # Spare balls in a cart or on the bench can fill the slots; keep room for the
@@ -91,7 +94,7 @@ class UltralyticsBallDetector:
             raise RuntimeError(
                 "ultralytics is required for ball detection; run `uv sync --extra gpu`"
             ) from exc
-        self._model = YOLO(model_name)
+        self._model = YOLO(model_name, task="detect")
         self._imgsz = imgsz
         self._class_id = class_id
         self._conf = conf
@@ -223,6 +226,28 @@ def _candidate_arrays(
             continue
         by_frame[int(row["frame_idx"])].append([cx, cy, float(row["conf"])])
     return {frame: np.asarray(cands, dtype=np.float64) for frame, cands in by_frame.items()}
+
+
+def candidate_points(
+    rows: Rows,
+    *,
+    fps: float,
+    width_px: float,
+    frame_step: int = 1,
+    roi: np.ndarray | None = None,
+    params: BallTrackParams | None = None,
+) -> dict[int, np.ndarray]:
+    """Frame → plausible ball candidates ``[cx, cy, conf]``, without spots that stay put.
+
+    ``fps`` is the rate of looked-at frames, ``frame_step`` the distance between them.
+    DE: Frame → plausible Ballkandidaten ohne ortsfeste Stellen. ``fps`` ist die Rate der
+    angesehenen Frames, ``frame_step`` ihr Abstand.
+    """
+    params = params or BallTrackParams()
+    cands = _candidate_arrays(rows, width_px, params, roi)
+    by_sample = {frame // frame_step: found for frame, found in cands.items()}
+    moving = _drop_static(by_sample, fps, width_px, params)
+    return {sample * frame_step: found for sample, found in moving.items()}
 
 
 def _inside_any(boxes: np.ndarray | None, x: float, y: float, grow: float = 0.15) -> bool:

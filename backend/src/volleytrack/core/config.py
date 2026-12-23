@@ -44,6 +44,15 @@ class Settings(BaseSettings):
     BALL_CLASS_ID: int = 0
     BALL_IMGSZ: int = 0  # 0 = size of the preset
 
+    # Preset "eco" (D41). TensorRT is used when installed (scripts/setup-tensorrt.sh); the
+    # GPU rests at GPU_PAUSE_C until it is down to GPU_RESUME_C (0 = no pauses).
+    # DE: Preset "eco". TensorRT wird genutzt, wenn installiert; die GPU pausiert ab
+    # GPU_PAUSE_C bis GPU_RESUME_C (0 = keine Pausen).
+    ECO_TENSORRT: bool = True
+    ECO_GPU_DECODE: bool = True
+    GPU_PAUSE_C: float = 80.0
+    GPU_RESUME_C: float = 70.0
+
     # Cloud preset on Modal (D39). The token is read by Modal from ~/.modal.toml
     # (`modal setup`), never from this file. GPU: T4, L4, A10, L40S, A100-40GB, A100-80GB.
     # DE: Cloud-Preset auf Modal. Das Token liest Modal aus ~/.modal.toml, nie von hier.

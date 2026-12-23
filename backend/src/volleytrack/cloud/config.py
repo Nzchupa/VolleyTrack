@@ -31,6 +31,7 @@ REMOTE_SOURCES = (
     "cv/geometry.py",
     "cv/keypoints.py",
     "cv/rows.py",
+    "cv/schedule.py",
 )
 CODE_HASH_ENV = "VT_CODE_HASH"
 

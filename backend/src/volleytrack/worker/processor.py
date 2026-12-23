@@ -37,6 +37,7 @@ from volleytrack.cv.detect import (
     detect_video,
     far_crop_imgsz,
 )
+from volleytrack.cv.eco import BallSpec, EcoOptions, EcoResult, PersonSpec, run_eco
 from volleytrack.cv.edits import replay
 from volleytrack.cv.export_video import ExportOptions, render_export
 from volleytrack.cv.geometry import court_volume_polygon, far_court_crop, visible_polygon
@@ -109,6 +110,13 @@ class BallPlan:
     class_id: int | None
     imgsz: int
     preset_label: str
+
+
+# Left in ``ball_detections/`` when the ball was already searched together with the players;
+# the ball job then only builds the trajectory.
+# DE: Liegt in ``ball_detections/``, wenn der Ball schon mit den Spielern gesucht wurde; der
+# Ball-Job baut dann nur die Flugbahn.
+BALL_DONE_FILE = "with_players.json"
 
 
 class JobCancelled(Exception):
@@ -306,6 +314,9 @@ class LocalGPUProcessor:
 
     def _process_detect(self, db: Session, job: Job, video: Video) -> None:
         plan = self._detect_plan(db, video, job.preset or "balanced")
+        if PRESETS[plan.preset].eco:
+            self._detect_eco(db, job, video, plan)
+            return
         job.stage = "detecting"
 
         def progress(frames_done: int, total: int) -> None:
@@ -333,6 +344,114 @@ class LocalGPUProcessor:
             progress_callback=progress,
         )
         self._finish_detect(job, video, summary, plan.crop)
+
+    def _run_eco(
+        self, db: Session, job: Job, video: Video, person: DetectPlan | None, ball: BallPlan | None
+    ) -> EcoResult:
+        """The shared pass of the "eco" preset (cv/eco.py, D41).
+
+        DE: Der gemeinsame Lauf des Presets "eco".
+        """
+        settings = get_settings()
+        last = ("", 0.0)
+
+        def report(stage: str, fraction: float) -> None:
+            nonlocal last
+            kind = stage.split(" ", 1)[0]
+            now = time.monotonic()
+            if kind == last[0] and now - last[1] < 1.0:
+                return
+            last = (kind, now)
+            self._check_cancelled(db, job)
+            job.stage = stage
+            job.progress = fraction
+            db.commit()
+
+        # Drills have no rallies, so nothing of a training is a break.
+        # DE: Übungen haben keine Ballwechsel; im Training ist nichts eine Pause.
+        event = db.get(Event, video.event_id)
+        is_training = event is not None and event.kind == "training"
+        calibration = db.scalar(select(Calibration).where(Calibration.video_id == video.id))
+        search = calibration is not None and not is_training
+        rallies = db.execute(
+            select(Rally.frame_start, Rally.frame_end).where(
+                Rally.video_id == video.id, Rally.source == "manual", Rally.deleted.is_(False)
+            )
+        )
+        keep = [(int(first), int(last_frame)) for first, last_frame in rallies]
+        keep += [(a.frame_idx, a.frame_idx) for a in anchors_service.video_anchors(db, video)]
+        return run_eco(
+            self._path(video, "proxy.mp4"),
+            self._path(video, ""),
+            person=person
+            and PersonSpec(
+                model=person.model,
+                imgsz=person.imgsz,
+                stride=person.stride,
+                crop=person.crop,
+                crop_imgsz=person.crop_imgsz,
+                label=person.model_label,
+            ),
+            ball=ball
+            and BallSpec(
+                model=ball.model, class_id=ball.class_id, imgsz=ball.imgsz, label=ball.preset_label
+            ),
+            homography=np.array(calibration.homography) if search and calibration else None,
+            keep=keep,
+            options=EcoOptions(
+                engines_dir=self.storage.path_for("models/engines")
+                if settings.ECO_TENSORRT
+                else None,
+                gpu_decode=settings.ECO_GPU_DECODE,
+                pause_c=settings.GPU_PAUSE_C,
+                resume_c=settings.GPU_RESUME_C,
+            ),
+            report=report,
+        )
+
+    def _detect_eco(self, db: Session, job: Job, video: Video, plan: DetectPlan) -> None:
+        """Players and ball in one pass; the ball job then only builds the trajectory.
+
+        DE: Spieler und Ball in einem Lauf; der Ball-Job baut dann nur die Flugbahn.
+        """
+        done_file = self._path(video, f"ball_detections/{BALL_DONE_FILE}")
+        done_file.unlink(missing_ok=True)
+        ball = self._ball_plan(plan.preset) if get_settings().BALL_ENABLED else None
+        result = self._run_eco(db, job, video, plan, ball)
+        assert result.person is not None
+        self._finish_detect(job, video, result.person, plan.crop)
+        job.stage = f"{job.stage}; {result.describe()}"
+        if result.ball is not None and ball is not None:
+            write_text_atomic(
+                done_file,
+                json.dumps(
+                    {
+                        "plan": [ball.model, ball.preset_label],
+                        "frames_done": result.ball.frames_done,
+                        "total_frames": result.ball.total_frames,
+                        "detections": result.ball.detections,
+                    }
+                ),
+            )
+
+    def _ball_with_players(self, video: Video, plan: BallPlan) -> DetectionSummary | None:
+        """Ball pass already done by the "eco" players job, if it still fits the settings.
+
+        DE: Der schon im "eco"-Spielerjob erledigte Ball-Lauf, sofern er noch passt.
+        """
+        try:
+            done = json.loads(self._path(video, f"ball_detections/{BALL_DONE_FILE}").read_text())
+        except (OSError, ValueError):
+            return None
+        if done.get("plan") != [plan.model, plan.preset_label]:
+            return None
+        return DetectionSummary(
+            frames_processed=0,
+            total_frames=int(done["total_frames"]),
+            detections=int(done["detections"]),
+            elapsed_s=0.0,
+            frames_resumed=int(done["frames_done"]),
+        )
 
     @staticmethod
     def _finish_detect(
@@ -390,7 +509,20 @@ class LocalGPUProcessor:
         if not get_settings().BALL_ENABLED:
             job.stage = "skipped (BALL_ENABLED=false)"
             return
-        plan = self._ball_plan(job.preset or "balanced")
+        preset = job.preset or "balanced"
+        plan = self._ball_plan(preset)
+        done_file = self._path(video, f"ball_detections/{BALL_DONE_FILE}")
+        if PRESETS[preset].eco:
+            summary = self._ball_with_players(video, plan)
+            if summary is None:
+                summary = self._run_eco(db, job, video, None, plan).ball
+                assert summary is not None
+            self._finish_ball(db, job, video, summary)
+            # Used up: "Знайти м'яч" later searches again.
+            # DE: Verbraucht: ein späteres "Знайти м'яч" sucht neu.
+            done_file.unlink(missing_ok=True)
+            return
+        done_file.unlink(missing_ok=True)
         detector = ball_cv.UltralyticsBallDetector(
             model_name=plan.model, imgsz=plan.imgsz, class_id=plan.class_id
         )
@@ -414,10 +546,9 @@ class LocalGPUProcessor:
         track = self._build_ball_track(db, video)
         seen = sum(1 for row in track if not row["interpolated"])
         share = seen / summary.frames_done
-        job.stage = (
-            f"{where}ball in {seen}/{summary.frames_done} frames ({share:.0%}) "
-            f"@ {summary.processing_fps:.1f} fps"
-        )
+        job.stage = f"{where}ball in {seen}/{summary.frames_done} frames ({share:.0%})"
+        if summary.frames_processed:
+            job.stage += f" @ {summary.processing_fps:.1f} fps"
 
     def _build_ball_track(self, db: Session, video: Video) -> list[dict]:
         """Derive ``ball_track.parquet`` from the raw ball candidates (CPU, seconds).
