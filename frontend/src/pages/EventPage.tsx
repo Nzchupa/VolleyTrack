@@ -293,7 +293,7 @@ function VideoTab({ eventId }: { eventId: string }) {
             event.target.value = ''
           }}
         />
-        <Select className="w-40" value={preset} onChange={(event) => setPreset(event.target.value)}>
+        <Select className="w-40 min-w-0" value={preset} onChange={(event) => setPreset(event.target.value)}>
           <option value="fast">{t('preset.fast')}</option>
           <option value="balanced">{t('preset.balanced')}</option>
           <option value="accurate">{t('preset.accurate')}</option>

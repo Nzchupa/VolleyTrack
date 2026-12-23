@@ -264,10 +264,8 @@ export function VideoPlayer({
     }
     if (video.paused) {
       void video.play()
-      setPlaying(true)
     } else {
       video.pause()
-      setPlaying(false)
     }
   }
 
@@ -277,7 +275,6 @@ export function VideoPlayer({
       return
     }
     video.pause()
-    setPlaying(false)
     // Seek to the middle of the target frame so the browser cannot land on its neighbour.
     // DE: In die Mitte des Zielframes springen, damit der Browser nicht beim Nachbarn landet.
     const frame = Math.max(0, frameAt(video.currentTime, fps) + direction)
@@ -292,6 +289,11 @@ export function VideoPlayer({
           src={`/api/videos/${videoId}/stream`}
           className="h-full w-full"
           onClick={togglePlay}
+          // The video itself says whether it plays: it also stops at its end or by a media key.
+          // DE: Das Video meldet selbst, ob es läuft: es stoppt auch am Ende oder per Medientaste.
+          onPlay={() => setPlaying(true)}
+          onPause={() => setPlaying(false)}
+          onEnded={() => setPlaying(false)}
         />
         <canvas ref={canvasRef} className="pointer-events-none absolute inset-0 h-full w-full" />
       </div>

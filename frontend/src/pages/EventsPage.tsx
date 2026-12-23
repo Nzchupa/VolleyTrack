@@ -109,7 +109,7 @@ export default function EventsPage() {
 
   return (
     <div>
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <h1 className="text-2xl font-bold md:text-3xl">{t('pages.events.title')}</h1>
         <Button onClick={openCreate}>
           <Plus size={16} />
@@ -140,25 +140,25 @@ export default function EventsPage() {
       ) : events.data && events.data.length > 0 ? (
         <div className="mt-4 space-y-2">
           {events.data.map((event) => (
-            <Card key={event.id} className="flex items-center gap-3">
-              <div className="w-24 shrink-0 text-sm text-muted-foreground">{event.date ?? '—'}</div>
-              <div className="min-w-0 flex-1">
-                <Link to={`/events/${event.id}`} className="truncate font-semibold hover:underline">
+            <Card key={event.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 sm:flex-nowrap">
+              <div className="order-1 mr-auto shrink-0 text-sm text-muted-foreground sm:order-none sm:mr-0 sm:w-24">{event.date ?? '—'}</div>
+              <div className="min-w-0 basis-full sm:flex-1 sm:basis-0">
+                <Link to={`/events/${event.id}`} className="block break-words font-semibold hover:underline sm:truncate">
                   {event.title}
                 </Link>
-                <div className="truncate text-sm text-muted-foreground">
+                <div className="break-words text-sm text-muted-foreground sm:truncate">
                   {event.location ?? ''}
                   {event.location && (event.team_a_id || event.team_b_id) ? ' · ' : ''}
                   {[teamName(event.team_a_id), teamName(event.team_b_id)].filter(Boolean).join(' — ')}
                 </div>
               </div>
-              <Badge variant={event.kind === 'match' ? 'default' : 'secondary'}>
+              <Badge className="order-1 sm:order-none" variant={event.kind === 'match' ? 'default' : 'secondary'}>
                 {event.kind === 'match' ? t('events.kindMatch') : t('events.kindTraining')}
               </Badge>
-              <button type="button" onClick={() => openEdit(event)} className="rounded-md p-1 hover:bg-accent" aria-label={t('common.edit')}>
+              <button type="button" onClick={() => openEdit(event)} className="order-1 rounded-md p-2 hover:bg-accent sm:order-none" aria-label={t('common.edit')}>
                 <Pencil size={16} />
               </button>
-              <button type="button" onClick={() => window.confirm(t('confirm.deleteEvent')) && remove.mutate(event.id)} className="rounded-md p-1 hover:bg-accent" aria-label={t('common.delete')}>
+              <button type="button" onClick={() => window.confirm(t('confirm.deleteEvent')) && remove.mutate(event.id)} className="order-1 rounded-md p-2 hover:bg-accent sm:order-none" aria-label={t('common.delete')}>
                 <Trash2 size={16} />
               </button>
             </Card>

@@ -17,6 +17,11 @@ interface TimelineProps {
   onSeek: (time: number) => void
 }
 
+function clock(seconds: number): string {
+  const whole = Math.floor(seconds)
+  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`
+}
+
 export function Timeline({ videoId, fps, currentTime, durationS, onSeek }: TimelineProps) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
@@ -55,6 +60,10 @@ export function Timeline({ videoId, fps, currentTime, durationS, onSeek }: Timel
     onSeek(Math.max(0, Math.min(durationS, ratio * durationS)))
   }
 
+  const ordered = [...(rallies.data ?? [])].sort((a, b) => a.frame_start - b.frame_start)
+  const frame = currentTime * fps
+  const current = ordered.find((rally) => rally.frame_start <= frame && frame <= rally.frame_end)
+
   const totalFrames = Math.max(1, Math.round(durationS * fps))
   const position = (rally: Rally) => ({
     left: `${(rally.frame_start / totalFrames) * 100}%`,
@@ -82,7 +91,7 @@ export function Timeline({ videoId, fps, currentTime, durationS, onSeek }: Timel
         {rallies.data?.map((rally) => (
           <div
             key={rally.id}
-            className="group absolute top-0 h-full"
+            className="absolute top-0 h-full"
             style={position(rally)}
             title={t('timeline.rally')}
           >
@@ -95,17 +104,6 @@ export function Timeline({ videoId, fps, currentTime, durationS, onSeek }: Timel
                 style={{ backgroundColor: teamColor.get(rally.point_team_id) }}
               />
             )}
-            <button
-              type="button"
-              onClick={(event) => {
-                event.stopPropagation()
-                remove.mutate(rally.id)
-              }}
-              className="absolute -top-2 right-0 hidden rounded-full bg-destructive p-0.5 text-destructive-foreground group-hover:block"
-              aria-label={t('common.delete')}
-            >
-              <Trash2 size={10} />
-            </button>
           </div>
         ))}
 
@@ -114,6 +112,31 @@ export function Timeline({ videoId, fps, currentTime, durationS, onSeek }: Timel
           style={{ left: `${(currentTime / Math.max(durationS, 0.001)) * 100}%` }}
         />
       </div>
+
+      {/* Actions for the rally under the playhead: the bars are too narrow for a button and
+          touch screens have no hover.
+          DE: Aktionen für den Ballwechsel an der Abspielposition: Balken sind zu schmal für
+          einen Knopf, und Touchscreens kennen kein Hover. */}
+      {current && (
+        <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-sm">
+          <span className="tabular-nums">
+            {t('timeline.current', {
+              no: ordered.indexOf(current) + 1,
+              from: clock(current.frame_start / fps),
+              to: clock(current.frame_end / fps),
+            })}
+          </span>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={remove.isPending}
+            onClick={() => window.confirm(t('confirm.deleteRally')) && remove.mutate(current.id)}
+          >
+            <Trash2 size={14} />
+            {t('timeline.deleteRally')}
+          </Button>
+        </div>
+      )}
     </div>
   )
 }

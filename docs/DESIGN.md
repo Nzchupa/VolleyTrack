@@ -39,7 +39,11 @@ Teams: use each team's `color_primary` from the database for dots, boxes and lab
 auto contrast (white or `#04130A`, whichever has higher contrast). If two teams' colours are closer than
 ΔE 20, render team B with a white outline ring. Fallback colours: team A `#22C55E`, team B `#60A5FA`.
 
-Heatmap scale (sequential, transparent at zero): `transparent → #14532D → #22C55E → #FDE047 → #F97316`.
+Heatmap scale (sequential, transparent at zero): `transparent → #14532D → #22C55E → #FDE047 → #F97316`
+(tokens `--heat-1` … `--heat-4`).
+
+Chart series (Порівняння): `--chart-1` … `--chart-8`, one set per theme. The order is fixed: neighbours
+were checked for colour-blind readers, so do not sort or insert colours.
 
 Canvas code must read colours from CSS variables (`getComputedStyle`) and redraw on theme change.
 

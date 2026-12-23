@@ -160,10 +160,10 @@ export function LineupPanel({ videoId, fps, currentTime }: LineupPanelProps) {
       </div>
 
       {lineups.data?.map((lineup) => (
-        <div key={lineup.id} className="flex items-center gap-2 text-sm">
+        <div key={lineup.id} className="flex flex-wrap items-center justify-end gap-1 text-sm">
           <button
             type="button"
-            className="flex-1 text-left hover:underline"
+            className="min-w-0 basis-full break-words text-left hover:underline"
             onClick={() => edit(lineup)}
           >
             {teamName(lineup.team_id)} ·{" "}
