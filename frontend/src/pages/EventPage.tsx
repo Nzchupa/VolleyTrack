@@ -14,6 +14,7 @@ import { Button } from '@/components/ui/button'
 import { Progress } from '@/components/ui/progress'
 import { Select } from '@/components/ui/select'
 import { Tabs } from '@/components/ui/tabs'
+import { ActionsTab } from '@/features/actions/ActionsTab'
 import { FormationTab } from '@/features/analysis/FormationTab'
 import { PlayersTab } from '@/features/analysis/PlayersTab'
 import { RalliesTab } from '@/features/analysis/RalliesTab'
@@ -28,7 +29,7 @@ import { downloadExport, eventsApi, jobsApi, settingsApi, teamsApi, videosApi, t
 import { formatDate } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
-const TABS = ['videos', 'players', 'formation', 'rallies'] as const
+const TABS = ['videos', 'players', 'actions', 'formation', 'rallies'] as const
 
 export default function EventPage() {
   const { eventId } = useParams<{ eventId: string }>()
@@ -141,6 +142,14 @@ export default function EventPage() {
       )}
       {tab === 'players' && (
         <PlayersTab
+          eventId={eventId!}
+          part={params.get('part') ?? ''}
+          onPartChange={(part) => changeParams({ part: part || null })}
+          onOpenVideos={openVideos}
+        />
+      )}
+      {tab === 'actions' && (
+        <ActionsTab
           eventId={eventId!}
           part={params.get('part') ?? ''}
           onPartChange={(part) => changeParams({ part: part || null })}

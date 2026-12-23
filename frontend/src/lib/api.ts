@@ -639,6 +639,54 @@ export const ralliesApi = {
   remove: (rallyId: string) => request<void>(`/rallies/${rallyId}`, { method: 'DELETE' }),
 }
 
+export const ACTION_KINDS = ['serve', 'reception', 'attack', 'block', 'ace', 'error'] as const
+export type ActionKind = (typeof ACTION_KINDS)[number]
+
+/** What a player did at a moment of the video, tagged by hand. */
+export interface ActionTag {
+  id: string
+  video_id: string
+  frame_idx: number
+  kind: ActionKind
+  team_id: string
+  /** Null: only the team is known. */
+  number: number | null
+}
+
+export interface PlayerActions {
+  team_id: string
+  number: number | null
+  /** Aces included. */
+  serves: number
+  aces: number
+  receptions: number
+  attacks: number
+  attack_points: number
+  blocks: number
+  block_points: number
+  errors: number
+  points: number
+}
+
+export interface EventActions {
+  event_id: string
+  players: PlayerActions[]
+  /** Rallies that end with an attack or block but have no winner entered. */
+  unknown_points: number
+}
+
+export const actionsApi = {
+  list: (videoId: string) => request<ActionTag[]>(`/videos/${videoId}/actions`),
+  create: (videoId: string, data: Omit<ActionTag, 'id' | 'video_id'>) =>
+    request<ActionTag>(`/videos/${videoId}/actions`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  remove: (id: string) => request<void>(`/actions/${id}`, { method: 'DELETE' }),
+  event: (eventId: string, scope: StatsScope = {}) =>
+    request<EventActions>(`/events/${eventId}/actions${scopeQuery(scope, '?')}`),
+}
+
 export const calibrationApi = {
   get: (videoId: string) => request<Calibration>(`/videos/${videoId}/calibration`),
   preview: (videoId: string, data: CalibrationInput) =>

@@ -566,3 +566,28 @@ the effect of the change, not the accuracy of a real match.
 ### How to verify
 - Make a copy, rename a team, press "Відновити": the old name is back and a second copy
   "Автоматична, перед відновленням" is in the list.
+
+## Rallies only, tagged actions 2026-12-23
+
+- Player: "Лише розіграші" jumps over the pauses and stops after the last rally; the choice is
+  remembered in the browser. It shows how long the play itself lasts.
+- "Дії гравців" under the video: 1 serve, 2 reception, 3 attack, 4 block, 5 ace, 6 error, then a click
+  on the player (or the other way round). A running video waits for the click and goes on after it.
+- New tab "Дії" and Excel sheet "Дії": numbers per player (SPEC §5.9a).
+- Migration `f7a8b9c0d1e2`: new table `action_tags`; no existing data changes. Backups contain the tags.
+- Clicking a player who already has a number no longer puts the cursor into the number field, so the
+  keys work at once.
+
+### Assumptions and known issues
+- A tag keeps the number it was given. If a player had a wrong number and it is corrected later, tags
+  already made keep the wrong one: remove them and tag again.
+- A key pressed more than 3 s after the rally, or closer to the next one, counts for another rally.
+- Deleting a team deletes its tags, like its lineups.
+- Playback stops at the end of a file; the next file of the match has to be opened by hand.
+- Not in "Порівняння" yet.
+
+### How to verify
+- Open a processed video, tick "Лише розіграші", press play: after a rally the picture jumps to the
+  next one.
+- Press 3 during play and click a player: "Записано: Атака …" appears and the video goes on. The tab
+  "Дії" shows the attack; it becomes a point when the rally is won by that team.

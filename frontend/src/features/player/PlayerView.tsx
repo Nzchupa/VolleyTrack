@@ -1,18 +1,20 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 
+import { ActionPanel } from '@/features/actions/ActionPanel'
+import { useActionTagging } from '@/features/actions/useActionTagging'
 import { ScoreBoard } from '@/features/score/ScoreBoard'
-import { ralliesApi, videosApi } from '@/lib/api'
+import { actionsApi, ralliesApi, videosApi } from '@/lib/api'
 
-import { AssignForm, type PickedTrack } from './AssignForm'
+import { AssignForm } from './AssignForm'
 import { ExportPanel } from './ExportPanel'
 import { LineupPanel } from './LineupPanel'
 import { Minimap } from './Minimap'
 import { SideSwitches } from './SideSwitches'
 import { Timeline } from './Timeline'
-import { VideoPlayer } from './VideoPlayer'
+import { VideoPlayer, type PlayerControls } from './VideoPlayer'
 
 const SETTLE_DELAY_MS = 400
 
@@ -31,7 +33,6 @@ export function PlayerView({ videoId, startAt = 0, onSettle }: PlayerViewProps) 
     startAt > 0 ? { t: startAt, n: 0 } : null,
   )
   const [allPeople, setAllPeople] = useState(false)
-  const [picked, setPicked] = useState<PickedTrack | null>(null)
 
   const video = useQuery({ queryKey: ['video', videoId], queryFn: () => videosApi.get(videoId) })
   const fps = video.data?.fps ?? 25
@@ -40,10 +41,13 @@ export function PlayerView({ videoId, startAt = 0, onSettle }: PlayerViewProps) 
     queryKey: ['rallies', videoId],
     queryFn: () => ralliesApi.list(videoId),
   })
-  const rallyStarts = useMemo(
-    () => (rallies.data ?? []).map((rally) => rally.frame_start / fps).sort((a, b) => a - b),
-    [rallies.data, fps],
-  )
+  const actions = useQuery({
+    queryKey: ['actions', videoId],
+    queryFn: () => actionsApi.list(videoId),
+  })
+  const playerRef = useRef<PlayerControls>(null)
+  const tagging = useActionTagging(videoId, fps, playerRef)
+  const { picked } = tagging
 
   // Late, so that stepping through frames does not flood the address bar; browsers refuse
   // too many changes.
@@ -78,9 +82,10 @@ export function PlayerView({ videoId, startAt = 0, onSettle }: PlayerViewProps) 
           allPeople={allPeople}
           onAllPeopleChange={setAllPeople}
           selectedId={picked?.id}
-          onPick={setPicked}
-          rallyStarts={rallyStarts}
+          onPick={tagging.pick}
+          rallies={rallies.data}
           onSettle={settle}
+          controls={playerRef}
         />
         {picked ? (
           <AssignForm
@@ -89,10 +94,21 @@ export function PlayerView({ videoId, startAt = 0, onSettle }: PlayerViewProps) 
             fps={fps}
             currentTime={currentTime}
             info={picked.info}
-            onDone={() => setPicked(null)}
+            onDone={tagging.assigned}
           />
         ) : (
           <p className="text-xs text-muted-foreground">{t('player.pickHint')}</p>
+        )}
+        {video.data && (
+          <ActionPanel
+            eventId={video.data.event_id}
+            videoId={videoId}
+            fps={fps}
+            currentTime={currentTime}
+            rallies={rallies.data ?? []}
+            tagging={tagging}
+            onSeek={seek}
+          />
         )}
         <Timeline
           videoId={videoId}
@@ -100,6 +116,7 @@ export function PlayerView({ videoId, startAt = 0, onSettle }: PlayerViewProps) 
           currentTime={currentTime}
           durationS={durationS}
           switches={video.data?.side_switches ?? undefined}
+          actions={actions.data}
           onSeek={seek}
         />
         {video.data && (
@@ -122,7 +139,7 @@ export function PlayerView({ videoId, startAt = 0, onSettle }: PlayerViewProps) 
           currentTime={currentTime}
           allPeople={allPeople}
           picked={picked}
-          onPick={setPicked}
+          onPick={tagging.pick}
         />
         <LineupPanel videoId={videoId} fps={fps} currentTime={currentTime} />
       </div>

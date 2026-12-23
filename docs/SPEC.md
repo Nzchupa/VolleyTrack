@@ -74,6 +74,8 @@ lineups        id, owner_id, video_id, team_id, from_frame INT (set start, 0 = v
                zones JSON {"1".."6": number}, libero INT NULL   (D32, §5.6b)
 player_anchors id, owner_id, video_id, frame_idx INT, x_px REAL, y_px REAL (feet),
                side ('near'|'far'), team_id NULL, number INT NULL, libero BOOL   (D38, §5.6c)
+action_tags    id, owner_id, video_id, frame_idx INT, team_id, number INT NULL,
+               kind ('serve'|'reception'|'attack'|'block'|'ace'|'error')   (D48, §5.9a)
 settings       owner_id, key, value JSON, PK(owner_id, key)
 ```
 
@@ -469,6 +471,16 @@ also when several of their tracks overlap; max speed and sprints within unbroken
 - **Event stats** = aggregate over the event's videos (time-weighted), excluding unreliable segments by
   default.
 
+### 5.9a Actions tagged by hand (D48)
+- A tag = moment, kind, team and jersey number as entered (number empty = only the team is known). It is
+  not tied to a track: processing, track edits and new numbers for a track never change a tag.
+- Rally of a tag: the one on at that frame, else the closest within 3 s; else none (counts for the
+  whole event only). Worked out on read, so moved borders count at once.
+- Per player, for the event, a set or a rally: serves (aces included), aces, receptions, attacks,
+  blocks, errors, points won. An ace is always a point; an attack or block is one when it is the last
+  tag of a rally won by its team. Rallies that end with an attack or block but have no winner are
+  reported. Tags never set the point winner.
+
 ### 5.10 Comparison
 For players of the team with `is_mine = true`, across selected events: `distance_per_min`,
 `max_speed_mps`, `sprints per rally`, zone distribution. Shown as charts (§9.6).
@@ -484,7 +496,8 @@ Sheets (Ukrainian headers, bold, frozen first row, number formats, column widths
 4. `Розстановка` — rally no., team, player, zone, x, y at rally start.
 5. `Сети` — the players' numbers per set.
 6. `Ефективність` — points per team, set and rotation.
-7. `Довідка` — definitions from §5.9 in Ukrainian.
+7. `Дії` — tagged actions per player (§5.9a).
+8. `Довідка` — definitions from §5.9 in Ukrainian.
 
 ### 5.12 Rendered MP4 export (D33)
 A worker job (`jobs.kind = "export"`) renders one video with the overlay burned in.
@@ -531,6 +544,7 @@ GET/POST          /events                    ?kind=&q=&from=&to=
 GET/PATCH/DELETE  /events/{id}
 GET               /events/{id}/stats         ?include_unreliable=false
 GET               /events/{id}/score         derived score per rally and set (§5.8a)
+GET               /events/{id}/actions       ?set_no=&rally_id=  tagged actions per player (§5.9a)
 GET               /events/{id}/export.xlsx
 
 POST   /events/{id}/videos                   multipart streaming upload -> video + proxy job
@@ -552,6 +566,8 @@ GET    /jobs                                 ?status=
 GET    /jobs/{id}
 POST   /jobs/{id}/cancel
 POST   /jobs/{id}/retry
+GET/POST /videos/{id}/actions                {frame_idx, kind, team_id, number?} (§5.9a)
+DELETE /actions/{id}
 POST   /videos/{id}/exports                  {overlay, labels, minimap, resolution, rally_id?,
                                              from_s?, to_s?} -> queued export job (§5.12)
 GET    /videos/{id}/exports                  export jobs with options, progress and size
@@ -637,11 +653,14 @@ Tabs:
   number; during a rally the score before it, after it the score after it; one click on a team sets the
   rally's point winner; serving team and set boundary can be overridden), timeline with rallies (drag
   boundaries, add/delete; a stripe in the point winner's colour) and camera-motion segments
-  highlighted, playback speed 0.5/1/2×, frame step. Under the timeline: **Експорт MP4** button (dialog
+  highlighted, playback speed 0.5/1/2×, frame step. **Лише розіграші** skips the pauses (from 1 s before
+  a rally to 2 s after it) and stops after the last one. **Дії гравців**: keys 1–6 or buttons tag an
+  action; the player is clicked before or after, meanwhile the video waits. Under the timeline: **Експорт MP4** button (dialog
   with the §5.12 options, custom range starts at the playhead) and the video's exports with progress,
   cancel, download and delete.
 - **Гравці** — table of players (team, number, stats from §5.9); select a player → heatmap with
   invisible area masked + zone grid + numbers.
+- **Дії** — table of the tagged actions per player, for the event, a set or a rally (§5.9a).
 - **Розстановка** — court with serve-formation points per player; filter by serving team and rotation
   key; per-rally scrubber.
 - **Розіграші** — list of all the event's rallies in video order (no., start, duration, serving team,

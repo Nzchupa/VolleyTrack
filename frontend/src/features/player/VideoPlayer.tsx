@@ -1,15 +1,16 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from 'react'
 
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Pause, Play, SkipBack, SkipForward, StepBack, StepForward } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
-import { overlayApi, teamsApi, type TrackDisplay } from '@/lib/api'
+import { overlayApi, teamsApi, type Rally, type TrackDisplay } from '@/lib/api'
 import { cssVar, readableOn } from '@/lib/canvas'
-import { formatClock } from '@/lib/format'
+import { durationText, formatClock } from '@/lib/format'
 
 import type { PickedTrack } from './AssignForm'
+import { notForPlayer } from './keys'
 import {
   ballTrail,
   boxAt,
@@ -21,6 +22,7 @@ import {
   type BallIndex,
   type OverlayIndex,
 } from './overlayFrames'
+import { playSpans, skipFrom, spansLength } from './rallySpans'
 import { PREFETCH_LEAD_S, WINDOW_S, WINDOW_STALE_MS } from './windows'
 
 // Frames of ball trail drawn behind the ball (~0.3 s at 30 fps).
@@ -44,26 +46,32 @@ interface VideoPlayerProps {
   onAllPeopleChange?: (value: boolean) => void
   /** Track drawn as selected. */
   selectedId?: string | null
-  /** A click on a box picks the player, elsewhere null; without it a click only plays. */
-  onPick?: (picked: PickedTrack | null) => void
-  /** Start times of the rallies, for the "previous/next rally" buttons. */
-  rallyStarts?: number[]
+  /**
+   * A click on a box picks the player and stops the video, elsewhere null; without it a click
+   * only plays. ``true`` for a click beside the players means it must not play either.
+   */
+  onPick?: (picked: PickedTrack | null, wasPlaying: boolean) => boolean | void
+  /** For the "previous/next rally" buttons and "rallies only". */
+  rallies?: Rally[]
   /** Time where the video came to rest: paused, or moved while paused. */
   onSettle?: (time: number) => void
+  controls?: Ref<PlayerControls>
 }
+
+/** What others may ask of the player; its real time runs ahead of the reported one. */
+export interface PlayerControls {
+  time: () => number
+  playing: () => boolean
+  play: () => void
+  pause: () => void
+}
+
+const RALLIES_ONLY_KEY = 'volleytrack.ralliesOnly'
 
 // Reach of a tap around a box, in CSS pixels: far players are only ~15 px wide.
 // DE: Reichweite eines Tipps um eine Box in CSS-Pixeln; entfernte Spieler sind nur ~15 px breit.
 const TAP_REACH_PX = 6
 const JUMP_S = 5
-
-/** Fields that use the arrow keys or typing themselves. */
-function keepsKeys(target: EventTarget | null): boolean {
-  return (
-    target instanceof HTMLElement &&
-    target.closest('input:not([type=checkbox]), select, textarea') !== null
-  )
-}
 
 /**
  * Where the picture lies in the player. The video is letterboxed (object-fit: contain)
@@ -87,8 +95,9 @@ export function VideoPlayer({
   onAllPeopleChange,
   selectedId = null,
   onPick,
-  rallyStarts,
+  rallies,
   onSettle,
+  controls,
 }: VideoPlayerProps) {
   const { t } = useTranslation()
   const videoRef = useRef<HTMLVideoElement>(null)
@@ -102,6 +111,36 @@ export function VideoPlayer({
   const [currentTime, setCurrentTime] = useState(0)
   const [duration, setDuration] = useState(0)
   const teams = useQuery({ queryKey: ['teams'], queryFn: teamsApi.list })
+
+  // Kept in the browser: the second file of a match goes on the same way.
+  // DE: Im Browser gemerkt: die zweite Datei eines Spiels läuft genauso weiter.
+  const [ralliesOnly, setRalliesOnly] = useState(
+    () => window.localStorage.getItem(RALLIES_ONLY_KEY) === 'true',
+  )
+  const spans = useMemo(() => playSpans(rallies ?? [], fps), [rallies, fps])
+  const skipRef = useRef(() => {})
+  const inRallyRef = useRef(false)
+  skipRef.current = () => {
+    const video = videoRef.current
+    if (!video || !ralliesOnly || spans.length === 0 || video.paused || video.seeking) {
+      return
+    }
+    const target = skipFrom(spans, video.currentTime)
+    if (typeof target === 'number') {
+      video.currentTime = target
+    } else if (target === 'end' && inRallyRef.current) {
+      // Only when the last rally has just ended: who starts the video after it wants to see it.
+      // DE: Nur direkt nach dem letzten Ballwechsel; wer danach startet, will es sehen.
+      video.pause()
+    }
+    inRallyRef.current = target !== 'end'
+  }
+  useImperativeHandle(controls, () => ({
+    time: () => videoRef.current?.currentTime ?? 0,
+    playing: () => videoRef.current !== null && !videoRef.current.paused,
+    play: () => void videoRef.current?.play(),
+    pause: () => videoRef.current?.pause(),
+  }))
 
   const queryClient = useQueryClient()
   const windowStart = Math.floor(currentTime / WINDOW_S) * WINDOW_S
@@ -153,6 +192,7 @@ export function VideoPlayer({
       const time = video.currentTime
       setCurrentTime(time)
       onTimeChange(time)
+      skipRef.current()
     }
     // Redraw on every presented video frame. `timeupdate` fires only ~4× per second,
     // which made boxes jump and trail behind the players.
@@ -332,12 +372,15 @@ export function VideoPlayer({
           y,
         )
       const info = hit && tracksRef.current[hit[0]]
+      const wasPlaying = !video.paused
       if (info) {
         video.pause()
-        onPick({ id: hit[0], info })
+        onPick({ id: hit[0], info }, wasPlaying)
         return
       }
-      onPick(null)
+      if (onPick(null, wasPlaying)) {
+        return
+      }
     }
     togglePlay()
   }
@@ -351,8 +394,9 @@ export function VideoPlayer({
 
   // The next start, or the previous one; shortly after a start "previous" means the one before.
   // DE: Der nächste Beginn oder der vorige; kurz nach einem Beginn meint „voriger“ den davor.
-  const nextRally = rallyStarts?.find((start) => start > currentTime + 0.1)
-  const previousRally = rallyStarts?.filter((start) => start < currentTime - 1).at(-1)
+  const rallyStarts = (rallies ?? []).map((rally) => rally.frame_start / fps).sort((a, b) => a - b)
+  const nextRally = rallyStarts.find((start) => start > currentTime + 0.1)
+  const previousRally = rallyStarts.filter((start) => start < currentTime - 1).at(-1)
   function goTo(time: number | undefined) {
     if (time !== undefined && videoRef.current) {
       videoRef.current.currentTime = time
@@ -363,8 +407,7 @@ export function VideoPlayer({
   // DE: Ohne Abhängigkeiten: der Handler braucht die aktuelle Zeit und Ballwechsel.
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
-      const modified = event.ctrlKey || event.metaKey || event.altKey
-      if (modified || keepsKeys(event.target) || document.querySelector('[role=dialog]')) {
+      if (notForPlayer(event)) {
         return
       }
       if (event.code === 'Space') {
@@ -426,7 +469,10 @@ export function VideoPlayer({
           onLoadedMetadata={(event) => setDuration(event.currentTarget.duration)}
           // The video itself says whether it plays: it also stops at its end or by a media key.
           // DE: Das Video meldet selbst, ob es läuft: es stoppt auch am Ende oder per Medientaste.
-          onPlay={() => setPlaying(true)}
+          onPlay={() => {
+            setPlaying(true)
+            skipRef.current()
+          }}
           onPause={(event) => {
             setPlaying(false)
             onSettle?.(event.currentTarget.currentTime)
@@ -464,7 +510,7 @@ export function VideoPlayer({
         >
           <StepForward size={16} />
         </Button>
-        {rallyStarts && rallyStarts.length > 0 && (
+        {rallyStarts.length > 0 && (
           <>
             <Button
               variant="outline"
@@ -507,6 +553,24 @@ export function VideoPlayer({
           <option value={1}>1×</option>
           <option value={2}>2×</option>
         </select>
+        {spans.length > 0 && (
+          <label className="flex items-center gap-1 text-sm" title={t('player.ralliesOnlyHint')}>
+            <input
+              type="checkbox"
+              checked={ralliesOnly}
+              onChange={(event) => {
+                setRalliesOnly(event.target.checked)
+                window.localStorage.setItem(RALLIES_ONLY_KEY, String(event.target.checked))
+              }}
+            />
+            {t('player.ralliesOnly')}
+            {duration > 0 && (
+              <span className="text-muted-foreground">
+                ({durationText(t, spansLength(spans, duration))})
+              </span>
+            )}
+          </label>
+        )}
         <label className="flex items-center gap-1 text-sm">
           <input type="checkbox" checked={showBoxes} onChange={(event) => setShowBoxes(event.target.checked)} />
           {t('player.boxes')}

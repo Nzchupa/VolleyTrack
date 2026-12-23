@@ -8,7 +8,7 @@ import { toast } from 'sonner'
 import { confirmAction } from '@/components/confirm'
 import { ErrorState } from '@/components/ErrorState'
 import { Button } from '@/components/ui/button'
-import { ralliesApi, teamsApi, type Rally } from '@/lib/api'
+import { ralliesApi, teamsApi, type ActionTag, type Rally } from '@/lib/api'
 import { formatClock } from '@/lib/format'
 
 import { RallyBounds } from './RallyBounds'
@@ -20,10 +20,12 @@ interface TimelineProps {
   durationS: number
   /** Frames where the teams change halves. */
   switches?: number[]
+  /** Tagged actions, drawn as short ticks. */
+  actions?: ActionTag[]
   onSeek: (time: number) => void
 }
 
-export function Timeline({ videoId, fps, currentTime, durationS, switches, onSeek }: TimelineProps) {
+export function Timeline({ videoId, fps, currentTime, durationS, switches, actions, onSeek }: TimelineProps) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const barRef = useRef<HTMLDivElement>(null)
@@ -126,6 +128,14 @@ export function Timeline({ videoId, fps, currentTime, durationS, switches, onSee
             className="absolute top-0 h-full border-l-2 border-dashed border-foreground"
             style={{ left: `${(switched / totalFrames) * 100}%` }}
             title={t('sides.marker')}
+          />
+        ))}
+
+        {actions?.map((action) => (
+          <div
+            key={action.id}
+            className="pointer-events-none absolute top-0 h-2 w-0.5 bg-foreground"
+            style={{ left: `${(action.frame_idx / totalFrames) * 100}%` }}
           />
         ))}
 

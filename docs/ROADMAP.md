@@ -166,6 +166,10 @@ clip and finds nearly all of its players; every rally of the clip still has its 
 - [x] End-to-end tests of the whole path on a drawn match (`uv run pytest -m e2e`, own CI job).
 - [x] Backup and restore from the settings; a restore saves the present state first (SPEC §5.13).
 
+### F — Rallies only and tagged actions (added by the owner, 2026-12-23, D48)
+- [x] Player skips the pauses between rallies.
+- [x] Tag actions with keys 1–6 and a click; numbers per player for the event, a set or a rally; Excel.
+
 ### M9 — Hardening and v1.0
 #### Part M9a — 2-hour run, error and empty states
 - [ ] Process a full 2-hour match end-to-end; fix memory/performance issues; record timings.

@@ -22,7 +22,8 @@ interface AssignFormProps {
   fps: number
   currentTime: number
   info: TrackDisplay
-  onDone: () => void
+  /** With the team and number just given, or nothing when closed without. */
+  onDone: (assigned?: { teamId: string; number: number }) => void
 }
 
 /** Team and number for the player picked on the video or the map. Mount with the track as `key`. */
@@ -53,7 +54,8 @@ export function AssignForm({ videoId, fps, currentTime, info, onDone }: AssignFo
         void queryClient.invalidateQueries({ queryKey: [key, videoId] })
       }
       void queryClient.invalidateQueries({ queryKey: ['event-stats'] })
-      onDone()
+      void queryClient.invalidateQueries({ queryKey: ['players', teamId] })
+      onDone({ teamId, number: Number(number) })
     },
     onError: (error) => toast.error(error.message),
   })
@@ -85,7 +87,7 @@ export function AssignForm({ videoId, fps, currentTime, info, onDone }: AssignFo
           size="icon"
           className="shrink-0"
           aria-label={t('common.cancel')}
-          onClick={onDone}
+          onClick={() => onDone()}
         >
           <X size={16} />
         </Button>
@@ -116,7 +118,9 @@ export function AssignForm({ videoId, fps, currentTime, info, onDone }: AssignFo
               inputMode="numeric"
               aria-label={t('editor.number')}
               placeholder={t('editor.number')}
-              autoFocus
+              // With a number already there the keys stay free for tagging actions.
+              // DE: Ist schon eine Nummer da, bleiben die Tasten für Aktionen frei.
+              autoFocus={info.number == null}
               value={number}
               onChange={(event) => setNumber(event.target.value)}
             />
