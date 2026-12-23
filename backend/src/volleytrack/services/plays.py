@@ -115,6 +115,11 @@ def _touch(touch: Touch, tracks: dict[int, dict], team_on: dict[int, str], fps: 
         "track_no": touch.person.track if touch.person else None,
         "number": track.get("number"),
         "identity": track.get("identity"),
+        # Where that player stood; the ball itself is at x, y, z.
+        # DE: Wo dieser Spieler stand; der Ball selbst ist bei x, y, z.
+        "stand_m": [round(float(touch.person.x_m), 2), round(float(touch.person.y_m), 2)]
+        if touch.person
+        else None,
         "side": touch.side,
         "x_m": round(float(touch.place[0]), 2),
         "y_m": round(float(touch.place[1]), 2),

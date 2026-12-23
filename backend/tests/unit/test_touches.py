@@ -122,7 +122,7 @@ def test_a_kill_is_read_from_serve_to_floor() -> None:
     assert touches[-1].speed_mps > 14
     assert min(t.confidence for t in touches) > 0.6
     assert ending.result == "in"
-    assert (ending.x_m, ending.y_m) == pytest.approx((5.0, 3.0), abs=0.6)
+    assert (ending.x_m, ending.y_m) == pytest.approx((5.0, 3.0), abs=0.3)
     assert ending.winner_side == 1
 
 

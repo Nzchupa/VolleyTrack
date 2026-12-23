@@ -33,6 +33,8 @@ class RuleParams:
     before: float = 4.0  # a turn before the serve
     toss: float = 0.8  # the same at the hands of somebody behind the court
     served_mps: float = 7.0
+    serve_low_m: float = 1.2  # nobody serves from below this
+    low_serve: float = 4.0
     over_net_m: float = 2.5
     unseen_from_net_m: float = 4.0
     toss_fits: float = 3.0
@@ -47,7 +49,9 @@ class RuleParams:
     held: float = 0.3
     joust: float = 0.7
     hidden_attack: float = -0.5
-    after: float = 2.0  # a turn in the air at somebody's hands after the end
+    after: float = 2.0  # a turn in the air after the end
+    over_s: float = 3.0  # a dead ball is picked up and put away soon
+    plays_on: float = 1.0  # every second the ball is still thrown about after that
     no_floor: float = 1.5
     no_play: float = 25.0  # a whole rally without a touch
     floor_unit: float = 12.0  # so much worse a flight costs 1 when it has to end on the floor
@@ -153,8 +157,11 @@ def _track(person: Person | None) -> int | None:
 
 def _next(old: Reading, k: int, contact: Contact, contacts, params: RuleParams):
     if old.phase == "over":
-        busy = contact.place[2] > 1.0 and any(p.gap <= params.reach for p in contact.people)
-        yield replace(old, cost=old.cost + (params.after if busy else 0.2 * params.after))
+        # Only people turn a ball in the air. DE: In der Luft wenden den Ball nur Menschen.
+        cost = params.after if contact.place[2] > 1.0 else 0.2 * params.after
+        since = max(contacts[k - 1].t_s, contacts[old.floor].t_s + params.over_s)
+        cost += params.plays_on * max(contact.t_s - since, 0.0)
+        yield replace(old, cost=old.cost + cost)
         return
     if old.phase == "before":
         behind = [p for p in contact.people if p.from_net_m >= params.serve_from_net_m]
@@ -166,6 +173,7 @@ def _next(old: Reading, k: int, contact: Contact, contacts, params: RuleParams):
         yield replace(old, cost=old.cost + (params.toss if held else params.before))
         for person in behind:
             cost = old.cost + _player_cost(person, contact, params, 2 * params.far_m)
+            cost += params.low_serve * (contact.place[2] < params.serve_low_m)
             yield Reading(
                 cost, (Play(k, person, person.side, "serve", 0.0, cost - old.cost),), "live", 0
             )

@@ -115,10 +115,10 @@ export function ActionsTab({
             column('serves', 'aces'),
             column('receptions'),
             column('sets'),
+            column('digs'),
             column('attacks', 'attack_points'),
             column('tips'),
             column('blocks', 'block_points'),
-            column('digs'),
             column('errors'),
           ]}
           caption={

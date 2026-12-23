@@ -57,6 +57,7 @@ PLACES = {
 SERVE_PLACE = (7.0, -1.1)
 SERVE_BEFORE_S = 1.0  # the server stands behind the line this long before the serve
 WALK_S = 2.0
+REACH_S = 1.2  # from the own way to the ball, and back again
 BREAK_S = 10.0  # landing → next serve
 STAFF = ((-2.6, 9.0), (12.2, 13.0))  # referee and coach, off the court
 SPARE_BALL = (11.4, 4.0)
@@ -153,8 +154,8 @@ def _touches(plan: RallyPlan, near: str) -> list[tuple[float, tuple[float, float
         last = "B" if plan.winner == "A" else "A"
     while True:
         touches.append((t, at(side, 4.8, 3.0, 0.8)))
-        touches.append((t + 1.1, at(side, 5.2, 7.9, 2.2)))
-        touches.append((t + 2.6, at(side, 2.0, 8.0, 3.0)))
+        touches.append((t + 1.1, at(side, 5.2, 7.9, 2.0)))
+        touches.append((t + 2.6, at(side, 2.0, 8.0, 2.5)))
         t += 3.3
         # Both sides attack once before the point falls, so a rally has some length.
         # DE: Beide Seiten greifen einmal an, damit ein Ballwechsel Länge hat.
@@ -187,6 +188,16 @@ def _run(path: np.ndarray, start: int, end: int, front: bool, near: bool, k: int
     base = path[start].copy()
     path[start : end + 1, 0] = base[0] + radius * np.sin(angle)
     path[start : end + 1, 1] = base[1] + towards * radius * (1 - np.cos(angle))
+
+
+def _reach(path: np.ndarray, contact: int, spot: tuple[float, float]) -> None:
+    """Leave the circle to stand at ``spot`` when the ball arrives, then go back to it.
+
+    DE: Den Kreis verlassen, um beim Eintreffen des Balls an ``spot`` zu stehen, dann zurück.
+    """
+    ramp = round(REACH_S * FPS)
+    share = 0.5 + 0.5 * np.cos(np.pi * np.linspace(-1, 1, 2 * ramp + 1))
+    path[contact - ramp : contact + ramp + 1] += share[:, None] * (np.array(spot) - path[contact])
 
 
 def play(plans: list[RallyPlan], near: str, zones: dict[str, dict[int, int]]) -> Half:
@@ -232,6 +243,14 @@ def play(plans: list[RallyPlan], near: str, zones: dict[str, dict[int, int]]) ->
                     begin = serve + round(1.6 * FPS)
                     _walk(path, serve, begin, on_half(*PLACES[1], team == near))
                 _run(path, begin, landing, zone in (2, 3, 4), team == near, zone)
+        # Back row, setter and wing play the ball, over and over (DE: Annahme, Pass, Angriff).
+        for k, (after_s, (x, y, _z)) in enumerate(contacts[1:-1]):
+            team = near if y < 9.0 else ("B" if near == "A" else "A")
+            _reach(
+                half.paths[(team, now[team][(6, 3, 4)[k % 3]])],
+                serve + round(after_s * FPS),
+                (x, y),
+            )
         _fly(half.ball, contacts, serve)
         if plan.winner != plan.server:  # side-out: the winner rotates
             old = now[plan.winner]

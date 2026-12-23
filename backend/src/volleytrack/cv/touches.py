@@ -571,7 +571,9 @@ def _read_chain(
         keep = chain.owner < grounded[0]
         chain = _Chain(chain.seen[keep], chain.owner[keep], chain.nodes[: grounded[0] + 1])
     places, _cost = fit(chain, floor, grounded)
-    after, _before = _speeds(chain, places)
+    after, before = _speeds(chain, places)
+    if grounded:
+        places[-1] = _landing(chain, places[-1], before[-1], times_s, points, camera)
     touches = []
     for play in reading.plays:
         k = play.contact
@@ -619,6 +621,25 @@ def _court_status(x_m: float, y_m: float, params: TouchParams) -> str | None:
     if outside <= params.in_margin_m:
         return "in"
     return "out" if outside >= params.out_margin_m else None
+
+
+def _landing(chain, place, speed, times_s, points, camera) -> np.ndarray:
+    """The place on the floor from the sighting closest to it.
+
+    There the height is known, so one sighting says more than the flight as a whole.
+    DE: Der Ort am Boden aus der nächstgelegenen Sichtung: dort ist die Höhe bekannt, also sagt
+    sie mehr als der ganze Flug.
+    """
+    k = chain.seen[np.argmin(np.abs(times_s[chain.seen] - chain.nodes[-1]))]
+    ahead_s = chain.nodes[-1] - times_s[k]
+    if abs(ahead_s) > 0.06:
+        return place
+    height_m = max(BALL_RADIUS_M - speed[2] * ahead_s, BALL_RADIUS_M)
+    exact = camera.at_height(points[k], height_m) + speed * ahead_s
+    # A false sighting must not carry it away. DE: Eine Fehlsichtung darf ihn nicht verschieben.
+    if np.linalg.norm(exact[:2] - place[:2]) > 2.0:
+        return place
+    return np.array([exact[0], exact[1], BALL_RADIUS_M])
 
 
 def _ending(chain, places, after, touches, seen: bool, params: TouchParams) -> Ending | None:
