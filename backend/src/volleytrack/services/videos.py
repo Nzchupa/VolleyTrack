@@ -22,6 +22,7 @@ from volleytrack.db.models import (
     Note,
     PlayerAnchor,
     Rally,
+    RallyReview,
     Track,
     TrackEdit,
     User,
@@ -121,6 +122,7 @@ def update_video(db: Session, user: User, video_id: str, **fields) -> Video | No
 # removes its media, derived data and history).
 # DE: Zeilen, die genau einem Video gehören und mit ihm gelöscht werden.
 VIDEO_CHILD_MODELS = (
+    RallyReview,
     Job,
     Track,
     TrackEdit,

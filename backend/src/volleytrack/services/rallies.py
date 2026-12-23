@@ -8,11 +8,11 @@ from __future__ import annotations
 import json
 from collections import defaultdict
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from volleytrack.core.storage import Storage
-from volleytrack.db.models import Event, Rally, User, Video
+from volleytrack.db.models import Event, Rally, RallyReview, User, Video
 from volleytrack.db.repositories import videos as videos_repo
 
 POINT_SOURCES = ("manual", "auto")
@@ -23,7 +23,7 @@ POINT_SOURCES = ("manual", "auto")
 EDITED = "edited"
 
 
-def _get_rally(db: Session, user: User, rally_id: str) -> Rally | None:
+def get_rally(db: Session, user: User, rally_id: str) -> Rally | None:
     return db.scalar(
         select(Rally)
         .join(Video, Rally.video_id == Video.id)
@@ -80,14 +80,14 @@ def update_rally(db: Session, user: User, rally_id: str, **fields) -> Rally | No
     DE: Grenzen, Punktgewinner, Aufschlagteam oder Satzbeginn ändern; von Hand gesetzte
     Werte bekommen die Quelle 'manual'. Teams müssen Team A oder B der Veranstaltung sein.
     """
-    rally = _get_rally(db, user, rally_id)
+    rally = get_rally(db, user, rally_id)
     if rally is None:
         return None
     if fields.get("frame_end", rally.frame_end) <= fields.get("frame_start", rally.frame_start):
         raise ValueError("frame_end must be after frame_start")
     for key in ("point_team_id", "serving_team_id"):
         if fields.get(key) is not None:
-            _check_event_team(db, rally, fields[key])
+            check_event_team(db, rally, fields[key])
     if "point_team_id" in fields:
         source = fields.pop("point_source", None) or "manual"
         if source not in POINT_SOURCES:
@@ -106,7 +106,7 @@ def update_rally(db: Session, user: User, rally_id: str, **fields) -> Rally | No
     return rally
 
 
-def _check_event_team(db: Session, rally: Rally, team_id: str) -> None:
+def check_event_team(db: Session, rally: Rally, team_id: str) -> None:
     video = db.get(Video, rally.video_id)
     event = db.get(Event, video.event_id) if video is not None else None
     if event is None or team_id not in (event.team_a_id, event.team_b_id):
@@ -114,12 +114,13 @@ def _check_event_team(db: Session, rally: Rally, team_id: str) -> None:
 
 
 def delete_rally(db: Session, user: User, rally_id: str) -> bool:
-    rally = _get_rally(db, user, rally_id)
+    rally = get_rally(db, user, rally_id)
     if rally is None:
         return False
     # A found rally stays as a marker, or the next stats run would find it again.
     # DE: Ein gefundener Ballwechsel bleibt als Markierung, sonst käme er wieder.
     if rally.source == "manual":
+        db.execute(delete(RallyReview).where(RallyReview.rally_id == rally.id))
         db.delete(rally)
     else:
         rally.deleted = True
@@ -168,12 +169,14 @@ def populate_rallies(db: Session, video: Video, rallies: list) -> int:
             continue
         new.append(span)
 
+    reviewed = set(db.scalars(select(RallyReview.rally_id).where(RallyReview.video_id == video.id)))
     claims: dict[int | None, list[Rally]] = defaultdict(list)
     for prev in old_auto:
         if not (
             prev.point_source == "manual"
             or prev.serving_source == "manual"
             or prev.set_start is not None
+            or prev.id in reviewed
         ):
             db.delete(prev)
             continue
