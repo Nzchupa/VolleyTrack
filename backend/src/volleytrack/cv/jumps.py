@@ -30,6 +30,7 @@ from volleytrack.cv.keypoints import (
 from volleytrack.cv.rows import Rows
 
 FEET_SEEN_S = 0.15
+MAX_RAISED_S = 1.5
 
 
 @dataclass(frozen=True)
@@ -207,7 +208,9 @@ def _raised(
     edges = np.flatnonzero(np.diff(np.concatenate([[False], high, [False]]).astype(int)))
     out = []
     for first, end in edges.reshape(-1, 2):
-        if t[end - 1] - t[first] >= 0.1:
+        # Longer than any jump: the size of the person is off (sitting on a stand, wrong place).
+        # DE: Länger als jeder Sprung: Die Größe der Person stimmt nicht (Tribüne, falscher Ort).
+        if 0.1 <= t[end - 1] - t[first] <= MAX_RAISED_S:
             out.append((int(first), int(end - 1)))
     return out
 
@@ -228,11 +231,15 @@ def _measure(
     shortest, longest = params.window_s
     lo = int(np.searchsorted(t, t[first] - 0.4, "left"))
     hi = int(np.searchsorted(t, t[last] + 0.4, "right"))
+    # The parabola has to cover the middle of the stretch (DE: die Mitte muss darin liegen).
+    middle = (t[first] + t[last]) / 2
     best: tuple[float, Jump] | None = None
     for i in range(lo, hi):
+        if t[i] > middle:
+            break
         for j in range(i + params.min_samples - 1, hi):
             length = t[j] - t[i]
-            if length < shortest:
+            if length < shortest or t[j] < middle:
                 continue
             if length > longest:
                 break
@@ -257,7 +264,8 @@ def _parabola(
 ) -> tuple[float, Jump] | None:
     span = slice(i, j + 1)
     dt = t[span] - t[i]
-    design = np.column_stack([np.ones(len(dt)), dt])
+    centred = dt - dt.mean()
+    spread = float(centred @ centred)
     fall = 0.5 * GRAVITY_MPS2 * dt**2
     # The height needs the place on the floor, and the place needs the moments the feet left
     # and came back, which follow from the height: two rounds settle it.
@@ -273,14 +281,17 @@ def _parabola(
         share = np.clip((t[span] - off_s) / (on_s - off_s), 0.0, 1.0)
         floor = off + share[:, None] * (on - off)
         hips = height_above(camera, floor, body.hips[span])
-        (start_m, up_mps), *_ = np.linalg.lstsq(design, hips + fall, rcond=None)
+        # Without gravity the way of the hips is a straight line (DE: ohne g eine Gerade).
+        line = hips + fall
+        up_mps = float(centred @ line) / spread
+        start_m = float(line.mean()) - up_mps * float(dt.mean())
         top_s = up_mps / GRAVITY_MPS2
         height_m = float(start_m + up_mps**2 / (2 * GRAVITY_MPS2) - stand_m)
         if not 0.1 <= height_m <= 2 * params.max_height_m or not 0.0 < top_s < dt[-1]:
             return None
         half_s = np.sqrt(2 * height_m / GRAVITY_MPS2)
         off_s, on_s = t[i] + top_s - half_s, t[i] + top_s + half_s
-    misfit = float(np.sqrt(np.mean((design @ [start_m, up_mps] - hips - fall) ** 2)))
+    misfit = float(np.sqrt(np.mean((start_m + up_mps * dt - line) ** 2)))
     if misfit > params.max_misfit_m or not 0.12 <= top_s <= dt[-1] - 0.12:
         return None
     if not params.min_height_m <= height_m <= params.max_height_m:

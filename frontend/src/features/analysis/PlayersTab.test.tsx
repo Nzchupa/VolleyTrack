@@ -54,7 +54,8 @@ beforeEach(() => {
   vi.spyOn(actionsApi, 'event').mockResolvedValue({
     event_id: 'e',
     players: [{ team_id: 'a', number: 7, points: 6, errors: 1, aces: 2 } as PlayerActions],
-    unknown_points: 0, auto: 0,
+    unknown_points: 0,
+    auto: 0,
   })
   vi.spyOn(scoreApi, 'event').mockResolvedValue({ rallies: [], sets: [] } as unknown as EventScore)
   vi.spyOn(videosApi, 'list').mockResolvedValue([])
