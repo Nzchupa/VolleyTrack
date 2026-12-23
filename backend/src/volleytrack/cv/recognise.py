@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from volleytrack.cv.appearance import LOOK_DIMS, TrackLook
-from volleytrack.cv.geometry import NET_Y_M
+from volleytrack.cv.geometry import COURT_WIDTH_M, NET_Y_M
 from volleytrack.cv.identity import TEAM_CAPACITY, UNKNOWN_TEAM_CAPACITY, Tracklet
 from volleytrack.cv.jersey import best_number, contradict
 
@@ -53,6 +53,10 @@ NEVER = -1e6
 # with the length of the video, not with its square.
 # DE: Gruppen entstehen erst in Abschnitten aus so vielen Tracks und werden dann verbunden.
 STRETCH = 150
+# What a second of a track in a slot is worth, compared with the scores.
+# DE: Was eine Sekunde eines Tracks in einem Slot wert ist, verglichen mit den Punktzahlen.
+SLOT_WORTH_PER_S = 1.0
+SLOT_WORTH_MAX_S = 10.0
 BLOCK = 256
 MAX_ROUNDS = 20
 
@@ -69,9 +73,13 @@ CLEAR_OF_NET_M = 2.0
 MIN_CLEAR_TRACKS = 5
 MIN_CLEAR_LOOKS = 4.0
 SIDE_LOOK_ACCURACY = 0.85
-# Similarity to a player's mean look from which a track off the court is still that player.
-# DE: Ab dieser Ähnlichkeit zum mittleren Aussehen eines Spielers ist es noch dieser Spieler.
+# Mean similarity to the most similar tracks of one half from which somebody off the court is
+# a player: on the test clips players had 0.59-0.95, bench and spectators mostly below 0.47.
+# DE: Ab dieser mittleren Ähnlichkeit zu den ähnlichsten Tracks einer Hälfte ist jemand neben
+# dem Feld ein Spieler (Testclips: Spieler 0,59-0,95, Bank und Zuschauer meist unter 0,47).
 KNOWN_LOOK = 0.6
+ALIKE_TRACKS = 3
+MIN_EDGE_LOOKS = 3.0
 
 
 @dataclass
@@ -344,52 +352,98 @@ def _fit(people: list[Person], score: np.ndarray, label: np.ndarray, capacity: i
             if sums[i, best] > NEVER / 10:
                 label[i] = best
                 sums[:, best] += score[:, i]
-    return [
-        Group(
-            [people[i].track_no for i in np.flatnonzero(label == slot).tolist()],
-            found[k][1] if found[k][1] is not None and owner[found[k][1]] == k else None,
-            found[k][2],
-        )
-        for slot, k in enumerate(kept)
-    ]
+    label = _settle(score, label, court_s, pinned)
+    groups = []
+    for slot, k in enumerate(kept):
+        members = np.flatnonzero(label == slot)
+        number, evidence = found[k][1:]
+        # The track the number was read on may have moved to another slot.
+        # DE: Der Track mit der gelesenen Nummer kann in einen anderen Slot gewechselt sein.
+        if number is None or owner[number] != k or _number(people, members)[0] != number:
+            number = None
+        groups.append(Group([people[i].track_no for i in members.tolist()], number, evidence))
+    return groups
+
+
+def _settle(
+    score: np.ndarray, label: np.ndarray, court_s: np.ndarray, pinned: np.ndarray
+) -> np.ndarray:
+    """Give the tracks left without a slot a place, moving others out of the way if it pays.
+
+    A track that does not fit takes the slot from the tracks seen at the same time, which then
+    look for another one. Kept when the total of the scores and of the time in slots grows.
+    DE: Übrig gebliebenen Tracks einen Slot geben: wer nicht passt, verdrängt gleichzeitige
+    Tracks, die sich dann einen anderen suchen. Gilt nur, wenn die Gesamtsumme wächst.
+    """
+    slots = int(label.max()) + 1
+    worth = SLOT_WORTH_PER_S * np.minimum(court_s, SLOT_WORTH_MAX_S)
+    for _ in range(3):
+        moved = False
+        for i in sorted(np.flatnonzero(label < 0).tolist(), key=lambda k: -court_s[k]):
+            best_gain, best = 0.0, None
+            for slot in range(slots):
+                trial = label.copy()
+                inside = np.flatnonzero(trial == slot)
+                out = inside[score[i, inside] < NEVER / 10]
+                if pinned[out].any():
+                    continue
+                stay = np.setdiff1d(inside, out)
+                gain = worth[i] + float(score[i, stay].sum())
+                gain -= float(score[np.ix_(out, stay)].sum()) + float(worth[out].sum())
+                gain -= float(np.triu(score[np.ix_(out, out)], 1).sum())
+                trial[out] = -1
+                trial[i] = slot
+                for k in sorted(out.tolist(), key=lambda j: -court_s[j]):
+                    sums = [float(score[k, trial == other].sum()) for other in range(slots)]
+                    to = int(np.argmax(sums))
+                    if sums[to] + worth[k] > 0:
+                        trial[k] = to
+                        gain += sums[to] + float(worth[k])
+                if gain > best_gain:
+                    best_gain, best = gain, trial
+            if best is not None:
+                label, moved = best, True
+        if not moved:
+            break
+    return label
 
 
 def known_players(people: list[Person], edge: list[Person]) -> set[int]:
-    """Tracks of ``edge`` (mostly outside the play area) that belong to a player of ``people``.
+    """Tracks of ``edge`` (mostly outside the play area) of somebody in the kit of a player.
 
-    A player running off the court, or a piece of a track cut there, fails the play-area
-    filter although it is the same person. Bench and spectators look like nobody on the court.
-    DE: Tracks aus ``edge`` (meist außerhalb des Spielbereichs), die zu einem Spieler aus
-    ``people`` gehören: wer kurz vom Feld läuft, fällt sonst durch den Filter. Bank und
-    Zuschauer sehen niemandem auf dem Feld ähnlich.
+    Far behind the end line a few pixels are metres, so a player waiting there fails the
+    play-area filter, as does one who runs off the court. Bench and spectators look like
+    nobody on the court; a team mate on the bench never comes onto it.
+    DE: Tracks aus ``edge`` (meist außerhalb des Spielbereichs) von jemandem im Trikot eines
+    Spielers. Weit hinter der Grundlinie sind wenige Pixel Meter; ein dort wartender Spieler
+    fällt sonst durch den Filter. Bank und Zuschauer sehen niemandem auf dem Feld ähnlich, und
+    ein Mitspieler auf der Bank kommt nie aufs Feld.
     """
-    edge = [p for p in edge if p.look and p.look.seen >= MIN_CLEAR_LOOKS]
-    people = [p for p in people if p.look]
-    if not edge or not people:
+    seen = [p for p in people if p.look and p.look.seen >= MIN_CLEAR_LOOKS]
+    edge = [
+        p
+        for p in edge
+        if p.look
+        and p.look.seen >= MIN_EDGE_LOOKS
+        and (p.court_s > 0 or min(_beside_m(p.start_xy), _beside_m(p.end_xy)) <= 0)
+    ]
+    if not edge or not seen:
         return set()
-    everyone = sorted(people + edge, key=lambda p: (p.t_start, p.track_no))
-    guest = np.isin([p.track_no for p in everyone], [p.track_no for p in edge])
-    score = _scores(everyone)
-    label = np.full(len(everyone), -1)
-    inner = score[np.ix_(~guest, ~guest)]
-    label[~guest] = _improve(inner, _grow(inner))
-    groups = int(label.max()) + 1
-    sums = _sums(score, label, groups)
-    means = np.zeros((groups, LOOK_DIMS))
-    for person, group in zip(everyone, label.tolist(), strict=True):
-        if group >= 0 and person.look:
-            means[group] += person.look.look * person.look.seen
-    means /= np.maximum(np.linalg.norm(means, axis=1, keepdims=True), 1e-9)
+    near = np.array([p.start_xy[1] < NET_Y_M for p in seen])
+    looks = np.array([p.look.look for p in seen if p.look])
     found: set[int] = set()
-    for i in np.flatnonzero(guest).tolist():
-        look = everyone[i].look
-        assert look is not None
-        alike = means @ look.look
-        best = int(np.argmax(np.where(sums[i] > 0, alike, -1.0)))
-        if sums[i, best] > 0 and alike[best] >= KNOWN_LOOK:
-            found.add(everyone[i].track_no)
-            sums[:, best] += score[:, i]
+    for person in edge:
+        assert person.look is not None
+        alike = looks @ person.look.look
+        for half in (alike[near], alike[~near]):
+            if len(half) and float(np.sort(half)[-ALIKE_TRACKS:].mean()) >= KNOWN_LOOK:
+                found.add(person.track_no)
     return found
+
+
+def _beside_m(xy: tuple[float, float]) -> float:
+    """How far beside the court, 0 between the side lines (also far behind an end line)."""
+    return max(-xy[0], xy[0] - COURT_WIDTH_M, 0.0)
 
 
 def sides_by_look(

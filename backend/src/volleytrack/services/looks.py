@@ -82,7 +82,7 @@ def look_at_people(
         )
         if looks is None:
             return None, 0
-        cuts = split_tracks_file(tracks_path, looks, fps=fps)
+        cuts = split_tracks_file(tracks_path, looks, fps=fps, court=court)
         logger.info(
             "%d looks at people in %.0f s, %d cuts", len(looks), time.monotonic() - started, cuts
         )

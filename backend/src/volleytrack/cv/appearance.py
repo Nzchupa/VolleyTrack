@@ -48,6 +48,7 @@ from volleytrack.cv.keypoints import (
     foot_points_px,
 )
 from volleytrack.cv.rows import Rows, write_parquet
+from volleytrack.cv.smoothing import jumps
 
 logger = logging.getLogger("volleytrack.cv")
 
@@ -83,6 +84,12 @@ MAX_BASIS_SAMPLES = 20_000
 # verschiedene gelesene Nummern senken die Schwelle, dieselbe Nummer hebt sie.
 CUT_WINDOWS = ((6, 0, 0.58), (12, 2, 0.75))
 CUT_NUMBER_BONUS = 0.5
+# A leap on the floor alone is mostly the same player with hidden feet (72 of 94 on the
+# test clips), so it never cuts by itself; where the look changes too, it settles the case.
+# DE: Ein Sprung am Boden ist meist derselbe Spieler mit verdeckten Füßen (72 von 94 in den
+# Testclips) und schneidet nie allein; ändert sich auch das Aussehen, gibt er den Ausschlag.
+CUT_JUMP_BONUS = 0.15
+CUT_JUMP_NEAR_S = 0.5
 # No piece shorter than this: postprocess drops tracks under 1 s.
 # DE: Kein kürzeres Stück: das Postprocessing verwirft Tracks unter 1 s.
 MIN_PIECE = 4
@@ -506,10 +513,12 @@ def _unit(vectors: np.ndarray, weight: np.ndarray) -> np.ndarray:
     return total / max(float(np.linalg.norm(total)), 1e-9)
 
 
-def _best_cut(looks: Looks, entries: np.ndarray) -> int | None:
+def _best_cut(looks: Looks, entries: np.ndarray, leaps: np.ndarray) -> int | None:
     """Where the person changes inside ``entries`` (index of the first new one), or None.
 
+    ``leaps``: looks taken next to a leap on the floor.
     DE: Wo in ``entries`` die Person wechselt (Index des ersten neuen Eintrags), oder None.
+    ``leaps``: Blicke neben einem Sprung am Boden.
     """
     best, where = 0.0, None
     look, weight = looks.look[entries], looks.weight[entries]
@@ -523,6 +532,8 @@ def _best_cut(looks: Looks, entries: np.ndarray) -> int | None:
         elif numbers[0] and numbers[1]:
             against = all(contradict(one, other) for one in numbers[0] for other in numbers[1])
             bonus = CUT_NUMBER_BONUS if against else 0.0
+        if leaps[entries[c - 1]] or leaps[entries[c]]:
+            bonus += CUT_JUMP_BONUS
         for window, skip, limit in CUT_WINDOWS:
             before = slice(max(0, c - skip - window), max(0, c - skip))
             after = slice(c + skip, c + skip + window)
@@ -539,20 +550,50 @@ def _best_cut(looks: Looks, entries: np.ndarray) -> int | None:
     return where
 
 
+def near_leaps(tracks: Rows, looks: Looks, court: Court, *, fps: float) -> np.ndarray:
+    """Which looks were taken next to a place where their track leaps on the floor.
+
+    DE: Welche Blicke neben einer Stelle liegen, an der ihr Track am Boden springt.
+    """
+    near = np.zeros(len(looks), dtype=bool)
+    entries_of = looks.by_track()
+    court = CourtMap.of(court)
+    for no, track in tracks.groups("track_no").items():
+        entries = entries_of.get(no)
+        if entries is None or len(track) < 2:
+            continue
+        track = track.sorted_by("frame_idx")
+        frames = track.column("frame_idx").astype(np.int64)
+        boxes = np.column_stack([track.column(name) for name in ("x1", "y1", "x2", "y2")])
+        kp = track.column("kp") if "kp" in track else None
+        feet = court.to_court(foot_points_px(boxes.astype(np.float64), kp))
+        # Tracks have a row every few frames (DE: Tracks haben nur alle paar Frames eine Zeile).
+        stride = max(1.0, float(np.median(np.diff(frames))))
+        for leap in jumps(feet, fps=fps / stride).tolist():
+            near[entries] |= np.abs(looks.frame_idx[entries] - frames[leap]) < CUT_JUMP_NEAR_S * fps
+    return near
+
+
 def split_tracks(
-    frame_idx: np.ndarray, track_no: np.ndarray, looks: Looks, *, fps: float
+    frame_idx: np.ndarray,
+    track_no: np.ndarray,
+    looks: Looks,
+    *,
+    fps: float,
+    leaps: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """New track numbers for the rows of the tracks and of ``looks``.
 
     A track is cut where the person changes and at gaps over ``MAX_TRACK_GAP_S``. The first
     piece keeps its number, the others get new ones. Pieces of one player find each other
-    again in stitching.
+    again in stitching. ``leaps`` comes from ``near_leaps``.
     DE: Neue Tracknummern für die Zeilen der Tracks und von ``looks``. Geschnitten wird, wo
     die Person wechselt, und an langen Lücken. Das erste Stück behält seine Nummer; Stücke
     eines Spielers finden beim Stitching wieder zusammen.
     """
     new_rows, new_looks = track_no.copy(), looks.track_no.copy()
     next_no = int(track_no.max()) + 1 if len(track_no) else 1
+    leaps = np.zeros(len(looks), dtype=bool) if leaps is None else leaps
     entries_of = looks.by_track()
     order = np.lexsort((frame_idx, track_no))
     nos, first = np.unique(track_no[order], return_index=True)
@@ -565,7 +606,7 @@ def split_tracks(
         open_pieces = [piece for piece in np.split(entries, limits) if len(piece)]
         while open_pieces:
             piece = open_pieces.pop()
-            c = _best_cut(looks, piece)
+            c = _best_cut(looks, piece, leaps)
             if c is None:
                 continue
             a, b = looks.frame_idx[piece[c - 1]], looks.frame_idx[piece[c]]
@@ -583,7 +624,9 @@ def split_tracks(
     return new_rows, new_looks
 
 
-def split_tracks_file(tracks_path: Path, looks: Looks, *, fps: float) -> int:
+def split_tracks_file(
+    tracks_path: Path, looks: Looks, *, fps: float, court: Court | None = None
+) -> int:
     """Apply ``split_tracks`` to a new tracks file and to ``looks``; returns the cuts made.
 
     Only for a file that the running tracking pass has just written.
@@ -593,7 +636,11 @@ def split_tracks_file(tracks_path: Path, looks: Looks, *, fps: float) -> int:
     table = pq.read_table(tracks_path)
     track_no = table.column("track_no").to_numpy()
     new_rows, looks.track_no = split_tracks(
-        table.column("frame_idx").to_numpy(), track_no, looks, fps=fps
+        table.column("frame_idx").to_numpy(),
+        track_no,
+        looks,
+        fps=fps,
+        leaps=None if court is None else near_leaps(Rows.read(tracks_path), looks, court, fps=fps),
     )
     where = table.schema.get_field_index("track_no")
     column = pa.array(new_rows, table.schema.field(where).type)

@@ -708,3 +708,34 @@ the effect of the change, not the accuracy of a real match.
 
 ### How to verify
 - Open an event, press "Статистика", then a set, a best player and a column heading in "Гравці".
+
+## Far team kept, mix-ups at leaps 2026-12-23
+
+- On some clips a fifth to a third of the looks at far players had no slot: far behind the end line a few pixels
+  at the feet are metres, and the play-area filter dropped them. Such a track now stays when it looks like the
+  players of one half (SPEC §5.6, D54). People beside the court who never step on it are still left out.
+- A track that found no slot may now move others when everybody fits better that way (SPEC §5.6a).
+- A track is cut more readily where its position leaps and the look changes too. Cutting at every leap would be
+  wrong: of 94 leaps on the labelled clips 72 were the same player with hidden feet. Looks at the wrong person
+  inside a track, five clips: 8.2 % without cutting, 1.4 % with PR 44, 1.0 % now.
+- Share of looks that end up in the right slot, PR 44 → now. The first five clips were used while choosing, the two
+  check clips were labelled afterwards.
+
+| Clip | far team | far looks without a slot | near team |
+|---|---|---|---|
+| public match 1 | 56 → 58 % | 22 → 5 % | 92 → 92 % |
+| public match 2 | not labelled | | 97 → 97 % |
+| gym 1 | 57 → 77 % | 33 → 0 % | 96 → 94 % |
+| gym 2 | 73 → 92 % | 22 → 2 % | 86 → 84 % |
+| gym 3 | 59 → 63 % | 8 → 1 % | 92 → 94 % |
+| public match 3 (check) | 83 → 79 % | 5 → 5 % | 93 → 93 % |
+| gym 4 (check) | 80 → 83 % | 2 → 7 % | 86 → 86 % |
+
+- So it helps where far players were dropped; on the check clips almost none were, and there the result is
+  the same within the noise of such short clips. Far team mates who look alike are still mixed up.
+- Tried and left out, because the right-slot share did not grow: bigger re-ID networks, learning the differences
+  between team mates from the match, a preference for the same part of the court over longer gaps.
+
+### How to verify
+- "Обробити" again on a match, then watch far players waiting behind the end line: they keep slot and number.
+- `uv run pytest tests/unit/test_recognise.py`
