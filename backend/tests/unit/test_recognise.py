@@ -15,7 +15,15 @@ import pytest
 
 from volleytrack.cv import appearance as ap
 from volleytrack.cv.jersey import END, FIRST_DIGIT, combine, number_of
-from volleytrack.cv.recognise import Person, group_players, known_players, sides_by_look
+from volleytrack.cv.recognise import (
+    NEVER,
+    Person,
+    _settle,
+    group_players,
+    known_players,
+    sides_by_look,
+)
+from volleytrack.cv.rows import Rows
 
 FPS = 10.0
 COLORS = {"red": (40, 40, 220), "blue": (220, 60, 30), "green": (40, 200, 40), "grey": (90, 90, 90)}
@@ -165,6 +173,35 @@ def test_a_long_gap_cuts_a_track_without_any_look() -> None:
     assert rows.tolist() == [7, 7, 7, 8, 8]
 
 
+def test_a_leap_cuts_only_together_with_a_change_of_look() -> None:
+    n = 24
+    frames = np.arange(n) * 2
+    x = np.where(np.arange(n) < n // 2, 100.0, 160.0)  # 6 m to the side in one step
+    tracks = Rows.of(
+        [
+            {"frame_idx": int(f), "track_no": 1, "x1": v, "y1": 0.0, "x2": v + 10, "y2": 50.0}
+            for f, v in zip(frames, x, strict=True)
+        ]
+    )
+    court = np.diag([0.1, 0.1, 1.0])  # ten pixels are a metre (DE: zehn Pixel sind ein Meter)
+
+    def cuts(similarity: float) -> tuple[int, int]:
+        vectors = np.zeros((n, ap.LOOK_DIMS), dtype=np.float32)
+        vectors[: n // 2, 0] = 1.0
+        vectors[n // 2 :, :2] = [similarity, np.sqrt(1 - similarity**2)]
+        nobody = np.zeros(n, dtype=np.int64)
+        looks = ap.Looks(frames, nobody + 1, vectors, np.ones(n), nobody, np.zeros(n))
+        leaps = ap.near_leaps(tracks, looks, court, fps=FPS)
+        assert leaps.any() and not leaps[:5].any() and not leaps[-5:].any()
+        without, _ = ap.split_tracks(frames, nobody + 1, looks, fps=FPS)
+        with_leap, _ = ap.split_tracks(frames, nobody + 1, looks, fps=FPS, leaps=leaps)
+        return len(set(without)) - 1, len(set(with_leap)) - 1
+
+    assert cuts(0.9) == (0, 0)  # hidden feet (DE: verdeckte Füße)
+    assert cuts(0.5) == (0, 1)  # rather alike team mates (DE: recht ähnliche Mitspieler)
+    assert cuts(0.0) == (1, 1)
+
+
 # --- grouping -----------------------------------------------------------------------------
 
 
@@ -239,6 +276,39 @@ def test_a_known_player_off_the_court_is_kept_and_the_bench_is_not() -> None:
     edge = [person(8, 11, 13, who=0, at=(4, -4)), person(9, 0, 30, who=5, at=(12, 4))]
     assert known_players(inside, edge) == {8}
     assert known_players(inside, []) == set()
+
+
+def test_a_player_far_behind_the_end_line_is_kept_and_a_team_mate_on_the_bench_is_not() -> None:
+    inside = [
+        person(1, 0, 5, who=0, at=(4, 15)),
+        person(2, 6, 10, who=0, at=(4, 15)),
+        person(3, 0, 10, who=1, at=(6, 15)),
+    ]
+    edge = [
+        person(7, 11, 15, who=0, at=(4, 27)),  # feet a few pixels off (DE: Füße leicht daneben)
+        person(8, 0, 30, who=1, at=(12, 15)),
+        person(9, 11, 15, who=6, at=(4, 27)),
+    ]
+    for one in edge:
+        one.court_s = 0.0
+    assert known_players(inside, edge) == {7}
+
+
+def test_a_track_left_over_moves_the_others_and_gets_a_place() -> None:
+    # 3 fits only next to 1, but 2 sits there; 2 fits the second place as well.
+    # DE: 3 passt nur zu 1, dort sitzt aber 2; 2 passt auch auf den zweiten Platz.
+    score = np.zeros((4, 4))
+    score[0, 1] = 2.0
+    score[0, 2] = 3.0
+    score[1, 2] = score[0, 3] = score[2, 3] = NEVER
+    score[1, 3] = 1.0
+    score += score.T
+    label = np.array([0, 0, -1, 1])
+    free = np.zeros(4, dtype=bool)
+    assert _settle(score, label, np.full(4, 5.0), free).tolist() == [0, 1, 0, 1]
+    # A clicked player is never pushed out (DE: ein angeklickter Spieler bleibt immer).
+    clicked = np.array([False, True, False, False])
+    assert _settle(score, label, np.full(4, 5.0), clicked).tolist() == [0, 0, -1, 1]
 
 
 def test_player_at_the_net_keeps_the_side_of_the_team() -> None:

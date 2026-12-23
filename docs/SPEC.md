@@ -282,7 +282,9 @@ follows boxes by overlap only, so at a crossing it often goes on with the wrong 
 2. The vectors are turned into a basis learned from this video: pictures of one track within 1.6 s
    show one person, so what varies there counts little. Nothing is trained or stored beyond the video.
 3. A track is cut where the mean look before and after differs (6 samples each side: similarity
-   < 0.42; 12 samples without the 2 next to the point: < 0.25), and at gaps > 1 s. Two sure numbers
+   < 0.42; 12 samples without the 2 next to the point: < 0.25), and at gaps > 1 s. Within 0.5 s of a
+   leap on the floor (> 3.5 m, §5.7) these limits rise by 0.15; a leap alone never cuts, because it
+   is mostly the same player with hidden feet (D54). Two sure numbers
    that contradict each other lower the bar, the same number raises it. No piece is shorter than
    4 looks. The first piece keeps its number.
 4. Result: `tracks_raw.parquet` with the pieces, and `looks.parquet` (look, clearness, number,
@@ -298,7 +300,10 @@ A help, not a condition: with `PLAYER_LOOKS=false`, no network for the first dow
   the sides (benches and spectators sit along the side walls) and 4 m behind each end line
   (servers). Drop tracks shorter than 1.0 s. Drop tracks whose pose is seated (knees at about hip
   height: thigh height < 0.35 × torso height) in ≥ 60 % of the frames where it can be judged (D36).
-  With looks (§5.5a) a track outside the play area that looks like a player on the court stays, too.
+  With looks (§5.5a) a track outside the play area stays, too, when it wears a player's look: mean
+  similarity to the 3 most alike tracks of one half ≥ 0.6. Only people who were on the court, or
+  who stand between the extended side lines: far behind the far end line a few pixels at the feet
+  are metres, so waiting players land there, while benches stand beside the court (D54).
 - Tracks whose median position is outside the sidelines within ±2 m of the net line are marked
   `hidden` (likely referees) — the user can restore them.
 - Jersey colour: for up to 30 sampled frames per track, crop the torso (shoulder–hip rectangle
@@ -328,9 +333,10 @@ unknown), numbered by first appearance.
 
 With looks (§5.5a, `cv/recognise.py`): every pair of tracklets gets a score from similar looks, equal or
 contradicting numbers (half of a number, 7 for 17, says nothing), and place when one follows the other
-within 4 s. Tracklets seen at the same time (> 0.25 s, > 1 s with the same number) never join. Groups grow
-by the best mean score, then single tracklets move to a better group. The capacity (6, or 7 with a libero
-colour) limits the slots, but every further player with a sure number gets one. A slot has a **read number**
+within 4 s. Tracklets seen at the same time (> 0.25 s, > 1 s with the same number) never join. Groups grow by the best mean score, then single
+tracklets move to a better group. The capacity (6, or 7 with a libero colour) limits the slots, but every
+further player with a sure number gets one. A tracklet left without a slot takes one from the tracklets seen
+at the same time when these find another place and the total grows. A slot has a **read number**
 with ≥ 3 sure readings' worth of evidence and ≥ 70 % of all its readings.
 
 Without looks:
