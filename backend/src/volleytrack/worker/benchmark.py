@@ -144,7 +144,10 @@ def run_preset(
     typer.echo("")
     meta = ffprobe(clip)
     track = ball_cv.build_ball_track(
-        ball_cv.read_candidates(out / "ball_detections"), fps=meta.fps, width_px=float(meta.width)
+        ball_cv.read_candidates(out / "ball_detections"),
+        fps=meta.fps,
+        width_px=float(meta.width),
+        params=ball_cv.track_params(out / "ball_detections"),
     )
     return Outcome(
         preset=preset,

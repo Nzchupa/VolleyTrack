@@ -10,24 +10,32 @@ single picture a flying ball is a grey smear that looks like a head, a shoe or a
 frames only the ball moves like a ball. The network is bundled (2 MB), nothing to download.
 
 It started as the published VballNetGridV3 (MIT, `backend/src/volleytrack/assets/ball/NOTICE.md`)
-and was then trained further on minutes from a corner camera in the owner's hall and on a league
-match filmed from behind the end line.
+and was then trained further, first on two matches (the owner's hall and a league match), then on
+five: three more halls, and also the breaks between rallies, where it used to see balls in heads,
+shoes and lamps (D53, D59).
 
-Measured on 189 frames from 8 cuts of about 6 s that were not used for training (every fifth frame
-where the ball is visible), ball found in the right place / somewhere else, confidence ≥ 0.2:
+Two matches from two other halls were never used for training, only for checking. Finished
+trajectory, right place / somewhere else:
 
-| | Owner's hall, corner camera (108) | League match, end line (81) | All (189) |
+| | Frames with a known ball | First version | Now |
 |---|---|---|---|
-| Before: `yolo11m`, 1920 px | 17 / 53 | 25 / 1 | 42 / 54 |
-| Published nine-frame network | 93 / 6 | 68 / 6 | 161 / 12 |
-| Trained further (bundled) | 98 / 8 | 69 / 5 | 167 / 13 |
+| Two halls kept for checking, 16 cuts with rallies and breaks | 108 | 105 / 100 | 101 / 17 |
+| Three new halls, rallies only (one of them trained on) | 92 | 83 / 5 | 84 / 2 |
+| Owner's hall, corner camera | 108 | 98 / 5 | 95 / 5 |
+| League match, end line | 81 | 72 / 4 | 68 / 2 |
 
-The finished trajectory is right in 170 frames and wrong in 9 (160 and 15 before training further).
+So the ball is seen in breaks and in wrong places far less often, and the price is a few real balls:
+3 of 108 in the owner's hall, 4 of 108 in the halls kept for checking. On the 92 frames
+`yolo11m` found the ball in 28.
 
-Read these numbers with care: the frames were labelled by eye from the places the nine-frame networks
-proposed, so a ball that none of them saw is missing from the count, which flatters them. The cuts come
-from the same two matches as the training clips, so another hall can be worse. Speed on the laptop GPU
-is not measured yet; on a CPU one frame takes about 15 ms instead of about 2 s.
+In the first row "somewhere else" also counts frames where no ball is in play, which is where most
+of the mistakes were. Part of the gain comes from a rule and not from training: a flight whose three surest
+sightings average below 0.6 is dropped. The rule alone turns the first version's 105 / 100 into 105 / 44.
+
+Read these numbers with care: the frames were labelled by eye (by Claude) from the places the
+networks proposed, so a ball that none of them saw is missing, which flatters them. The limit of 0.6
+was picked on the same 16 cuts it is measured on. Speed on the laptop GPU and a whole match are not
+measured; on a CPU one frame takes about 15 ms instead of about 2 s.
 
 ## 2. Check it on your own video
 
@@ -58,7 +66,8 @@ uv run --extra gpu --with onnxruntime python ../scripts/train-ball.py \
     ~/ball-teachers/models ~/ball-work clip1.mp4 clip2.mp4 …
 ```
 
-Take 5–10 clips of about a minute with rallies and keep one more clip out for comparing. The result is
+Take 5–10 clips of about a minute and keep one more clip out for comparing. Include breaks: places
+where only the current network sees a ball, and none of the four, teach it what is not a ball. The result is
 `~/ball-work/ball.npz`; put it into `.env`:
 
 ```

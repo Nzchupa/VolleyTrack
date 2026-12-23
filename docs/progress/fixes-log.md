@@ -853,3 +853,16 @@ Measured on the 11 hand-labelled rallies of the owner's hall:
 ### How to verify
 - `uv run alembic upgrade head`, open a processed match, "Розіграші" → "Перевірити".
 - `uv run pytest tests/integration/test_review.py`
+
+## Ball in other halls (D59)
+
+- New weights `ballnet-2`, trained on five halls; breaks between rallies now teach the network what is not a ball.
+- Flights the network is unsure about are dropped (`BallTrackParams.min_sure_conf`), only for the nine-frame
+  network. The rule follows the model that made the pass, so older YOLO passes give the same trajectory as before.
+- `scripts/train-ball.py`: hard negatives, stricter labels, wider range of ball sizes, 1500 steps.
+- Two halls kept for checking: right / wrong 105 / 100 → 101 / 17. Owner's hall 98 / 5 → 95 / 5 (slightly fewer found).
+- Not measured: a whole match, speed on the laptop GPU. Labels by eye, details in `docs/BALL.md`.
+
+### How to verify
+- Press "Знайти м'яч" on a processed video, watch the yellow dot in a rally and in the break after it.
+- `uv run pytest tests/unit/test_ball.py tests/unit/test_ball_net.py`

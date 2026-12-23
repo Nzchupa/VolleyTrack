@@ -111,7 +111,10 @@ def ball(
     )
     meta = ffprobe(src)
     track_rows = ball_cv.build_ball_track(
-        ball_cv.read_candidates(candidates_dir), fps=meta.fps, width_px=float(meta.width)
+        ball_cv.read_candidates(candidates_dir),
+        fps=meta.fps,
+        width_px=float(meta.width),
+        params=ball_cv.track_params(candidates_dir),
     )
     ball_cv.write_ball_track(track_rows, out_dir / "ball_track.parquet")
     seen = sum(1 for row in track_rows if not row["interpolated"])

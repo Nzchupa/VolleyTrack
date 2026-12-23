@@ -262,7 +262,8 @@ A video goes through jobs in order: `proxy → (user calibrates) → detect → 
   drop spots that hold a candidate ≥ 4 s within an 8 s window (lamps, spare balls); link frame to
   frame with a constant-velocity gate (Hungarian), gaps ≤ 0.2 s; keep tracklets with ≥ 4 detections
   that move ≥ 1 % of the width, best total confidence first, one ball per frame (a tracklet that
-  shares more than half of its span with better ones is dropped); bridge gaps ≤ 0.4 s between
+  shares more than half of its span with better ones is dropped); with the nine-frame network also
+  drop tracklets whose three surest detections average below 0.6 (D59); bridge gaps ≤ 0.4 s between
   tracklets if the jump is plausible; Savitzky–Golay (5, 2), but a point it would move by more
   than 0.3 % of the width stays as detected (a hit is a corner, not noise).
 - No ball found is not an error (stats then have no ball hints). `POST /videos/{id}/ball` enqueues
