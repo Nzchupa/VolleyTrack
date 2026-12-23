@@ -5,10 +5,14 @@ DE: Ball-Flugbahn und Ballwechsel-Hinweise mit synthetischen Kandidaten.
 
 from __future__ import annotations
 
+import json
+
 import numpy as np
 
 from volleytrack.cv.ball import (
+    BALL_NET,
     BALL_PRESETS,
+    BallTrackParams,
     FakeBallDetector,
     ball_batch_size,
     build_ball_track,
@@ -19,6 +23,7 @@ from volleytrack.cv.ball import (
     read_candidates,
     refine_rally_bounds,
     team_sides,
+    track_params,
     write_ball_track,
 )
 from volleytrack.cv.detect import detect_video
@@ -345,3 +350,24 @@ def test_model_name_decides_the_network() -> None:
     assert not is_ball_net("data/models/ball.pt")
     assert ball_batch_size("data/models/ball.pt") == 8
     assert ball_batch_size(BALL_PRESETS["eco"].model) % 9 == 0
+
+
+def test_flights_the_network_is_never_sure_of_are_dropped() -> None:
+    ball = [_box(k, *_flight(k), conf=0.9 if k % 5 == 0 else 0.3) for k in range(40)]
+    hand = [_box(k, 300.0 + 8.0 * k, 900.0, conf=0.45) for k in range(60, 90)]
+    params = BallTrackParams(min_sure_conf=0.6)
+    kept = {r["frame_idx"] for r in build_ball_track(ball + hand, fps=FPS, width_px=WIDTH)}
+    sure = build_ball_track(ball + hand, fps=FPS, width_px=WIDTH, params=params)
+    assert kept >= set(range(60, 90))
+    assert {r["frame_idx"] for r in sure} == set(range(40))
+
+
+def test_track_params_follow_the_model_of_the_pass(tmp_path) -> None:
+    def limit(model: str) -> float:
+        (tmp_path / "checkpoint.json").write_text(json.dumps({"model": model}))
+        return track_params(tmp_path).min_sure_conf
+
+    assert track_params(tmp_path).min_sure_conf == 0  # nothing known about the pass
+    assert limit(BALL_NET) == limit(f"{BALL_NET}|all") == limit("ballnet-1") > 0
+    assert limit("data/models/ball.npz") > 0
+    assert limit("yolo11x.pt") == 0

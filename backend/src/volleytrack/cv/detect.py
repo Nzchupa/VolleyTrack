@@ -456,6 +456,12 @@ def pass_interrupted(detections_dir: Path) -> bool:
     return checkpoint is not None and checkpoint.get("complete") is False
 
 
+def pass_model(detections_dir: Path) -> str | None:
+    """The model label the detections in this folder were made with; None when unknown."""
+    checkpoint = _read_checkpoint(detections_dir / "checkpoint.json")
+    return None if checkpoint is None else checkpoint.get("model")
+
+
 def _count_detections(detections_dir: Path) -> int:
     return sum(
         pq.ParquetFile(part).metadata.num_rows

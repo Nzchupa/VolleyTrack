@@ -23,7 +23,7 @@ import pyarrow.parquet as pq
 from scipy.optimize import linear_sum_assignment
 from scipy.signal import savgol_filter
 
-from volleytrack.cv.detect import Detections, Detector
+from volleytrack.cv.detect import Detections, Detector, pass_model
 from volleytrack.cv.geometry import COURT_LENGTH_M, COURT_WIDTH_M, NET_Y_M, Court, CourtMap
 from volleytrack.cv.rows import Rows, write_parquet
 
@@ -31,12 +31,13 @@ from volleytrack.cv.rows import Rows, write_parquet
 # number with new weights: an interrupted pass must not continue with other ones.
 # DE: Das Neun-Frame-Volleyballnetz (D53), liegt dem Paket bei. Nummer mit neuen Gewichten
 # erhöhen: ein unterbrochener Lauf darf nicht mit anderen weitergehen.
-BALL_NET = "ballnet-1"
+BALL_NET = "ballnet-2"
 # File name ending of own weights of that network; anything else is a YOLO model.
 # DE: Dateiendung eigener Gewichte dieses Netzes; alles andere ist ein YOLO-Modell.
 BALL_NET_SUFFIX = ".npz"
 # Two clips of nine frames (DE: zwei Clips zu neun Frames).
 BALL_NET_BATCH = 18
+BALL_NET_SURE_CONF = 0.6  # see BallTrackParams.min_sure_conf
 
 # COCO class id of "sports ball" in the stock YOLO weights.
 # DE: COCO-Klassen-ID von "sports ball" in den Standard-YOLO-Gewichten.
@@ -136,7 +137,7 @@ class UltralyticsBallDetector:
 
 def is_ball_net(model: str) -> bool:
     """Whether ``model`` is the nine-frame network (bundled or own weights), not a YOLO."""
-    return model == BALL_NET or model.endswith(BALL_NET_SUFFIX)
+    return model.startswith("ballnet-") or model.endswith(BALL_NET_SUFFIX)
 
 
 def ball_batch_size(model: str, default: int = 8) -> int:
@@ -211,6 +212,13 @@ class BallTrackParams:
     # Beim Schlag überlappen alter und neuer Flug um einige Frames; bei 20 % fiel ein kurzer
     # Flug vor einem langen weg, und ein Kopf nahm seinen Platz ein.
     max_overlap: float = 0.5
+    # A tracklet whose three surest points stay below this on average is dropped: hands, shoes
+    # and heads move like a ball for a moment, but the nine-frame network is never sure of
+    # them. 0 = off, for detectors with another scale of confidence.
+    # DE: Ein Tracklet, dessen drei sicherste Punkte im Mittel darunter bleiben, fällt weg:
+    # Hände, Schuhe und Köpfe bewegen sich kurz wie ein Ball, aber das Netz ist sich dort nie
+    # sicher. 0 = aus, für Detektoren mit anderer Konfidenzskala.
+    min_sure_conf: float = 0.0
     max_interp_s: float = 0.4  # bridge gaps between tracklets up to this long
     # A flight (no hit in between) may be bridged longer when one parabola fits the
     # samples on both sides of the gap within ``parabola_tol_frac`` of the width.
@@ -223,6 +231,17 @@ class BallTrackParams:
     # Smoothing must not round off a hit: a point moved further than this stays as detected.
     # DE: Glätten darf keinen Schlag abrunden: ein weiter verschobener Punkt bleibt.
     max_smooth_shift_frac: float = 0.003
+
+
+def track_params(detections_dir: Path) -> BallTrackParams:
+    """The tuning that fits the model which made the candidates in this folder.
+
+    DE: Die Parameter passend zum Modell, das die Kandidaten in diesem Ordner erzeugt hat.
+    """
+    # The shared pass of the eco preset adds its choice of frames after a "|".
+    # DE: Der gemeinsame Lauf von „Eco" hängt seine Frame-Auswahl nach einem „|" an.
+    model = (pass_model(detections_dir) or "").split("|")[0]
+    return BallTrackParams(min_sure_conf=BALL_NET_SURE_CONF if is_ball_net(model) else 0.0)
 
 
 def read_candidates(detections_dir: Path) -> Rows:
@@ -436,6 +455,8 @@ def _select(
         points = np.asarray(tracklet.points)
         extent = float(np.max(points.max(axis=0) - points.min(axis=0)))
         if extent < min_extent:
+            continue
+        if np.mean(sorted(tracklet.confs)[-3:]) < params.min_sure_conf:
             continue
         good.append(tracklet)
     good.sort(key=lambda tr: sum(tr.confs), reverse=True)

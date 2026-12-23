@@ -7,13 +7,17 @@ https://github.com/asigatchov/fast-volleyball-tracking-inference, MIT):
 
 Four published networks look at every clip. Where at least two of them see a ball at the same
 spot and the spots form a flight, the frame becomes a training example; places where they
-disagree are left out. The bundled network then learns from these examples. Clips of about a
+disagree are left out. Places where only the start weights see a ball (hands, shoes, a
+scoreboard) become examples of "no ball", so breaks between rallies are worth filming, too.
+The bundled network then learns from these examples. Clips of about a
 minute with rallies are best; keep one clip out and compare the old and new weights on it.
 The result is ``<work>/ball.npz``: put its path into ``BALL_MODEL`` in ``.env``.
 Nothing leaves the computer.
 DE: Das Ballnetz auf Videos der eigenen Halle trainieren, ohne Handlabels. Vier veröffentlichte
 Netze sehen jeden Clip an. Wo mindestens zwei am selben Ort einen Ball sehen und die Orte einen
-Flug bilden, entsteht ein Trainingsbeispiel; strittige Stellen bleiben außen vor.
+Flug bilden, entsteht ein Trainingsbeispiel; strittige Stellen bleiben außen vor. Wo nur die
+Startgewichte einen Ball sehen (Hände, Schuhe, Anzeigetafel), entsteht ein Beispiel für „kein
+Ball".
 """
 
 from __future__ import annotations
@@ -62,6 +66,7 @@ class LabelledClip:
     grey: np.ndarray  # (N, 576, 1024) uint8
     ball: np.ndarray  # (N, 2) x, y in 0..1; NaN = no sure label
     unsure: list[list[tuple[float, float, int]]]  # per frame: x, y, radius in cells
+    mistaken: list[tuple[int, float, float]]  # frame, x, y: only the start weights see a ball
 
 
 def read_clip(path: Path) -> tuple[np.ndarray, np.ndarray, float]:
@@ -120,6 +125,19 @@ def ask_teachers(models: Path, grey: np.ndarray, colour: np.ndarray) -> list[dic
     return seen
 
 
+def ask_student(net: BallNet, grey: np.ndarray) -> list[list[Peak]]:
+    """Per frame: balls the start weights see (DE: je Frame: Bälle der Startgewichte)."""
+    seen: list[list[Peak]] = [[] for _ in grey]
+    with torch.no_grad():
+        for first in range(0, len(grey), CLIP):
+            first = min(first, len(grey) - CLIP)
+            clip = torch.from_numpy(np.asarray(grey[first : first + CLIP], np.float32) / 255)
+            grids = net(clip[None].to(next(net.parameters()).device))[0].sigmoid().cpu().numpy()
+            for k, grid in enumerate(grids):
+                seen[first + k] = peaks(grid, conf=0.15)
+    return seen
+
+
 def spots(seen: dict[str, list[Peak]], conf: float = 0.15) -> list[tuple[float, float, int, float]]:
     """Places several teachers may agree on: x, y (1920 px scale), votes, mean confidence."""
     groups: list[tuple[float, float, dict[str, float]]] = []
@@ -137,8 +155,14 @@ def spots(seen: dict[str, list[Peak]], conf: float = 0.15) -> list[tuple[float, 
     return [(x, y, len(v), sum(v.values()) / len(TEACHERS)) for x, y, v in groups]
 
 
-def label(grey: np.ndarray, seen: list[dict[str, list[Peak]]], fps: float) -> LabelledClip:
-    agreed = [[s for s in spots(frame) if s[2] >= 2] for frame in seen]
+def label(
+    grey: np.ndarray,
+    seen: list[dict[str, list[Peak]]],
+    student: list[list[Peak]],
+    fps: float,
+) -> LabelledClip:
+    everything = [spots(frame) for frame in seen]
+    agreed = [[s for s in found if s[2] >= 2] for found in everything]
     rows = [
         {"frame_idx": k, "t_s": k / fps, "conf": conf}
         | {"x1": x - 10, "y1": y - 10, "x2": x + 10, "y2": y + 10}
@@ -155,7 +179,7 @@ def label(grey: np.ndarray, seen: list[dict[str, list[Peak]]], fps: float) -> La
                 s
                 for s in found
                 if np.hypot(s[0] - point["x_px"], s[1] - point["y_px"]) < 1.5 * SAME_SPOT_PX
-                and (s[2] >= 3 or s[3] >= 0.3)
+                and ((s[2] >= 3 and s[3] >= 0.3) or s[3] >= 0.42)
             ]
             if near:
                 best = max(near, key=lambda s: s[2:])
@@ -163,7 +187,26 @@ def label(grey: np.ndarray, seen: list[dict[str, list[Peak]]], fps: float) -> La
             else:
                 unsure[k].append((point["x_px"] / WIDTH, point["y_px"] / HEIGHT, 3))
         unsure[k] += [(s[0] / WIDTH, s[1] / HEIGHT, 1) for s in found if s is not best]
-    return LabelledClip(grey, ball, unsure)
+
+    mistaken = []
+    for k, found in enumerate(student):
+        for x, y, _ in found:
+            x_px, y_px = x * WIDTH, y * HEIGHT
+            teachers = [s for s in everything[k] if np.hypot(s[0] - x_px, s[1] - y_px) < 30]
+            if any(s[2] >= 2 for s in teachers):
+                continue
+            # One fairly sure teacher or a flight close by: may be the ball, say nothing.
+            # DE: Ein recht sicheres Netz oder ein Flug in der Nähe: vielleicht doch der Ball.
+            maybe = any(s[3] * len(TEACHERS) >= 0.3 for s in teachers) or any(
+                np.hypot(track[j]["x_px"] - x_px, track[j]["y_px"] - y_px) < 60 + 25 * abs(j - k)
+                for j in range(k - 10, k + 11)
+                if j in track
+            )
+            if maybe:
+                unsure[k].append((x, y, 1))
+            else:
+                mistaken.append((k, x, y))
+    return LabelledClip(grey, ball, unsure, mistaken)
 
 
 def example(clips: list[LabelledClip]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -171,17 +214,20 @@ def example(clips: list[LabelledClip]) -> tuple[np.ndarray, np.ndarray, np.ndarr
 
     DE: Zufälliger Ausschnitt (Zoom, Spiegelung, Helligkeit): Frames, Ziele, Gewichte.
     """
-    clip = random.choice(clips)
+    clip, kind = random.choice(clips), random.random()
+    mistake = random.choice(clip.mistaken) if kind < 0.25 and clip.mistaken else None
     for _ in range(30):
         first = random.randrange(len(clip.grey) - CLIP + 1)
+        if mistake is not None:
+            first = min(max(0, mistake[0] - random.randrange(CLIP)), len(clip.grey) - CLIP)
         known = ~np.isnan(clip.ball[first : first + CLIP, 0])
-        if known.sum() >= 4 or random.random() < 0.15:
+        if mistake or known.sum() >= 4 or random.random() < (0.15 if kind < 0.8 else 1):
             break
-    zoom, mirror = random.uniform(0.75, 1.45), random.random() < 0.5
+    zoom, mirror = random.uniform(0.68, 1.45), random.random() < 0.5
     width, height = INPUT_W * zoom, INPUT_H * zoom
     balls = clip.ball[first : first + CLIP][known]
-    if len(balls) and random.random() < 0.85:
-        x, y = random.choice(list(balls))
+    if mistake or (len(balls) and random.random() < 0.85):
+        x, y = mistake[1:] if mistake else random.choice(list(balls))
         left = x * width - random.uniform(0.1, 0.9) * CROP_W
         top = y * height - random.uniform(0.1, 0.9) * CROP_H
     else:
@@ -277,7 +323,7 @@ def main() -> None:
     parser.add_argument("work", type=Path, help="folder for labels and the result")
     parser.add_argument("clips", type=Path, nargs="+", help="videos with rallies")
     parser.add_argument("--start", type=Path, help="start weights (default: the bundled ones)")
-    parser.add_argument("--steps", type=int, default=700)
+    parser.add_argument("--steps", type=int, default=1500)
     parser.add_argument("--batch", type=int, default=6)
     parser.add_argument("--lr", type=float, default=3e-4)
     args = parser.parse_args()
@@ -285,6 +331,8 @@ def main() -> None:
     random.seed(0)
     torch.manual_seed(0)
 
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    student = load_ball_net(args.start).to(device).eval()
     labelled = []
     for path in args.clips:
         grey_file = args.work / f"{path.stem}.npy"
@@ -298,7 +346,8 @@ def main() -> None:
         stored = json.loads(seen_file.read_text())
         # Read from disk while training: a minute of video is 1 GB.
         # DE: Beim Training von der Platte gelesen: eine Minute Video ist 1 GB.
-        clip = label(np.load(grey_file, mmap_mode="r"), stored["seen"], stored["fps"])
+        grey = np.load(grey_file, mmap_mode="r")
+        clip = label(grey, stored["seen"], ask_student(student, grey), stored["fps"])
         labelled.append(clip)
         print(f"{path.name}: {int((~np.isnan(clip.ball[:, 0])).sum())} of {len(clip.grey)} frames")
     out = args.work / "ball.npz"

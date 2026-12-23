@@ -622,6 +622,7 @@ class LocalGPUProcessor:
             width_px=float(video.width or 1920),
             roi=roi,
             blockers=self._off_court_boxes(db, video),
+            params=ball_cv.track_params(candidates_dir),
         )
         ball_cv.write_ball_track(track, self._path(video, "ball_track.parquet"))
         return track
