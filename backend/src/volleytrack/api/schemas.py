@@ -106,6 +106,9 @@ class EventOut(BaseModel):
     team_a_id: str | None
     team_b_id: str | None
     notes: str | None
+    # Only in the event list: number of videos per status.
+    # DE: Nur in der Event-Liste: Anzahl der Videos je Status.
+    video_counts: dict[str, int] | None = None
 
 
 class VideoUpdate(PatchModel):

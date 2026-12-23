@@ -34,7 +34,7 @@ describe('LineupPanel', () => {
       </Providers>,
     )
 
-    fireEvent.click(await screen.findByRole('button', { name: /Наші · з 100 с/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /Наші · з 1:40/ }))
     fireEvent.change(screen.getByLabelText('Зона 1'), { target: { value: '8' } })
     fireEvent.click(screen.getByRole('button', { name: 'Зберегти й призначити' }))
     await waitFor(() => expect(posts).toHaveLength(1))

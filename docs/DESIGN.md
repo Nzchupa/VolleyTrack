@@ -13,6 +13,7 @@ its blue/orange colours are obsolete — use the tokens below.
 | `--surface` | `#111814` | `#F4F7F5` | cards, panels |
 | `--surface-2` | `#17211B` | `#E9F0EB` | inputs, hover, nested panels |
 | `--border` | `#24332A` | `#D5E0D8` | dividers, outlines |
+| `--control-border` | `#647D6D` | `#748679` | borders of inputs and outline buttons, at least 3:1 on every surface |
 | `--text` | `#FFFFFF` | `#0A0F0C` | primary text |
 | `--text-muted` | `#A3B3A8` | `#4B5B51` | secondary text |
 | `--accent` | `#22C55E` | `#22C55E` | primary buttons, active nav, focus ring, highlights |
@@ -50,8 +51,9 @@ Canvas code must read colours from CSS variables (`getComputedStyle`) and redraw
 
 ## 2. Typography
 
+- Both fonts are bundled with the app (`@fontsource-variable/*`), nothing is loaded from Google (D42).
 - UI: **Inter** (400/500/600), fallback `system-ui, sans-serif`. Body 15–16 px, labels 13–14 px.
-- Numbers and headings: **Barlow Condensed** (600/700) — big stat values, page titles, scoreboard-like
+- Numbers and headings: **Roboto Condensed** (600/700) — big stat values, page titles, scoreboard-like
   figures. Always `font-variant-numeric: tabular-nums` for tables and live values.
 - Page title 28–32 px; section title 20–22 px; big stat value 32–44 px with unit in 14 px muted Inter.
 - Units always shown: `м`, `м/хв`, `км/год`, `%`, `с`. Numbers via `Intl.NumberFormat('uk-UA')`.
@@ -83,7 +85,7 @@ Icons: **lucide-react**, 18–20 px, stroke 1.75.
 - **Minimap**: court vertical on mobile, horizontal on desktop side panel when space allows; dots with
   jersey numbers; selected player trail (last 3 s) in `--accent`.
 - **Zone grid**: 3 × 2 cells per half, net edge bold, cell fill = accent with opacity ∝ value, value
-  centred in Barlow Condensed.
+  centred in Roboto Condensed.
 - **Unreliable data** (camera moved, low visibility): `--warning` icon + tooltip; values in muted text.
 - **Empty states**: one line of text + one primary action (e.g. "Ще немає подій" + "Нова подія").
 

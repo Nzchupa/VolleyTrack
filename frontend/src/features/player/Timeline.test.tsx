@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { ConfirmHost } from '@/components/ConfirmHost'
 import '@/i18n'
 import { ralliesApi, teamsApi } from '@/lib/api'
 
@@ -18,6 +19,7 @@ const show = (currentTime: number) =>
   render(
     <QueryClientProvider client={new QueryClient()}>
       <Timeline videoId="v" fps={10} currentTime={currentTime} durationS={100} onSeek={() => {}} />
+      <ConfirmHost />
     </QueryClientProvider>,
   )
 
@@ -33,15 +35,16 @@ describe('Timeline', () => {
   afterEach(() => vi.restoreAllMocks())
 
   it('deletes the rally under the playhead only after a confirmation', async () => {
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
     show(55)
     expect(await screen.findByText('Розіграш 2 · 0:50–1:00')).toBeVisible()
     const button = screen.getByRole('button', { name: 'Видалити розіграш' })
     fireEvent.click(button)
+    fireEvent.click(await screen.findByRole('button', { name: 'Скасувати' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     expect(ralliesApi.remove).not.toHaveBeenCalled()
 
-    confirm.mockReturnValue(true)
     fireEvent.click(button)
+    fireEvent.click(await screen.findByRole('button', { name: 'Видалити' }))
     await waitFor(() => expect(ralliesApi.remove).toHaveBeenCalledWith('late'))
   })
 

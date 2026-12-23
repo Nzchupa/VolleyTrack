@@ -61,6 +61,16 @@ describe('CalibrationPage', () => {
     expect(await screen.findByText(/З 4 точками похибка завжди 0/)).toBeInTheDocument()
     const select = (await screen.findByDisplayValue('Наші')) as HTMLSelectElement
     expect(select.value).toBe('t2')
+
+    // A point can be taken away again, and the page says that this is not saved yet.
+    expect(screen.queryByText('Є незбережені зміни')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Прибрати точку: Кут зліва знизу' }))
+    expect(screen.getByText('Розставлено точок: 3')).toBeInTheDocument()
+    expect(screen.getByText('Є незбережені зміни')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Назад' }))
+    expect(await screen.findByRole('dialog', { name: 'Підтвердіть дію' })).toHaveTextContent(
+      'Вийти без збереження?',
+    )
   })
 
   it('shows the players clicked at the start with team, zone and saves them', async () => {

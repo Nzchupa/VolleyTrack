@@ -2,7 +2,7 @@ import { Undo2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
-import { formatClock } from '@/features/player/exportRequest'
+import { formatClock } from '@/lib/format'
 import type { Team, TrackEdit } from '@/lib/api'
 
 import { journal, type JournalEntry } from './journal'

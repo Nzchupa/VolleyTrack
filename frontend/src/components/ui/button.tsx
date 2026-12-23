@@ -16,10 +16,11 @@ const buttonVariants = cva(
         destructive: 'bg-destructive text-destructive-foreground hover:bg-destructive/90',
       },
       size: {
-        default: 'h-10 px-4 py-2',
-        sm: 'h-9 rounded-md px-3',
+        default: 'h-11 px-4 py-2 lg:h-10',
+        sm: 'h-11 rounded-md px-3 lg:h-9',
         lg: 'h-11 rounded-md px-8',
-        icon: 'h-10 w-10',
+        // 44 px for a finger, smaller where a mouse is likely.
+        icon: 'h-11 w-11 shrink-0 lg:h-9 lg:w-9',
       },
     },
     defaultVariants: {

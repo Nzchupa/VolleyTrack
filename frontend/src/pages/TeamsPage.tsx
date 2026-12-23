@@ -5,6 +5,7 @@ import { Pencil, Plus, Trash2, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { confirmAction } from '@/components/confirm'
 import { EmptyState } from '@/components/EmptyState'
 import { ErrorState } from '@/components/ErrorState'
 import { Badge } from '@/components/ui/badge'
@@ -102,7 +103,11 @@ export default function TeamsPage() {
               key={team.id}
               team={team}
               onEdit={() => openEdit(team)}
-              onDelete={() => window.confirm(t('confirm.deleteTeam')) && remove.mutate(team.id)}
+              onDelete={async () => {
+                if (await confirmAction(t('confirm.deleteTeam'), t('common.delete'))) {
+                  remove.mutate(team.id)
+                }
+              }}
             />
           ))}
         </div>
@@ -136,10 +141,11 @@ export default function TeamsPage() {
           </div>
           <div className="flex gap-4">
             <div className="space-y-2">
-              <Label>{t('teams.colorPrimary')}</Label>
+              <Label htmlFor="team-color">{t('teams.colorPrimary')}</Label>
               <input
+                id="team-color"
                 type="color"
-                className="h-10 w-16 cursor-pointer rounded-md border border-input bg-secondary"
+                className="h-11 w-16 lg:h-10 cursor-pointer rounded-md border border-input bg-secondary"
                 value={form.color_primary}
                 onChange={(event) => setForm({ ...form, color_primary: event.target.value })}
               />
@@ -148,10 +154,11 @@ export default function TeamsPage() {
               </Button>
             </div>
             <div className="space-y-2">
-              <Label>{t('teams.colorLibero')}</Label>
+              <Label htmlFor="team-libero">{t('teams.colorLibero')}</Label>
               <input
+                id="team-libero"
                 type="color"
-                className="h-10 w-16 cursor-pointer rounded-md border border-input bg-secondary"
+                className="h-11 w-16 lg:h-10 cursor-pointer rounded-md border border-input bg-secondary"
                 value={form.color_libero || '#000000'}
                 onChange={(event) => setForm({ ...form, color_libero: event.target.value })}
               />
@@ -219,26 +226,45 @@ function TeamCard({ team, onEdit, onDelete }: { team: Team; onEdit: () => void; 
         />
         <span className="min-w-0 flex-1 truncate font-semibold">{team.name}</span>
         {team.is_mine && <Badge>{t('teams.isMine')}</Badge>}
-        <button type="button" onClick={onEdit} className="rounded-md p-1 hover:bg-accent" aria-label={t('common.edit')}>
+        <Button
+          variant="ghost"
+          size="icon"
+          onClick={onEdit}
+          aria-label={t('events.editNamed', { name: team.name })}
+        >
           <Pencil size={16} />
-        </button>
-        <button type="button" onClick={onDelete} className="rounded-md p-1 hover:bg-accent" aria-label={t('common.delete')}>
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon"
+          onClick={onDelete}
+          aria-label={t('events.deleteNamed', { name: team.name })}
+        >
           <Trash2 size={16} />
-        </button>
+        </Button>
       </div>
 
       {players.isError && (
         <ErrorState error={players.error} onRetry={() => void players.refetch()} />
       )}
-      <div className="mt-3 flex flex-wrap items-center gap-1">
+      <div className="mt-3 flex flex-wrap items-center gap-2">
         {players.data?.map((player) => (
           <span
             key={player.id}
-            className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-xs"
+            className="inline-flex items-center gap-1 rounded-full bg-muted pl-3 text-sm tabular-nums"
           >
             {player.number}
-            <button type="button" onClick={() => window.confirm(t('confirm.deletePlayer')) && removePlayer.mutate(player.id)} aria-label={t('common.delete')}>
-              <X size={12} />
+            <button
+              type="button"
+              className="inline-flex h-11 w-11 items-center justify-center rounded-full hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:h-8 lg:w-8"
+              onClick={async () => {
+                if (await confirmAction(t('confirm.deletePlayer'), t('common.delete'))) {
+                  removePlayer.mutate(player.id)
+                }
+              }}
+              aria-label={t('teams.deleteNumber', { number: player.number })}
+            >
+              <X size={14} />
             </button>
           </span>
         ))}
@@ -258,7 +284,8 @@ function TeamCard({ team, onEdit, onDelete }: { team: Team; onEdit: () => void; 
             value={number}
             onChange={(event) => setNumber(event.target.value)}
             placeholder={t('teams.number')}
-            className="w-16 rounded-full border border-input bg-transparent px-2 py-0.5 text-xs"
+            aria-label={t('teams.addNumber')}
+            className="h-11 w-20 rounded-full border border-input bg-transparent px-3 text-sm lg:h-8"
           />
         </form>
       </div>

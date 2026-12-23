@@ -50,6 +50,8 @@ export interface Event {
   team_a_id: string | null
   team_b_id: string | null
   notes: string | null
+  /** Videos per status; only in the event list. */
+  video_counts?: Record<string, number> | null
 }
 
 export interface TeamInput {
@@ -519,6 +521,7 @@ export interface ComparePlayer {
   key: string
   label: string
   number: number | null
+  team_id: string | null
   avg_distance_per_min: number
   max_speed_mps: number
   sprints: number

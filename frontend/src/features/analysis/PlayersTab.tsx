@@ -5,9 +5,10 @@ import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router-dom'
 
 import { heatmapApi, statsApi, teamsApi, videosApi } from '@/lib/api'
+import { formatNumber } from '@/lib/format'
 import { EmptyState } from '@/components/EmptyState'
 import { ErrorState } from '@/components/ErrorState'
-import { Button } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
 import { HeatmapCanvas } from './HeatmapCanvas'
 
 // Tracks seen for less than this are usually fragments (a player lost and found again,
@@ -69,7 +70,7 @@ export function PlayersTab({ eventId, onOpenVideos }: PlayersTabProps) {
           {editorVideo && (
             <Link
               to={`/events/${eventId}/videos/${editorVideo.id}/editor`}
-              className="inline-flex h-9 items-center rounded-md bg-primary px-3 text-primary-foreground hover:bg-primary/90"
+              className={buttonVariants({ size: 'sm' })}
             >
               {t('players.openEditor')}
             </Link>
@@ -79,7 +80,7 @@ export function PlayersTab({ eventId, onOpenVideos }: PlayersTabProps) {
 
       <div className="grid gap-4 lg:grid-cols-[1fr_260px]">
         <div className="overflow-x-auto">
-          <table className="w-full text-sm">
+          <table className="table-cards w-full text-sm">
             <thead>
               <tr className="border-b border-border text-left text-muted-foreground">
                 <th className="p-2">{t('players.track')}</th>
@@ -101,14 +102,30 @@ export function PlayersTab({ eventId, onOpenVideos }: PlayersTabProps) {
                       : 'cursor-pointer border-b border-border hover:bg-accent'
                   }
                 >
-                  <td className="p-2">{player.label}</td>
-                  <td className="p-2">{teamName(player.team_id)}</td>
-                  <td className="p-2 tabular-nums">
-                    {(player.visible_s / 60).toFixed(1)} {t('players.min')}
+                  <td className="p-2" data-label={t('players.track')}>
+                    {/* The row is a mouse shortcut; the button is what the keyboard reaches.
+                        DE: Die Zeile ist nur für die Maus; die Tastatur erreicht den Knopf. */}
+                    <button
+                      type="button"
+                      aria-pressed={selectedKey === player.key}
+                      className="rounded text-left font-medium underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      {player.label}
+                    </button>
                   </td>
-                  <td className="p-2 tabular-nums">{player.distance_m.toFixed(1)} м</td>
-                  <td className="p-2 tabular-nums">{(player.max_speed_mps * 3.6).toFixed(1)} км/год</td>
-                  <td className="p-2 tabular-nums">{player.sprints}</td>
+                  <td className="p-2" data-label={t('players.team')}>{teamName(player.team_id)}</td>
+                  <td className="p-2 tabular-nums" data-label={t('players.time')}>
+                    {formatNumber(player.visible_s / 60, 1)} {t('players.min')}
+                  </td>
+                  <td className="p-2 tabular-nums" data-label={t('players.distance')}>
+                    {t('format.metres', { value: formatNumber(player.distance_m, 1) })}
+                  </td>
+                  <td className="p-2 tabular-nums" data-label={t('players.maxSpeed')}>
+                    {t('format.kmh', { value: formatNumber(player.max_speed_mps * 3.6, 1) })}
+                  </td>
+                  <td className="p-2 tabular-nums" data-label={t('players.sprints')}>
+                    {player.sprints}
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -124,7 +141,7 @@ export function PlayersTab({ eventId, onOpenVideos }: PlayersTabProps) {
           )}
         </div>
 
-        <div>
+        <div className="mx-auto w-full max-w-sm">
           {selected && heatmap.data ? (
             <HeatmapCanvas heatmap={heatmap.data.heatmap} />
           ) : selected && heatmap.isError ? (

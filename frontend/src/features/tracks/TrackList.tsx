@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import type { TrackInfo } from '@/lib/api'
+import { formatNumber } from '@/lib/format'
 
 interface TrackListProps {
   tracks: TrackInfo[]
@@ -35,46 +36,52 @@ export const TrackList = memo(function TrackList({
       {tracks.map((track) => (
         <div
           key={track.id}
-          onClick={() => onSelect(track)}
           className={
             selected === track.track_no
-              ? 'flex items-center gap-3 rounded-md border border-primary bg-primary/10 p-2'
-              : 'flex items-center gap-3 rounded-md border border-border bg-card p-2 hover:bg-accent'
+              ? 'flex items-center rounded-md border border-primary bg-primary/10 pr-2'
+              : 'flex items-center rounded-md border border-border bg-card pr-2 hover:bg-accent'
           }
         >
-          <img
-            src={`/api/tracks/${track.id}/thumb`}
-            alt=""
-            loading="lazy"
-            decoding="async"
-            className="h-12 w-16 shrink-0 rounded bg-muted object-cover"
-          />
-          <span className="w-12 font-medium tabular-nums">{track.identity ?? '—'}</span>
-          <span className="w-12 text-xs text-muted-foreground tabular-nums">#{track.track_no}</span>
-          <span className="flex-1 text-sm text-muted-foreground tabular-nums">
-            {((track.frame_to - track.frame_from) / fps).toFixed(1)} с
-          </span>
+          <button
+            type="button"
+            data-track-row
+            aria-pressed={selected === track.track_no}
+            onClick={() => onSelect(track)}
+            className="flex min-w-0 flex-1 items-center gap-3 rounded-md p-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <img
+              src={`/api/tracks/${track.id}/thumb`}
+              alt=""
+              loading="lazy"
+              decoding="async"
+              className="h-12 w-16 shrink-0 rounded bg-muted object-cover"
+            />
+            <span className="w-12 font-medium tabular-nums">{track.identity ?? '—'}</span>
+            <span className="w-12 text-xs text-muted-foreground tabular-nums">#{track.track_no}</span>
+            <span className="flex-1 text-sm text-muted-foreground tabular-nums">
+              {t('format.seconds', {
+                value: formatNumber((track.frame_to - track.frame_from) / fps, 1),
+              })}
+            </span>
+            {track.hidden && <Badge variant="destructive">{t('editor.hiddenBadge')}</Badge>}
+            {track.number != null ? (
+              <Badge>№{track.number}</Badge>
+            ) : (
+              <Badge variant="muted">
+                {track.identity ? t('editor.noNumber') : t('editor.unassigned')}
+              </Badge>
+            )}
+          </button>
           {mergeable.has(track.track_no) && (
             <Button
               size="sm"
               variant={mergeWith === track.track_no ? 'default' : 'outline'}
               title={t('editor.mergeWith')}
               aria-label={t('editor.mergeChoose', { no: track.track_no })}
-              onClick={(event) => {
-                event.stopPropagation()
-                onMergeWith(track.track_no)
-              }}
+              onClick={() => onMergeWith(track.track_no)}
             >
               <Merge size={16} />
             </Button>
-          )}
-          {track.hidden && <Badge variant="destructive">{t('editor.hiddenBadge')}</Badge>}
-          {track.number != null ? (
-            <Badge>№{track.number}</Badge>
-          ) : (
-            <Badge variant="muted">
-              {track.identity ? t('editor.noNumber') : t('editor.unassigned')}
-            </Badge>
           )}
         </div>
       ))}

@@ -10,11 +10,7 @@ import { Button } from '@/components/ui/button'
 import { Minimap } from '@/features/player/Minimap'
 import { PointButtons } from '@/features/score/PointButtons'
 import { scoreApi, teamsApi, type BallHint } from '@/lib/api'
-
-function mmss(seconds: number): string {
-  const s = Math.round(seconds)
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
-}
+import { formatClock, formatNumber } from '@/lib/format'
 
 function BallCell({
   hint,
@@ -89,7 +85,7 @@ export function RalliesTab({ eventId, onOpenVideos, onWatch }: RalliesTabProps) 
           </p>
         )}
         {!hasTeams && <p className="text-sm text-muted-foreground">{t('score.needsTeams')}</p>}
-        <table className="w-full text-sm">
+        <table className="table-cards w-full text-sm">
           <thead>
             <tr className="border-b border-border text-left text-muted-foreground">
               <th className="p-2">{t('rallies.no')}</th>
@@ -120,7 +116,16 @@ export function RalliesTab({ eventId, onOpenVideos, onWatch }: RalliesTabProps) 
                     : 'cursor-pointer border-b border-border hover:bg-accent'
                 }
               >
-                <td className="p-2">{index + 1}</td>
+                <td className="p-2" data-label={t('rallies.no')}>
+                  <button
+                    type="button"
+                    aria-pressed={selected === rally.id}
+                    aria-label={t('rallies.showOnMap', { no: index + 1 })}
+                    className="rounded text-left font-medium underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    {index + 1}
+                  </button>
+                </td>
                 <td className="p-2">
                   <Button
                     size="sm"
@@ -134,21 +139,29 @@ export function RalliesTab({ eventId, onOpenVideos, onWatch }: RalliesTabProps) 
                     {t('rallies.watch')}
                   </Button>
                 </td>
-                <td className="p-2 tabular-nums">{mmss(rally.frame_start / rally.fps)}</td>
-                <td className="p-2 tabular-nums">
-                  {((rally.frame_end - rally.frame_start) / rally.fps).toFixed(1)} с
+                <td className="p-2 tabular-nums" data-label={t('rallies.start')}>
+                  {formatClock(rally.frame_start / rally.fps)}
                 </td>
-                <td className="p-2">{teamName(rally.serving_team_id)}</td>
-                <td className="p-2">
+                <td className="p-2 tabular-nums" data-label={t('rallies.duration')}>
+                  {t('format.seconds', {
+                    value: formatNumber((rally.frame_end - rally.frame_start) / rally.fps, 1),
+                  })}
+                </td>
+                <td className="p-2" data-label={t('rallies.serving')}>
+                  {teamName(rally.serving_team_id)}
+                </td>
+                <td className="p-2" data-label={t('rallies.point')}>
                   <BallCell hint={rally.ball} teamName={teamName} />
                 </td>
                 {hasTeams && (
                   <>
-                    <td className="p-2 tabular-nums">{rally.set_no}</td>
-                    <td className="p-2 tabular-nums">
+                    <td className="p-2 tabular-nums" data-label={t('rallies.set')}>
+                      {rally.set_no}
+                    </td>
+                    <td className="p-2 tabular-nums" data-label={t('rallies.score')}>
                       {rally.points_after ? `${rally.points_after[0]}:${rally.points_after[1]}` : ''}
                     </td>
-                    <td className="min-w-40 p-2">
+                    <td className="p-2 sm:min-w-40" data-label={t('rallies.pointWon')}>
                       <PointButtons
                         rallyId={rally.id}
                         pointTeamId={rally.point_team_id}
@@ -167,7 +180,7 @@ export function RalliesTab({ eventId, onOpenVideos, onWatch }: RalliesTabProps) 
         </table>
       </div>
 
-      <div>
+      <div className="mx-auto w-full max-w-sm">
         {selectedRally ? (
           <Minimap
             videoId={selectedRally.video_id}

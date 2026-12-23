@@ -5,11 +5,11 @@ import { Plus, Trash2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { confirmAction } from '@/components/confirm'
 import { ErrorState } from '@/components/ErrorState'
 import { Button } from '@/components/ui/button'
 import { ralliesApi, teamsApi, type Rally } from '@/lib/api'
-
-import { formatClock } from './exportRequest'
+import { formatClock } from '@/lib/format'
 
 interface TimelineProps {
   videoId: string
@@ -127,7 +127,11 @@ export function Timeline({ videoId, fps, currentTime, durationS, onSeek }: Timel
             size="sm"
             variant="outline"
             disabled={remove.isPending}
-            onClick={() => window.confirm(t('confirm.deleteRally')) && remove.mutate(current.id)}
+            onClick={async () => {
+              if (await confirmAction(t('confirm.deleteRally'), t('common.delete'))) {
+                remove.mutate(current.id)
+              }
+            }}
           >
             <Trash2 size={14} />
             {t('timeline.deleteRally')}

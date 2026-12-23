@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import type { TrackInfo } from '@/lib/api'
+import { formatNumber } from '@/lib/format'
 
 const PREVIEW_DELAY_MS = 250
 
@@ -43,7 +44,7 @@ export function SplitPanel({
 
   return (
     <div className="space-y-2">
-      <Label htmlFor="split-at">{t('editor.splitAt', { time: (cut / fps).toFixed(1) })}</Label>
+      <Label htmlFor="split-at">{t('editor.splitAt', { time: formatNumber(cut / fps, 1) })}</Label>
       <input
         id="split-at"
         type="range"

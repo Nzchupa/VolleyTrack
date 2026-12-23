@@ -7,10 +7,10 @@ from __future__ import annotations
 
 from datetime import date
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from volleytrack.db.models import Event
+from volleytrack.db.models import Event, Video
 
 
 def list_events(
@@ -32,6 +32,22 @@ def list_events(
     if to_date is not None:
         statement = statement.where(Event.date <= to_date)
     return list(db.scalars(statement.order_by(Event.date.desc(), Event.created_at.desc())))
+
+
+def video_counts(db: Session, owner_id: str) -> dict[str, dict[str, int]]:
+    """Number of videos per event and status.
+
+    DE: Anzahl der Videos je Event und Status.
+    """
+    rows = db.execute(
+        select(Video.event_id, Video.status, func.count())
+        .where(Video.owner_id == owner_id)
+        .group_by(Video.event_id, Video.status)
+    )
+    counts: dict[str, dict[str, int]] = {}
+    for event_id, status, count in rows:
+        counts.setdefault(event_id, {})[status] = count
+    return counts
 
 
 def get_event(db: Session, owner_id: str, event_id: str) -> Event | None:

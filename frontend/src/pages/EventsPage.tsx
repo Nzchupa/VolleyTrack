@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router-dom'
 import { toast } from 'sonner'
 
+import { confirmAction } from '@/components/confirm'
 import { EmptyState } from '@/components/EmptyState'
 import { ErrorState } from '@/components/ErrorState'
 import { Badge } from '@/components/ui/badge'
@@ -14,12 +15,14 @@ import { Card } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
 import { EventDialog } from '@/features/events/EventDialog'
+import { EventWizard } from '@/features/events/EventWizard'
 import { eventsApi, teamsApi, type Event } from '@/lib/api'
+import { formatDate } from '@/lib/format'
 
 export default function EventsPage() {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
-  const [open, setOpen] = useState(false)
+  const [creating, setCreating] = useState(false)
   const [editing, setEditing] = useState<Event | null>(null)
   const [kindFilter, setKindFilter] = useState('')
   const [search, setSearch] = useState('')
@@ -40,19 +43,23 @@ export default function EventsPage() {
     onError: (error) => toast.error(error.message),
   })
 
-  function close() {
-    setOpen(false)
-    setEditing(null)
-  }
+  const openCreate = () => setCreating(true)
 
-  function openCreate() {
-    setEditing(null)
-    setOpen(true)
-  }
-
-  function openEdit(event: Event) {
-    setEditing(event)
-    setOpen(true)
+  /** "3 відео · оброблено 1", so the list says where work is left. */
+  function videosText(event: Event) {
+    const counts = event.video_counts ?? {}
+    const total = Object.values(counts).reduce((sum, count) => sum + count, 0)
+    if (total === 0) return t('events.noVideos')
+    return [
+      t('events.videos', { count: total }),
+      total === counts.processed
+        ? t('events.allProcessed')
+        : counts.processed && t('events.processed', { count: counts.processed }),
+      counts.processing && t('events.processing', { count: counts.processing }),
+      counts.failed && t('events.failed', { count: counts.failed }),
+    ]
+      .filter(Boolean)
+      .join(' · ')
   }
 
   const teamName = (id: string | null) =>
@@ -71,6 +78,7 @@ export default function EventsPage() {
       <div className="mt-4 flex flex-wrap gap-2">
         <Select
           className="w-40"
+          aria-label={t('events.kind')}
           value={kindFilter}
           onChange={(event) => setKindFilter(event.target.value)}
         >
@@ -80,6 +88,8 @@ export default function EventsPage() {
         </Select>
         <Input
           className="w-56"
+          type="search"
+          aria-label={t('events.search')}
           placeholder={t('events.search')}
           value={search}
           onChange={(event) => setSearch(event.target.value)}
@@ -92,7 +102,7 @@ export default function EventsPage() {
         <div className="mt-4 space-y-2">
           {events.data.map((event) => (
             <Card key={event.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 sm:flex-nowrap">
-              <div className="order-1 mr-auto shrink-0 text-sm text-muted-foreground sm:order-none sm:mr-0 sm:w-24">{event.date ?? '—'}</div>
+              <div className="order-1 mr-auto shrink-0 text-sm text-muted-foreground sm:order-none sm:mr-0 sm:w-24">{event.date ? formatDate(event.date) : '—'}</div>
               <div className="min-w-0 basis-full sm:flex-1 sm:basis-0">
                 <Link to={`/events/${event.id}`} className="block break-words font-semibold hover:underline sm:truncate">
                   {event.title}
@@ -102,16 +112,33 @@ export default function EventsPage() {
                   {event.location && (event.team_a_id || event.team_b_id) ? ' · ' : ''}
                   {[teamName(event.team_a_id), teamName(event.team_b_id)].filter(Boolean).join(' — ')}
                 </div>
+                <div className="text-sm text-muted-foreground">{videosText(event)}</div>
               </div>
               <Badge className="order-1 sm:order-none" variant={event.kind === 'match' ? 'default' : 'secondary'}>
                 {event.kind === 'match' ? t('events.kindMatch') : t('events.kindTraining')}
               </Badge>
-              <button type="button" onClick={() => openEdit(event)} className="order-1 rounded-md p-2 hover:bg-accent sm:order-none" aria-label={t('common.edit')}>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="order-1 sm:order-none"
+                onClick={() => setEditing(event)}
+                aria-label={t('events.editNamed', { name: event.title })}
+              >
                 <Pencil size={16} />
-              </button>
-              <button type="button" onClick={() => window.confirm(t('confirm.deleteEvent')) && remove.mutate(event.id)} className="order-1 rounded-md p-2 hover:bg-accent sm:order-none" aria-label={t('common.delete')}>
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="order-1 sm:order-none"
+                onClick={async () => {
+                  if (await confirmAction(t('confirm.deleteEvent'), t('common.delete'))) {
+                    remove.mutate(event.id)
+                  }
+                }}
+                aria-label={t('events.deleteNamed', { name: event.title })}
+              >
                 <Trash2 size={16} />
-              </button>
+              </Button>
             </Card>
           ))}
         </div>
@@ -138,7 +165,8 @@ export default function EventsPage() {
         </EmptyState>
       )}
 
-      <EventDialog open={open} event={editing} onClose={close} />
+      <EventWizard open={creating} onClose={() => setCreating(false)} />
+      <EventDialog open={editing !== null} event={editing} onClose={() => setEditing(null)} />
     </div>
   )
 }

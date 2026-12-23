@@ -32,7 +32,7 @@ export function Layout() {
     <div className="flex min-h-screen">
       {/* Desktop sidebar */}
       <aside className="sticky top-0 hidden h-screen w-60 flex-col border-r border-border p-4 lg:flex">
-        <div className="px-2 py-3 text-xl font-bold">{t('app.name')}</div>
+        <div className="px-2 py-3 font-display text-2xl font-bold">{t('app.name')}</div>
         <nav className="flex flex-1 flex-col gap-1 py-2">
           {NAV.map(({ to, key, icon: Icon }) => (
             <NavLink
@@ -54,7 +54,7 @@ export function Layout() {
           ))}
         </nav>
         <div className="border-t border-border pt-2">
-          <ThemeToggle />
+          <ThemeToggle side="top" />
         </div>
       </aside>
 
@@ -62,10 +62,10 @@ export function Layout() {
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Mobile header */}
         <header className="flex items-center justify-between border-b border-border px-4 py-3 lg:hidden">
-          <span className="text-lg font-bold">{t('app.name')}</span>
+          <span className="font-display text-xl font-bold">{t('app.name')}</span>
           <ThemeToggle />
         </header>
-        <main className="flex-1 px-4 py-6 pb-24 md:px-6 lg:pb-6">
+        <main className="mx-auto w-full max-w-[1440px] flex-1 px-4 py-6 pb-24 md:px-6 lg:pb-6">
           <Outlet />
         </main>
       </div>
