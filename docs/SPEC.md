@@ -77,6 +77,8 @@ player_anchors id, owner_id, video_id, frame_idx INT, x_px REAL, y_px REAL (feet
 action_tags    id, owner_id, video_id, frame_idx INT, team_id, number INT NULL,
                kind ('serve'|'reception'|'set'|'attack'|'tip'|'block'|'dig'|'over'|'ace'|'error'
                |'none')   (D48, D54, §5.9a)
+rally_reviews  id, owner_id, video_id, rally_id UNIQUE, verdict ('point'|'no_point'|'not_rally'),
+               actions_checked BOOL, found JSON, tag_ids JSON, created_at, updated_at   (D55, §5.9d)
 settings       owner_id, key, value JSON, PK(owner_id, key)
 notes          id, owner_id, video_id, frame_idx INT, text, created_at, updated_at
 ```
@@ -549,7 +551,8 @@ also when several of their tracks overlap; max speed and sprints within unbroken
   speed) and the owner's tags (`'manual'`). A tag replaces every found action within 0.7 s, or else the
   last one of the same kind and team up to 2.5 s before it (a key pressed late); a tagged serve
   or ace replaces the found serve anywhere in the rally; the kind `none` says that nothing happened and is
-  not counted. Found actions are never written to the database.
+  not counted. A tag of the same team takes over place and speed of the action it replaces. Found
+  actions are only written to the database when the owner confirms them.
 - A tag = moment, kind, team and jersey number as entered (number empty = only the team is known). It is
   not tied to a track: processing, track edits and new numbers for a track never change a tag.
 - Rally of a tag: the one on at that frame, else the closest within 3 s; else none (counts for the
@@ -564,6 +567,24 @@ also when several of their tracks overlap; max speed and sprints within unbroken
 ### 5.9b Notes (D49)
 - A note = moment and text (up to 500 characters) on a video. Rally of a note: as for tags (§5.9a), worked
   out on read. Notes hold no names: players are written by number (hint under the field).
+
+### 5.9d Doubtful rallies and the owner's answers (D55)
+- A rally is doubtful, worked out on every read, when its point winner was not entered by hand and
+  - `no_winner`: there is none; `conflict`: the next serve contradicts the landing (§5.8b); `winner`: the
+    winner's confidence is below 0.7 (videos processed before §5.8b always);
+  - or `action`: the action that brought the point is a found one with confidence below 0.6 (also when the
+    winner was entered by hand). Other unsure touches do not count: nearly every rally has one.
+- One answer settles a rally. `point` names the winner (`point_source = 'manual'`), `no_point` says that
+  nobody won it (`point_source = 'manual'` without a team: not filled by a later run, not reported as
+  missing), `not_rally` removes it like deleting does. Rallies whose media was deleted are not asked.
+- With `actions_checked` the listed found actions become tags, and that list is final: what a later run
+  finds on top in this rally is not shown. Without it the found actions stay found ones.
+- An answer can be taken back: point and rally return to the state before it, the tags it made go. A point
+  cleared later by hand opens the question again.
+- `rally_reviews.found` keeps the program's own version from before the first answer: borders, winner,
+  reasons and the entry of `touches.json` (touches, ending, winner). With the winner and the tags of the
+  rally as they are now it is one example for training or for measuring; an answer without
+  `actions_checked` says nothing about the actions. A review goes with its video.
 
 ### 5.10 Comparison
 For players of the team with `is_mine = true`, across selected events: `distance_per_min`,
@@ -669,6 +690,7 @@ GET               /events/{id}/notes         notes of all videos with their rall
 GET/POST          /events/{id}/reels         {rally_ids, note_ids, captions, overlay, …} (§5.12a)
 GET               /teams/{id}/numbers/{n}/profile   one player over all events (§5.10a)
 GET               /events/{id}/actions       ?set_no=&rally_id=  actions per player (§5.9a), `auto` = found ones
+GET               /events/{id}/review        doubtful rallies with reasons, number of reviewed ones (§5.9d)
 GET               /events/{id}/export.xlsx
 GET               /events/{id}/report.pdf    (§5.11a)
 POST              /demo                      the demo event, made on the first call (§5.14)
@@ -715,6 +737,7 @@ POST   /track-edits/{id}/undo
 GET/POST          /videos/{id}/rallies
 PATCH/DELETE      /rallies/{id}             PATCH also: point_team_id, serving_team_id, set_start
                                              (explicit null clears; §5.8a)
+PUT/DELETE        /rallies/{id}/review       {verdict, point_team_id?, actions_checked?} / take back (§5.9d)
 
 GET    /players/{id}/stats                   ?event_ids=
 GET    /compare                              ?team_id=&event_ids=
@@ -803,7 +826,11 @@ Tabs:
 - **Розстановка** — court with serve-formation points per player; filter by serving team and rotation
   key; per-rally scrubber.
 - **Розіграші** — list of all the event's rallies in video order, under a heading per set (no., start, duration, serving team,
-  score, point winner buttons) with the set score above; click → mini-court replay.
+  score, point winner buttons) with the set score above; click → mini-court replay. **Перевірити** shows the
+  doubtful rallies only (§5.9d), one after the other: the rally plays, stops at its end, and one click on a
+  team (keys Q, W) saves the point and starts the next. "Усе правильно" (Enter) also confirms the actions
+  listed below, which can be corrected first as under the video. Also: nobody's point, not a rally, skip
+  (S), replay (R), take back the last answer.
 - **Нарізка** — rallies and notes with checkboxes (all, with notes), look of the video, "Зібрати відео",
   finished videos to download (§5.12a).
 

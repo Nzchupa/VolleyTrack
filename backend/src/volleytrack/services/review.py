@@ -51,6 +51,8 @@ def event_review(db: Session, user: User, storage: Storage, event_id: str) -> di
         return None
     out = {
         "event_id": event_id,
+        "team_a_id": score["team_a_id"],
+        "team_b_id": score["team_b_id"],
         "needs_teams": bool(score.get("needs_teams")),
         "rallies": len(score["rallies"]),
         "reviewed": 0,

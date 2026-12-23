@@ -736,3 +736,30 @@ person), with the nine-frame ball network and the skeletons of `yolo11s-pose`:
 - Open a processed video, press "Обробити" (or "Знайти м'яч" if the ball was found before PR 45), then play
   a rally: the panel "Дії гравців" lists the actions marked "авто"; tab "Розіграші" shows who won and why.
 - `uv run pytest tests/unit/test_touches.py tests/unit/test_plays.py`
+
+## Doubtful rallies, one click each 2026-12-23
+
+- "Розіграші" says how many rallies the program is not sure about; "Перевірити" plays only those, one after
+  the other. A click on a team (or Q, W) saves the point, "Усе правильно" (Enter) also the actions (D55, SPEC §5.9d).
+- New table `rally_reviews` (migration `b9c0d1e2f3a4`): the program's own version next to each answer, so that
+  the answers can be used for training and measuring later. No training step exists yet.
+- A tag that replaces a found action of the same team now takes over its place and speed.
+- A rally marked "Нічиє, переграли" is no longer counted as a missing point.
+- `ActionPanel`: the owner's confirmed list is final, later runs add nothing to it.
+
+Measured on the 11 hand-labelled rallies of the owner's hall:
+
+| Confidence of an action | Actions | Right |
+|---|---|---|
+| below 0.6 | 21 | 16 |
+| 0.6 to 0.9 | 18 | 13 |
+| 0.9 and more | 21 | 20 |
+
+- So a weak touch alone says little, and 10 of 11 rallies have one: only the action that brought the point counts.
+- The one wrong winner (of 5 named by the landing alone) had confidence 0.6, hence the limit of 0.7. Few
+  rallies, so the limits are a first guess.
+- Not measured: how many rallies of a whole match are asked, and how many wrong ones slip through.
+
+### How to verify
+- `uv run alembic upgrade head`, open a processed match, "Розіграші" → "Перевірити".
+- `uv run pytest tests/integration/test_review.py`
