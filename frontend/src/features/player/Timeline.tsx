@@ -8,8 +8,10 @@ import { toast } from 'sonner'
 import { confirmAction } from '@/components/confirm'
 import { ErrorState } from '@/components/ErrorState'
 import { Button } from '@/components/ui/button'
+import { DERIVED_FROM_RALLIES } from '@/features/score/useRallyUpdate'
 import { ralliesApi, teamsApi, type ActionTag, type Rally } from '@/lib/api'
 import { formatClock } from '@/lib/format'
+import { cn } from '@/lib/utils'
 
 import { RallyBounds } from './RallyBounds'
 
@@ -20,7 +22,7 @@ interface TimelineProps {
   durationS: number
   /** Frames where the teams change halves. */
   switches?: number[]
-  /** Tagged actions, drawn as short ticks. */
+  /** Actions, drawn as short ticks; those found by the program are paler. */
   actions?: ActionTag[]
   onSeek: (time: number) => void
 }
@@ -35,7 +37,7 @@ export function Timeline({ videoId, fps, currentTime, durationS, switches, actio
   const teams = useQuery({ queryKey: ['teams'], queryFn: teamsApi.list })
   const teamColor = new Map((teams.data ?? []).map((team) => [team.id, team.color_primary]))
   const refresh = () => {
-    for (const key of ['rallies', 'score', 'event-stats', 'heatmap', 'notes']) {
+    for (const key of [...DERIVED_FROM_RALLIES, 'notes']) {
       void queryClient.invalidateQueries({ queryKey: [key] })
     }
   }
@@ -131,10 +133,13 @@ export function Timeline({ videoId, fps, currentTime, durationS, switches, actio
           />
         ))}
 
-        {actions?.map((action) => (
+        {actions?.filter((action) => action.kind !== 'none').map((action) => (
           <div
             key={action.id}
-            className="pointer-events-none absolute top-0 h-2 w-0.5 bg-foreground"
+            className={cn(
+              'pointer-events-none absolute top-0 h-2 w-0.5 bg-foreground',
+              action.source === 'auto' && 'opacity-50',
+            )}
             style={{ left: `${(action.frame_idx / totalFrames) * 100}%` }}
           />
         ))}

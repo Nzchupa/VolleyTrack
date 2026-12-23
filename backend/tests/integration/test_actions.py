@@ -5,10 +5,13 @@ DE: Vom Besitzer markierte Aktionen: CRUD, Besitzertrennung, Zählregeln.
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from sqlalchemy import select
 
 from volleytrack.db.models import ActionTag, User, Video
+from volleytrack.services import plays as plays_service
 
 FPS = 25.0
 
@@ -131,3 +134,112 @@ def test_bad_input_and_other_owners(api, match) -> None:
     _tag(client, video_id, 100, "attack", theirs)
     client.delete(f"/api/teams/{ours}")
     assert [t["kind"] for t in client.get(f"/api/videos/{video_id}/actions").json()] == ["attack"]
+
+
+def _found(frame, kind, team_id, number=5) -> dict:
+    place = {"x_m": 4.0, "y_m": 8.0, "z_m": 2.5, "speed_mps": 15.0}
+    return {"frame": frame, "kind": kind, "team_id": team_id, "number": number}  | {
+        "confidence": 0.8, "side": 0, "track_no": 1, "identity": None, **place
+    }  # fmt: skip
+
+
+def _write_plays(api, video_id, plays: dict[str, list[dict]]) -> None:
+    video = api.session.get(Video, video_id)
+    path = plays_service.path(api.storage, video)
+    path.write_text(json.dumps({key: {"touches": touches} for key, touches in plays.items()}))
+
+
+def test_found_actions_fill_the_gaps_between_the_tags(api, match) -> None:
+    client = api.client
+    event_id, video_id, ours, theirs, rallies = match
+    _write_plays(api, video_id, {
+        rallies[0]: [
+            _found(105, "serve", theirs), _found(135, "reception", ours, 1),
+            _found(160, "set", ours, 2), _found(190, "attack", ours, 3),
+            _found(196, "dig", theirs, None), _found(199, "set", "deleted team"),
+        ],
+        rallies[1]: [_found(410, "serve", ours, 4), _found(440, "reception", theirs, 9)],
+    })  # fmt: skip
+    client.patch(f"/api/rallies/{rallies[0]}", json={"point_team_id": ours})
+    client.patch(f"/api/rallies/{rallies[1]}", json={"point_team_id": ours})
+
+    listed = client.get(f"/api/videos/{video_id}/actions").json()
+    assert [(a["frame_idx"], a["kind"], a["source"]) for a in listed] == [
+        (105, "serve", "auto"), (135, "reception", "auto"), (160, "set", "auto"),
+        (190, "attack", "auto"), (196, "dig", "auto"),
+        (410, "ace", "auto"), (440, "reception", "auto"),
+    ]  # fmt: skip
+    assert listed[3]["speed_mps"] == 15.0
+    rows, _ = _rows(client, event_id)
+    # The attack was touched once more in vain; the serve was not answered at all.
+    # DE: Der Angriff wurde noch einmal vergeblich berührt, der Aufschlag nicht beantwortet.
+    assert (rows[(ours, 3)]["attack_points"], rows[(ours, 3)]["points"]) == (1, 1)
+    assert (rows[(ours, 4)]["serves"], rows[(ours, 4)]["aces"]) == (1, 1)
+    assert client.get(f"/api/events/{event_id}/actions").json()["auto"] == 7
+
+    # The owner's word replaces what was found at that moment (DE: das Wort des Besitzers gilt).
+    _tag(client, video_id, 192, "tip", ours, 8)
+    _tag(client, video_id, 200, "serve", theirs, 6)  # the only serve of the rally, tagged late
+    wrong = _tag(client, video_id, 161, "none", ours, 2)
+    rows, _ = _rows(client, event_id)
+    assert (ours, 2) not in rows and (ours, 3) not in rows
+    assert (rows[(ours, 8)]["attacks"], rows[(ours, 8)]["tips"]) == (1, 1)
+    assert rows[(theirs, 6)]["serves"] == 1 and (theirs, 5) not in rows
+    client.delete(f"/api/actions/{wrong['id']}")
+    assert _rows(client, event_id)[0][(ours, 2)]["sets"] == 1
+
+
+def test_a_late_key_means_the_touch_before_it(api, match) -> None:
+    client = api.client
+    event_id, video_id, ours, theirs, rallies = match
+    found = [
+        _found(150, "set", ours, 2),
+        _found(180, "attack", ours, 3),
+        _found(190, "dig", theirs),
+    ]
+    _write_plays(api, video_id, {rallies[0]: found})
+    _tag(client, video_id, 180 + int(2 * FPS), "attack", ours, 8)
+    rows, _ = _rows(client, event_id)
+    assert (rows[(ours, 8)]["attacks"], rows[(theirs, 5)]["digs"], rows[(ours, 2)]["sets"]) == (
+        1,
+        1,
+        1,
+    )
+    assert (ours, 3) not in rows
+
+
+def test_confirmed_actions_stay_on_the_attack_map(api, match) -> None:
+    client = api.client
+    event_id, video_id, ours, theirs, rallies = match
+    _write_plays(api, video_id, {
+        rallies[0]: [
+            _found(105, "serve", theirs) | {"side": 1, "x_m": 2.0, "y_m": 18.5},
+            _found(135, "reception", ours, 1) | {"x_m": 5.0, "y_m": 3.0},
+            _found(165, "set", ours, 2) | {"x_m": 6.0, "y_m": 8.0},
+            _found(195, "attack", ours, 3) | {"x_m": 1.0, "y_m": 8.5},
+        ],
+        rallies[1]: [_found(410, "serve", ours, 4)],
+    })  # fmt: skip
+    url = f"/api/events/{event_id}/shots"
+    before = client.get(url).json()
+    assert [s["kind"] for s in before["shots"]] == ["serve", "attack", "serve"]
+    assert [r["quality"] for r in before["receptions"]] == [3]
+    # The owner names other players: the places stay those of the found touches.
+    # DE: Der Besitzer nennt andere Spieler: die Orte bleiben die der gefundenen Berührungen.
+    _tag(client, video_id, 100, "serve", theirs, 9)
+    _tag(client, video_id, 170, "set", ours, 12)
+    _tag(client, video_id, 193, "tip", ours, 8)
+    after = client.get(url).json()
+    assert [(s["number"], s["source"]) for s in after["shots"][:2]] == [
+        (9, "manual"),
+        (8, "manual"),
+    ]
+    for old, new in zip(before["shots"][:2], after["shots"], strict=False):
+        assert (old["from"], old["to"]) == (new["from"], new["to"])
+        assert new["from"] is not None
+    assert after["receptions"][0]["quality"] == 3
+
+    assert len(client.get(url, params={"set_no": 2}).json()["shots"]) == 1
+    only = client.get(url, params={"rally_id": rallies[0]}).json()
+    assert {s["rally_id"] for s in only["shots"]} == {rallies[0]}
+    assert client.get("/api/events/nope/shots").status_code == 404

@@ -169,13 +169,28 @@ clip and finds nearly all of its players; every rally of the clip still has its 
 
 ### F — Rallies only and tagged actions (added by the owner, 2026-12-23, D48)
 - [x] Player skips the pauses between rallies.
-- [x] Tag actions with keys 1–6 and a click; numbers per player for the event, a set or a rally; Excel.
+- [x] Tag actions with keys 1–9 and a click; numbers per player for the event, a set or a rally; Excel.
 
 ### G — For the team: notes, video of moments, profile, report, guide (added by the owner, 2026-12-23)
 - [x] Notes on moments; selected rallies and notes as one MP4 (D49).
 - [x] Player profile over a season (SPEC §5.10a).
 - [x] PDF report of a match for the coach (D50).
 - [x] Guide in Ukrainian and a demo event for the first start (D51).
+
+### H — Actions, landing and winner by the program (moved from v3 by the owner, 2026-12-23, D54)
+- [x] Ball flight in metres from the calibrated camera; touches and who made them.
+- [x] Serve, reception, set, attack, tip, block, dig by the rules of the game; counted per player.
+- [x] Landing in, out, out off the block; winner checked with the next serve.
+- [x] Found actions shown next to the owner's tags, confirmed or corrected with one click.
+- [x] Doubtful rallies one after the other, settled with one click; answers kept next to what the program had
+      seen, for training (D57).
+
+### I — Attack map and reception quality (added by the owner, 2026-12-23)
+- [x] Where attacks and serves started and where the ball went, per team, player and result.
+- [x] Reception quality from the place where the next touch found the ball, per player.
+
+### J — Highlights cut by the program (added by the owner, 2026-12-23, D58)
+- [x] Best rallies chosen with a reason; all attacks or other actions of one player as short clips; one MP4.
 
 ### M9 — Hardening and v1.0
 #### Part M9a — 2-hour run, error and empty states
@@ -207,6 +222,5 @@ clip and finds nearly all of its players; every rally of the clip still has its 
 
 ## v3 — later
 
-ball height/3D, action recognition (serve/attack/block), automatic
-court-line calibration, continuous moving-camera compensation, pose (jump count), desktop app (Tauri)
+automatic court-line calibration, continuous moving-camera compensation, pose (jump count), desktop app (Tauri)
 with ONNX Runtime, mobile apps.

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 
 import { useQueries, useQuery } from '@tanstack/react-query'
-import { X } from 'lucide-react'
+import { Check, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { ErrorState } from '@/components/ErrorState'
@@ -13,11 +13,13 @@ import {
   eventsApi,
   playersApi,
   teamsApi,
+  UNSURE,
   type ActionTag,
   type Rally,
   type Team,
 } from '@/lib/api'
 import { formatClock } from '@/lib/format'
+import { cn } from '@/lib/utils'
 
 import { rallyAt } from './rallyAt'
 import type { ActionTagging } from './useActionTagging'
@@ -30,6 +32,8 @@ interface ActionPanelProps {
   rallies: Rally[]
   tagging: ActionTagging
   onSeek: (time: number) => void
+  /** Show the list in full: where it is confirmed as a whole, nothing may hide below its edge. */
+  fullList?: boolean
 }
 
 /** Tag what players do: a key or button for the action, a click for the player. */
@@ -41,6 +45,7 @@ export function ActionPanel({
   rallies,
   tagging,
   onSeek,
+  fullList = false,
 }: ActionPanelProps) {
   const { t } = useTranslation()
   const { pending, picked, saved } = tagging
@@ -72,7 +77,7 @@ export function ActionPanel({
       }
       // The key itself, not its letter: works with every keyboard layout.
       // DE: Die Taste selbst, nicht ihr Zeichen: geht mit jedem Tastaturlayout.
-      const kind = ACTION_KINDS[Number(/^(?:Digit|Numpad)([1-6])$/.exec(event.code)?.[1]) - 1]
+      const kind = ACTION_KINDS[Number(/^(?:Digit|Numpad)([1-9])$/.exec(event.code)?.[1]) - 1]
       if (kind) {
         event.preventDefault()
         tagging.start(kind)
@@ -134,7 +139,7 @@ export function ActionPanel({
               size="sm"
               variant="outline"
               disabled={tagging.removing}
-              onClick={() => tagging.remove(saved.id)}
+              onClick={() => tagging.remove(saved)}
             >
               {t('actions.undo')}
             </Button>
@@ -168,13 +173,20 @@ export function ActionPanel({
               {showAll ? t('actions.showRally') : t('actions.showAll', { count: all.length })}
             </Button>
           </div>
-          <ul className="flex max-h-48 flex-wrap gap-2 overflow-y-auto">
+          <ul className={cn('flex flex-wrap gap-2', !fullList && 'max-h-48 overflow-y-auto')}>
             {shown.map((tag) => {
               const text = [formatClock(tag.frame_idx / fps), t(`actions.kind.${tag.kind}`), who(tag)]
                 .filter(Boolean)
                 .join(' · ')
               return (
-                <li key={tag.id} className="flex items-center rounded-md border border-border text-sm">
+                <li
+                  key={tag.id}
+                  className={cn(
+                    'flex items-center rounded-md border border-border text-sm',
+                    tag.source === 'auto' && 'border-dashed',
+                    tag.kind === 'none' && 'text-muted-foreground',
+                  )}
+                >
                   <button
                     type="button"
                     className="flex min-h-11 items-center gap-2 rounded px-2 text-left tabular-nums hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:min-h-8"
@@ -182,13 +194,29 @@ export function ActionPanel({
                   >
                     <TeamDot team={teamOf(tag.team_id)} />
                     {text}
+                    {tag.source === 'auto' && (
+                      <span className="text-xs text-muted-foreground">
+                        {t((tag.confidence ?? 1) < UNSURE ? 'actions.autoUnsure' : 'actions.auto')}
+                      </span>
+                    )}
                   </button>
+                  {tag.source === 'auto' && (
+                    <button
+                      type="button"
+                      className="flex min-h-11 min-w-11 items-center justify-center rounded text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:min-h-8 lg:min-w-8"
+                      aria-label={t('actions.confirm', { tag: text })}
+                      disabled={tagging.removing}
+                      onClick={() => tagging.confirm(tag)}
+                    >
+                      <Check size={14} aria-hidden />
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="flex min-h-11 min-w-11 items-center justify-center rounded text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:min-h-8 lg:min-w-8"
                     aria-label={t('actions.remove', { tag: text })}
                     disabled={tagging.removing}
-                    onClick={() => tagging.remove(tag.id)}
+                    onClick={() => tagging.remove(tag)}
                   >
                     <X size={14} aria-hidden />
                   </button>
@@ -196,6 +224,9 @@ export function ActionPanel({
               )
             })}
           </ul>
+          {shown.some((tag) => tag.source === 'auto') && (
+            <p className="text-xs text-muted-foreground">{t('actions.autoHint')}</p>
+          )}
         </div>
       )}
     </section>

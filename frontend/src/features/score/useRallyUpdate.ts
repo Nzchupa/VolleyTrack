@@ -4,6 +4,19 @@ import { toast } from 'sonner'
 
 import { ralliesApi, type Rally, type RallyUpdate } from '@/lib/api'
 
+/** Everything that changes with a rally or its point winner. */
+export const DERIVED_FROM_RALLIES = [
+  'score',
+  'rallies',
+  'event-stats',
+  'heatmap',
+  'actions',
+  'event-actions',
+  'event-shots',
+  'highlights',
+  'review',
+]
+
 /** Patch a rally and refresh everything derived from it (score, stats, timeline). */
 export function useRallyUpdate() {
   const { t } = useTranslation()
@@ -16,7 +29,7 @@ export function useRallyUpdate() {
       queryClient.setQueryData<Rally[]>(['rallies', saved?.video_id], (list) =>
         list?.map((rally) => (rally.id === saved.id ? saved : rally)),
       )
-      for (const key of ['score', 'rallies', 'event-stats', 'heatmap']) {
+      for (const key of DERIVED_FROM_RALLIES) {
         void queryClient.invalidateQueries({ queryKey: [key] })
       }
     },

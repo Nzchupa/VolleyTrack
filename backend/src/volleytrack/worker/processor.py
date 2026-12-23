@@ -10,7 +10,7 @@ import json
 import logging
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from functools import partial
 from pathlib import Path
 from typing import Protocol
@@ -51,14 +51,17 @@ from volleytrack.cv.eco import (
 )
 from volleytrack.cv.edits import replay
 from volleytrack.cv.export_video import ExportOptions, render_export
+from volleytrack.cv.flight import camera_from_court
 from volleytrack.cv.geometry import (
     Court,
+    CourtMap,
     court_volume_polygon,
     far_court_crop,
     visible_polygon,
 )
 from volleytrack.cv.identity import make_tracklets
 from volleytrack.cv.ingest import extract_thumb, ffprobe, transcode_proxy
+from volleytrack.cv.jumps import find_jumps
 from volleytrack.cv.postprocess import (
     apply_edits,
     compute_positions,
@@ -74,6 +77,7 @@ from volleytrack.cv.recognise import people_of, sides_by_look
 from volleytrack.cv.reel import ClipOverlay, ReelClip, render_reel
 from volleytrack.cv.rows import Rows
 from volleytrack.cv.schedule import idle_stride_for
+from volleytrack.cv.serve_speed import measure_serve
 from volleytrack.cv.sides import other_side, swapped, swapped_at, turn
 from volleytrack.cv.stats import compute_stats
 from volleytrack.cv.teams import (
@@ -84,6 +88,7 @@ from volleytrack.cv.teams import (
     sample_jersey_colors,
     spread_rows,
 )
+from volleytrack.cv.touches import PeopleIndex
 from volleytrack.cv.track import read_track_table, track_video
 from volleytrack.db.models import (
     Calibration,
@@ -102,6 +107,8 @@ from volleytrack.services import demo as demo_service
 from volleytrack.services import identities as identities_service
 from volleytrack.services import jobs as jobs_service
 from volleytrack.services import looks as looks_service
+from volleytrack.services import measures as measures_service
+from volleytrack.services import plays as plays_service
 from volleytrack.services import rallies as rallies_service
 from volleytrack.services import track_edits as track_edits_service
 from volleytrack.services import tracks as tracks_service
@@ -819,6 +826,7 @@ class LocalGPUProcessor:
             slot = identities.get(raw_no) if raw_no is not None else None
             if slot:
                 group_of[track_id] = f"slot:{slot}"
+        self._measure_jumps(video, edited, group_of, homography, fps, segments)
         estimates = fill_identity_gaps(positions, group_of, fps=fps, visible_polygon=polygon)
         write_positions(
             Rows.concat(
@@ -840,6 +848,71 @@ class LocalGPUProcessor:
         ball_dir = self._path(video, "ball_detections")
         if any(ball_dir.glob("part-*.parquet")) and not pass_interrupted(ball_dir):
             self._build_ball_track(db, video)
+
+    def _measure_jumps(
+        self,
+        video: Video,
+        rows: Rows,
+        person_of: dict[str, str],
+        court: CourtMap,
+        fps: float,
+        moving: list[CameraMotionSegment],
+    ) -> None:
+        """Write ``jumps.json``: every jump of every player (SPEC §5.7b).
+
+        Always written, so a video without the file is one processed before jumps existed.
+        DE: ``jumps.json`` schreiben. Immer, damit ein Video ohne die Datei als eines erkennbar
+        ist, das vor den Sprüngen verarbeitet wurde.
+        """
+        camera = (
+            camera_from_court(court, video.width, video.height)
+            if video.width and video.height
+            else None
+        )
+        found = (
+            find_jumps(rows, court, camera, fps=fps, person_of=person_of)
+            if camera is not None
+            else []
+        )
+        kept = [
+            asdict(jump)
+            for jump in found
+            if not any(m.frame_start <= jump.frame_idx <= m.frame_end for m in moving)
+        ]
+        write_text_atomic(self._path(video, measures_service.JUMPS_FILE), json.dumps(kept))
+
+    def _measure_serves(
+        self, video: Video, plays: dict[str, dict], ball: list[dict], court: CourtMap | None
+    ) -> None:
+        """Write ``serves.json``: per rally id the serve and its speed (SPEC §5.8c).
+
+        DE: ``serves.json`` schreiben: je Ballwechsel-ID der Aufschlag und sein Tempo.
+        """
+        fps = video.fps or 25.0
+        serves: dict[str, dict] = {}
+        camera = (
+            camera_from_court(court, video.width, video.height)
+            if court is not None and plays and video.width and video.height
+            else None
+        )
+        if camera is not None:
+            seen = [point for point in ball if not point["interpolated"]]
+            times_s = np.array([point["frame_idx"] for point in seen], dtype=np.float64) / fps
+            pixels = np.array([(p["x_px"], p["y_px"]) for p in seen]).reshape(-1, 2)
+            for rally_id, play in plays.items():
+                measured = measure_serve(
+                    play, times_s, pixels, court, camera, fps=fps, width_px=float(video.width)
+                )
+                if measured is None:
+                    continue
+                serve, speed = measured
+                serves[rally_id] = {
+                    "frame_idx": serve["frame"],
+                    "track_id": str(serve["track_no"]),
+                    "speed_mps": speed.speed_mps,
+                    "error_mps": speed.error_mps,
+                }
+        write_text_atomic(self._path(video, measures_service.SERVES_FILE), json.dumps(serves))
 
     def _detect_camera_motion(
         self,
@@ -1204,7 +1277,16 @@ class LocalGPUProcessor:
                 sides=sides,
                 landing_frame=landings.get(rally.frame_end) if rally.source == "auto" else None,
             )
+        plays = self._find_plays(db, video, stored, positions, track_teams, ball, homography)
+        for rally in stored:
+            # The flight of the ball knows more than its lowest point in the picture.
+            # DE: Der Flug des Balls weiß mehr als sein tiefster Punkt im Bild.
+            if hints.get(rally.id) and (plays.get(rally.id) or {}).get("ending"):
+                _use_ending(hints[rally.id], plays[rally.id])
+        _reach_landings(stored, plays, video.fps or 25.0)
         write_text_atomic(self._path(video, "ball_hints.json"), json.dumps(hints, indent=2))
+        write_text_atomic(self._path(video, plays_service.TOUCHES_FILE), json.dumps(plays))
+        self._measure_serves(video, plays, ball, homography)
         for rally in stored:
             # A sure ball hint (bounce seen) fills the point winner as 'auto'; a winner the
             # owner entered by hand is never replaced (SPEC §5.8a).
@@ -1214,9 +1296,13 @@ class LocalGPUProcessor:
                 continue
             hint = hints.get(rally.id) or {}
             winner = hint.get("winner_team_id") if hint.get("confidence") == "high" else None
+            winner = (plays.get(rally.id) or {}).get("winner", {}).get("team_id") or winner
             rally.point_team_id = winner
             rally.point_source = "auto" if winner is not None else None
-        for rally, team_id in zip(stored, teams, strict=True):
+        for rally, standing in zip(stored, teams, strict=True):
+            # The serve flying over the net says more than who stands behind the line.
+            # DE: Der Aufschlag übers Netz sagt mehr als wer hinter der Linie steht.
+            team_id = plays_service.serving_team(plays.get(rally.id)) or standing
             # Keep a serving team the owner set by hand.
             # DE: Ein von Hand gesetztes Aufschlagteam behalten.
             if rally.serving_source != "manual" and (
@@ -1237,6 +1323,47 @@ class LocalGPUProcessor:
         ]
         write_text_atomic(self._path(video, "stats.json"), json.dumps(result, indent=2))
         video.status = "processed"
+
+    def _find_plays(
+        self, db: Session, video: Video, rallies, positions: Rows, track_teams, ball, court
+    ) -> dict[str, dict]:
+        """Serve, reception, set, attack … of every rally, and its winner (SPEC §5.8b).
+
+        DE: Aufschlag, Annahme, Zuspiel, Angriff … jedes Ballwechsels und sein Gewinner.
+        """
+        tracks_path = self._path(video, "tracks_raw.parquet")
+        if court is None or not ball or not rallies or not tracks_path.exists():
+            return {}
+        fps = video.fps or 25.0
+        spans = [
+            plays_service.RallySpan(
+                id=r.id,
+                frame_start=r.frame_start,
+                frame_end=r.frame_end,
+                sides=ball_cv.team_sides(positions, track_teams, r.frame_start, r.frame_end),
+                set_start=bool(r.set_start),
+            )
+            for r in rallies
+        ]
+        info = identities_service.track_info(db, self.storage, video)
+        people = PeopleIndex.read(
+            tracks_path,
+            plays_service.windows(spans, fps),
+            court,
+            fps=fps,
+            renumber=replay(track_edits_service.non_undone_edits(db, video.id)).track_nos,
+            players={no for no, track in info.items() if track["player"]},
+        )
+        return plays_service.find_plays(
+            spans,
+            ball,
+            people,
+            court,
+            fps=fps,
+            width_px=video.width,
+            height_px=video.height,
+            tracks=info,
+        )
 
     def _track_teams(
         self, db: Session, video: Video, positions: Rows, track_meta: dict[str, dict]
@@ -1287,6 +1414,37 @@ class LocalGPUProcessor:
                     "identity": identities[track.track_no],
                 }
         return meta
+
+
+def _reach_landings(rallies: list[Rally], plays: dict[str, dict], fps: float) -> None:
+    """An automatic rally lasts at least until the ball is down (rallies in order).
+
+    DE: Ein automatischer Ballwechsel dauert mindestens, bis der Ball unten ist.
+    """
+    for k, rally in enumerate(rallies):
+        ending = (plays.get(rally.id) or {}).get("ending")
+        if rally.source != "auto" or not ending or not ending["seen"]:
+            continue
+        end = ending["frame"] + round(0.5 * fps)
+        if k + 1 < len(rallies):
+            end = min(end, rallies[k + 1].frame_start - 1)
+        rally.frame_end = max(rally.frame_end, end)
+
+
+def _use_ending(hint: dict, play: dict) -> None:
+    """Put how the rally ended into its ball hint (DE: das Ende in den Ball-Hinweis eintragen)."""
+    ending, winner = play["ending"], play["winner"]
+    result = ending["result"]
+    hint.update(
+        landing_x_m=ending["x_m"],
+        landing_y_m=ending["y_m"],
+        landing_side=ending["side"] if result else None,
+        landing={"in": "in", "net": "in", None: None}.get(result, "out"),
+        result=result,
+        winner_team_id=winner["team_id"],
+        winner_by=winner["by"],
+        confidence="high" if winner["confidence"] >= 0.6 else "low",
+    )
 
 
 def _cache_key(*parts) -> str:

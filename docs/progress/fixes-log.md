@@ -709,11 +709,61 @@ the effect of the change, not the accuracy of a real match.
 ### How to verify
 - Open an event, press "Статистика", then a set, a best player and a column heading in "Гравці".
 
+## Actions, landing and winner from the ball flight 2026-12-23
+
+- The program names serves, receptions, sets, attacks, tips, blocks and digs by itself, says where the ball
+  came down (in, out, out off the block; about 0.5 m off in the drawn match) and who won the rally (D54, SPEC §5.8b, §5.9a). The owner's tags and
+  points always win; "Дії" and the panel under the video show both.
+- Keys 1–9 instead of 1–6: set, tip and dig came on top, the old six stay where they were.
+- No migration, no new package, no GPU time; about 2–3 s of CPU per rally in the cloud container.
+- The figures of the drawn match now run to the ball they play, else nobody could be found at a touch.
+
+Measured on rallies labelled by hand from the pictures (by Claude, some moments are hard to tell even for a
+person), with the nine-frame ball network and the skeletons of `yolo11s-pose`:
+
+| Clips | Actions | Found | Right team and name | Not there |
+|---|---|---|---|---|
+| Owner's hall, 11 rallies (rules were tuned on some, the rest looked at while fixing) | 63 | 55 | 48 (76 %) | 5 |
+| VCO, 3 rallies, never used before | 19 | 18 | 12 (63 %) | 2 |
+
+- Winner by the landing alone: known in 7 rallies, right in 4, wrong in 1, left open in 2. The check with the
+  next serve could not be measured, the clips are too short.
+- On the drawn match with random noise and gaps (56 rallies) landing time and winner are right in 55.
+- Weak spots: a clear serve and the first three touches are mostly right; long rallies and a ball out of
+  sight for more than 1.5 s are not.
+- Not measured: a whole match, the owner's laptop.
+
+### How to verify
+- Open a processed video, press "Обробити" (or "Знайти м'яч" if the ball was found before PR 45), then play
+  a rally: the panel "Дії гравців" lists the actions marked "авто"; tab "Розіграші" shows who won and why.
+- `uv run pytest tests/unit/test_touches.py tests/unit/test_plays.py`
+
+## Attack map and reception quality 2026-12-23
+
+- Tab "Дії" has two more views: "Карта атак і подач" and "Якість прийому" (SPEC §5.9d). Built on the touches of
+  the entry above; no migration, no new package, no new processing step.
+- A confirmed or corrected action now keeps the place the program found for it.
+- Chosen by Claude: the setter's place (6 m from the left line, 1 m off the net) and the limits 2 m and 3.5 m.
+
+Measured:
+
+- Drawn match: the four winning attacks land within 0.5 m of the drawn place. Attacks start within 0.2 m
+  across the court and up to 0.8 m along it.
+- Real clips (owner's hall and VCO), compared by eye with the picture: 15 receptions, 11 rated. In 9 of the 11
+  the setter could be judged by eye, 8 had the right grade. The limit of 3.5 m was set while looking at these
+  clips, so this is a first impression, not a proof.
+- Not measured: a whole match, the targets of attacks in real clips.
+
+### How to verify
+- Open a match processed after PR 48, tab "Дії", the buttons under the sets. Click a line: the video starts 2 s
+  before the touch.
+- `uv run pytest tests/unit/test_shots.py`, `uv run pytest -m e2e -k attack_map`
+
 ## Far team kept, mix-ups at leaps 2026-12-23
 
 - On some clips a fifth to a third of the looks at far players had no slot: far behind the end line a few pixels
   at the feet are metres, and the play-area filter dropped them. Such a track now stays when it looks like the
-  players of one half (SPEC §5.6, D54). People beside the court who never step on it are still left out.
+  players of one half (SPEC §5.6, D56). People beside the court who never step on it are still left out.
 - A track that found no slot may now move others when everybody fits better that way (SPEC §5.6a).
 - A track is cut more readily where its position leaps and the look changes too. Cutting at every leap would be
   wrong: of 94 leaps on the labelled clips 72 were the same player with hidden feet. Looks at the wrong person
@@ -739,3 +789,67 @@ the effect of the change, not the accuracy of a real match.
 ### How to verify
 - "Обробити" again on a match, then watch far players waiting behind the end line: they keep slot and number.
 - `uv run pytest tests/unit/test_recognise.py`
+
+## Jump height and serve speed 2026-12-23
+
+- "Гравці" shows the best jump (cm) and the fastest serve (km/h) of every player; the player's card lists each
+  one with its error, and a click plays that moment. Both are marked "оцінка" (SPEC §5.7b, §5.8c, §5.9c, D55).
+- Built on action recognition (serve and server come from `touches.json`). No migration, no new package.
+- Checked on 10 clips of two matches (the owner's gym and a public match), skeletons at 15 pictures per second:
+  - 35 jumps found and looked at one by one: 33 were jumps (blocks, attacks, jump sets), 2 were small hops of
+    26 and 27 cm. The lower limit was then raised to 28 cm, which leaves one of them out. Heights 29–90 cm.
+    How many jumps were missed was not counted.
+  - Serve speed in 4 of 13 rallies: 45, 51, 64 and 65 km/h. In the others nobody was found hitting the ball, or
+    the rally was cut off before the serve.
+- Cost: about half a second per minute of video on two CPU cores.
+- **There is no reference measurement.** On simulated players and balls the height was within 9 cm and the speed
+  within 10 %. The error shown comes from the fit, not from a comparison with reality.
+- Limits: the far team is found less often, most of all with the light model; the height is the rise of the body,
+  not the reach; a poor calibration shifts every value of a video in the same direction.
+
+### How to verify
+- Open a processed match, "Обробити" again (older videos have no jumps), then "Гравці" and a player.
+- For a real check: measure one jump at a wall or one serve with a radar app and compare.
+- `uv run pytest tests/unit/test_jumps.py tests/unit/test_serve_speed.py tests/integration/test_measures.py`
+
+## Highlights and clips of a player 2026-12-23
+
+- Tab "Нарізка" now suggests the 5, 10 or 20 best rallies and says why, or cuts all attacks (serves,
+  receptions, …) of a player or team into short clips (D58, SPEC §5.12b). What was there before is under
+  "Вибрати самому".
+- Built on the found actions (D54): where those are wrong or miss a number, the clips are too. Unsure ones say so.
+- `actions.played_actions` / `winning_hits` are now shared by the statistics and the highlights.
+- No migration, no new package.
+- Checked with the drawn match only. Whether the best rallies are the ones a person would pick is not measured.
+
+### How to verify
+- Open a processed match, tab "Нарізка": untick what you do not want, press "Зібрати відео", download it.
+- "Дії гравця" → player → "Атаки"; or in "Гравці" press a player, then "Нарізати дії у відео".
+- `uv run pytest tests/integration/test_highlights.py`
+
+## Doubtful rallies, one click each 2026-12-23
+
+- "Розіграші" says how many rallies the program is not sure about; "Перевірити" plays only those, one after
+  the other. A click on a team (or Q, W) saves the point, "Усе правильно" (Enter) also the actions (D57, SPEC §5.9g).
+- New table `rally_reviews` (migration `b9c0d1e2f3a4`): the program's own version next to each answer, so that
+  the answers can be used for training and measuring later. No training step exists yet.
+- A tag that replaces a found action of the same team now takes over its place and speed.
+- A rally marked "Нічиє, переграли" is no longer counted as a missing point.
+- `ActionPanel`: the owner's confirmed list is final, later runs add nothing to it.
+
+Measured on the 11 hand-labelled rallies of the owner's hall:
+
+| Confidence of an action | Actions | Right |
+|---|---|---|
+| below 0.6 | 21 | 16 |
+| 0.6 to 0.9 | 18 | 13 |
+| 0.9 and more | 21 | 20 |
+
+- So a weak touch alone says little, and 10 of 11 rallies have one: only the action that brought the point counts.
+- The one wrong winner (of 5 named by the landing alone) had confidence 0.6, hence the limit of 0.7. Few
+  rallies, so the limits are a first guess.
+- Not measured: how many rallies of a whole match are asked, and how many wrong ones slip through.
+
+### How to verify
+- `uv run alembic upgrade head`, open a processed match, "Розіграші" → "Перевірити".
+- `uv run pytest tests/integration/test_review.py`

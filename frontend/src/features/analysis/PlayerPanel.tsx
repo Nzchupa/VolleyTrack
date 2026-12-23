@@ -4,11 +4,12 @@ import { Link } from 'react-router-dom'
 
 import { ErrorState } from '@/components/ErrorState'
 import { buttonVariants } from '@/components/ui/button'
-import { heatmapApi, type PlayerActions, type PlayerStats } from '@/lib/api'
+import { heatmapApi, type PlayerActions, type PlayerMeasures, type PlayerStats } from '@/lib/api'
 import { durationText, formatNumber } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
 import { HeatmapCanvas } from './HeatmapCanvas'
+import { MeasuresSection } from './MeasuresSection'
 import { parseScope } from './scope'
 import { ZoneGrid } from './ZoneGrid'
 
@@ -19,12 +20,25 @@ interface PlayerPanelProps {
   teamName: string
   /** Null: nothing was tagged for this player. */
   actions: PlayerActions | null
+  /** Undefined: no jump and no serve of this player was measured. */
+  measures?: PlayerMeasures
+  /** Opens a video at a time. */
+  onWatch: (videoId: string, time: number) => void
   /** False while the player's numbers still belong to the part shown before. */
   ready: boolean
 }
 
 /** Everything about one player in the chosen part of the event. */
-export function PlayerPanel({ eventId, part, player, teamName, actions, ready }: PlayerPanelProps) {
+export function PlayerPanel({
+  eventId,
+  part,
+  player,
+  teamName,
+  actions,
+  measures,
+  onWatch,
+  ready,
+}: PlayerPanelProps) {
   const { t } = useTranslation()
   const heatmap = useQuery({
     queryKey: ['heatmap', eventId, player.key, part],
@@ -52,8 +66,11 @@ export function PlayerPanel({ eventId, part, player, teamName, actions, ready }:
     [t('actions.column.serves'), actions.serves],
     [t('actions.aces'), actions.aces],
     [t('actions.column.receptions'), actions.receptions],
+    [t('actions.column.sets'), actions.sets],
     [t('actions.column.attacks'), actions.attacks],
+    [t('actions.column.tips'), actions.tips],
     [t('actions.column.blocks'), actions.blocks],
+    [t('actions.column.digs'), actions.digs],
     [t('actions.column.errors'), actions.errors],
   ]
 
@@ -84,12 +101,21 @@ export function PlayerPanel({ eventId, part, player, teamName, actions, ready }:
             ))}
           </dl>
         )}
+        {measures && <MeasuresSection measures={measures} onWatch={onWatch} />}
         {player.number != null && player.team_id && (
           <Link
             to={`/teams/${player.team_id}/players/${player.number}`}
             className={cn(buttonVariants({ size: 'sm', variant: 'outline' }), 'w-full')}
           >
             {t('profile.link')}
+          </Link>
+        )}
+        {actions && (
+          <Link
+            to={`/events/${eventId}?tab=reel&cut=player&player=${player.key}`}
+            className={cn(buttonVariants({ size: 'sm', variant: 'outline' }), 'w-full')}
+          >
+            {t('reel.cutPlayer')}
           </Link>
         )}
       </div>

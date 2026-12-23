@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { EmptyState } from '@/components/EmptyState'
 import { ErrorState } from '@/components/ErrorState'
 import { Button } from '@/components/ui/button'
+import { Chips } from '@/components/ui/chips'
 import { parseScope } from '@/features/analysis/scope'
 import { ScopeSelect } from '@/features/analysis/ScopeSelect'
 import { StatsTable, type StatsColumn, type StatsRow } from '@/features/analysis/StatsTable'
@@ -11,24 +12,37 @@ import { useEventTeams } from '@/features/analysis/useEventTeams'
 import { actionsApi, type PlayerActions } from '@/lib/api'
 import { formatNumber } from '@/lib/format'
 
+import { ReceptionView } from './ReceptionView'
+import { ShotView } from './ShotView'
+
 interface ActionsTabProps {
   eventId: string
   /** Set or rally shown, as in the address (see scope.ts). */
   part: string
   onPartChange: (part: string) => void
   onOpenVideos: () => void
+  /** Table, map of the attacks and serves, or receptions; as in the address. */
+  view: string
+  onViewChange: (view: string) => void
+  /** Opens a video in the player at a time in seconds. */
+  onWatch: (videoId: string, time: number) => void
   /** Opens everything about one player. */
   onShowPlayer: (playerKey: string) => void
 }
 
+const VIEWS = ['', 'shots', 'reception'] as const
+
 type Row = StatsRow & PlayerActions
 
-/** Numbers per player from the actions tagged by hand. */
+/** Numbers per player from the actions found by the program and tagged by hand. */
 export function ActionsTab({
   eventId,
   part,
   onPartChange,
   onOpenVideos,
+  view,
+  onViewChange,
+  onWatch,
   onShowPlayer,
 }: ActionsTabProps) {
   const { t } = useTranslation()
@@ -49,7 +63,7 @@ export function ActionsTab({
       </div>
     )
   }
-  const { players = [], unknown_points: unknownPoints = 0 } = stats.data ?? {}
+  const { players = [], unknown_points: unknownPoints = 0, auto = 0 } = stats.data ?? {}
   if (players.length === 0 && !part) {
     return (
       <EmptyState text={t('actions.empty')}>
@@ -66,7 +80,16 @@ export function ActionsTab({
   }))
   /** How many, and below it how many of them brought the point. */
   const column = (
-    key: 'serves' | 'receptions' | 'attacks' | 'blocks' | 'errors' | 'points',
+    key:
+      | 'serves'
+      | 'receptions'
+      | 'sets'
+      | 'digs'
+      | 'attacks'
+      | 'tips'
+      | 'blocks'
+      | 'errors'
+      | 'points',
     points?: 'aces' | 'attack_points' | 'block_points',
   ): StatsColumn<Row> => ({
     key,
@@ -93,7 +116,26 @@ export function ActionsTab({
   return (
     <div className="mt-4 space-y-4">
       <ScopeSelect eventId={eventId} value={part} onChange={onPartChange} />
-      {players.length === 0 ? (
+      <Chips
+        label={t('shots.view')}
+        value={view}
+        onChange={onViewChange}
+        items={VIEWS.map((value) => ({
+          value,
+          label: t(`shots.views.${value || 'table'}`),
+        }))}
+      />
+      {view === 'shots' ? (
+        <ShotView eventId={eventId} part={part} teams={teams} onWatch={onWatch} />
+      ) : view === 'reception' ? (
+        <ReceptionView
+          eventId={eventId}
+          part={part}
+          teams={teams}
+          onWatch={onWatch}
+          onShowPlayer={onShowPlayer}
+        />
+      ) : players.length === 0 ? (
         <p className="text-sm text-muted-foreground">{t('actions.nothingHere')}</p>
       ) : (
         <StatsTable
@@ -105,7 +147,10 @@ export function ActionsTab({
             column('points'),
             column('serves', 'aces'),
             column('receptions'),
+            column('sets'),
+            column('digs'),
             column('attacks', 'attack_points'),
+            column('tips'),
             column('blocks', 'block_points'),
             column('errors'),
           ]}
@@ -117,10 +162,13 @@ export function ActionsTab({
           }
         />
       )}
-      {unknownPoints > 0 && (
+      {view === '' && unknownPoints > 0 && (
         <p className="text-sm text-warning">
           {t('actions.unknownPoints', { count: unknownPoints })}
         </p>
+      )}
+      {auto > 0 && (
+        <p className="text-sm text-muted-foreground">{t('actions.autoCount', { count: auto })}</p>
       )}
     </div>
   )

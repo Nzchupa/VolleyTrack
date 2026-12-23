@@ -24,9 +24,9 @@ describe('a failed request is not shown as "no data"', () => {
   })
 
   it.each([
-    ['players', <PlayersTab playerKey={null} onPlayerChange={() => {}} part="" onPartChange={() => {}} eventId="e-players" onOpenVideos={() => {}} />, /Статистики ще немає/],
+    ['players', <PlayersTab playerKey={null} onPlayerChange={() => {}} part="" onPartChange={() => {}} eventId="e-players" onOpenVideos={() => {}} onWatch={() => {}} />, /Статистики ще немає/],
     ['formation', <FormationTab eventId="e-formation" onOpenVideos={() => {}} onWatch={() => {}} />, /Розіграш/],
-    ['rallies', <RalliesTab part="" onPartChange={() => {}} onShowPlayers={() => {}} eventId="e-rallies" onOpenVideos={() => {}} onWatch={() => {}} />, /Розіграш/],
+    ['rallies', <RalliesTab part="" onPartChange={() => {}} onReview={vi.fn()} onShowPlayers={() => {}} eventId="e-rallies" onOpenVideos={() => {}} onWatch={() => {}} />, /Розіграш/],
     ['events', <EventsPage />, /Ще немає подій/],
   ])('%s', async (_name, page, emptyText) => {
     show(page)

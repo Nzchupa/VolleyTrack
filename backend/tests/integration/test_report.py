@@ -105,8 +105,8 @@ def test_own_team_first_with_score_actions_and_notes(api, tmp_path, make_video, 
     # DE: Das eigene Team ist Team B des Events, steht aber links.
     assert written.index("Ґедзі") < written.index("Гості")
     assert "Сети: 2:1" in written
-    assert "№7|10,0|407|41|18,0|2|10|0|0|0|1|1|0|0|0|1" in written
-    assert "№1|10,0|401|40|18,0|2|10|0|0|0|0|0|0|0|0|0" in written
+    assert "№7|10,0|407|41|18,0|2|10|0|0|0|0|0|1|0|1|0|0|0|1" in written
+    assert "№1|10,0|401|40|18,0|2|10|0|0|0|0|0|0|0|0|0|0|0|0" in written
     assert "407 м" in written
     assert written.index("Розіграш 2") + 1 == written.index("Блок спізнився")
 

@@ -18,7 +18,9 @@ from sqlalchemy.orm import Session
 from volleytrack.core.storage import Storage
 from volleytrack.db.models import Job, User, Video
 from volleytrack.db.repositories import events as events_repo
+from volleytrack.db.repositories import teams as teams_repo
 from volleytrack.db.repositories import videos as videos_repo
+from volleytrack.services import actions as actions_service
 from volleytrack.services import notes as notes_service
 from volleytrack.services import score as score_service
 from volleytrack.services.jobs import EXPORT_KIND
@@ -36,6 +38,24 @@ from volleytrack.services.videos import proxy_key
 LEAD_S, TAIL_S = 1.0, 2.0
 # A note is written after the thing happened (DE: Eine Notiz entsteht nach dem Geschehen).
 NOTE_LEAD_S, NOTE_TAIL_S = 7.0, 3.0
+# An action is shown with the touches that led to it and what came of it.
+# DE: Eine Aktion mit den Berührungen davor und dem, was daraus wurde.
+ACTION_LEAD_S, ACTION_TAIL_S = 4.0, 3.0
+
+# Written into the picture, so in the language of the captions.
+# DE: Steht im Bild, daher in der Sprache der Beschriftungen.
+ACTION_NAMES = {
+    "serve": "Подача",
+    "ace": "Ейс",
+    "reception": "Прийом",
+    "set": "Пас",
+    "attack": "Атака",
+    "tip": "Скидка",
+    "block": "Блок",
+    "dig": "Захист",
+    "over": "Переведення",
+    "error": "Помилка",
+}
 
 
 def create_reel(
@@ -47,6 +67,7 @@ def create_reel(
     rally_ids: Sequence[str],
     note_ids: Sequence[str],
     captions: bool,
+    action_ids: Sequence[str] = (),
     **drawing,
 ) -> dict | None:
     notes = notes_service.event_notes(db, user, event_id)
@@ -54,7 +75,8 @@ def create_reel(
     if notes is None or score is None:
         return None
     videos = videos_repo.list_videos(db, user.id, event_id)
-    clips = _clips(videos, score, notes, set(rally_ids), set(note_ids))
+    actions = _chosen_actions(db, user, storage, event_id, set(action_ids)) if action_ids else []
+    clips = _clips(videos, score, notes, set(rally_ids), set(note_ids), actions)
     if not clips:
         raise ExportError("nothing selected")
     used = {clip["video_id"] for clip in clips}
@@ -75,36 +97,83 @@ def create_reel(
     return _info(storage, first, job)
 
 
+def _chosen_actions(
+    db: Session, user: User, storage: Storage, event_id: str, action_ids: set[str]
+) -> list[tuple[actions_service.Action, str]]:
+    """The chosen actions, each with its line of the caption (DE: mit ihrer Textzeile)."""
+    played = actions_service.played_actions(db, user, event_id, storage)
+    if played is None:
+        return []
+    won = {hit.id for hit in actions_service.winning_hits(played).values()}
+    out = []
+    for action in played.actions:
+        if action.id not in action_ids or action.kind not in ACTION_NAMES:
+            continue
+        team = teams_repo.get_team(db, user.id, action.team_id)
+        parts = [
+            ACTION_NAMES[action.kind],
+            f"№{action.number}" if action.number is not None else None,
+            team.name if team else None,
+            "очко" if action.id in won else None,
+        ]
+        out.append((action, " · ".join(part for part in parts if part)))
+    return out
+
+
 def _clips(
-    videos: list[Video], score: dict, notes: list[dict], rally_ids: set[str], note_ids: set[str]
+    videos: list[Video],
+    score: dict,
+    notes: list[dict],
+    rally_ids: set[str],
+    note_ids: set[str],
+    actions: Sequence[tuple[actions_service.Action, str]] = (),
 ) -> list[dict]:
     """The clips in the order of play; they never show the same moment twice.
 
     DE: Die Ausschnitte in Spielreihenfolge; kein Moment kommt doppelt vor.
     """
+    titles = {r["id"]: _title(r, no) for no, r in enumerate(score["rallies"], start=1)}
     # A note inside a rally brings the whole rally (DE: bringt den ganzen Ballwechsel).
     wanted = rally_ids | {n["rally_id"] for n in notes if n["id"] in note_ids and n["rally_id"]}
     clips: list[dict] = []
     for video in videos:
         fps = video.fps or 25.0
         found = []
-        for no, rally in enumerate(score["rallies"], start=1):
+        for rally in score["rallies"]:
             if rally["video_id"] == video.id and rally["id"] in wanted:
-                texts = [n["text"] for n in notes if n["rally_id"] == rally["id"]]
+                texts = [line for action, line in actions if action.rally_id == rally["id"]]
+                texts += [n["text"] for n in notes if n["rally_id"] == rally["id"]]
                 start = rally["frame_start"] - LEAD_S * fps
                 end = rally["frame_end"] + TAIL_S * fps
-                found.append((start, end, [_title(rally, no), *texts]))
+                found.append((start, end, [titles[rally["id"]], *texts], None))
         for note in notes:
             if note["video_id"] == video.id and note["id"] in note_ids and not note["rally_id"]:
                 start = note["frame_idx"] - NOTE_LEAD_S * fps
                 end = note["frame_idx"] + NOTE_TAIL_S * fps
-                found.append((start, end, ["", note["text"]]))
+                found.append((start, end, ["", note["text"]], None))
+        for action, line in actions:
+            # An action of a chosen rally is in that clip (DE: ist schon in dessen Ausschnitt).
+            if action.video_id == video.id and action.rally_id not in wanted:
+                start = action.frame_idx - ACTION_LEAD_S * fps
+                end = action.frame_idx + ACTION_TAIL_S * fps
+                title = titles.get(action.rally_id or "", "")
+                found.append((start, end, [title, line], action.frame_idx))
         limit = round(video.duration_s * fps) if video.duration_s else None
         shown_to = 0
-        for start, end, caption in sorted(found, key=lambda clip: clip[:2]):
+        for start, end, caption, moment in sorted(found, key=lambda clip: clip[:2]):
             first, last = max(shown_to, round(start)), round(end)
             if limit is not None:
                 last = min(last, limit)
+            if moment is not None and shown_to and moment <= shown_to + fps:
+                # The clip before shows the action or stops right before it: let it run on, a
+                # clip of its own would begin when the action is over.
+                # DE: Der vorige Ausschnitt zeigt die Aktion oder endet kurz davor: ihn
+                # verlängern; ein eigener begänne erst, wenn die Aktion vorbei ist.
+                clip = clips[-1]
+                clip["frame_end"] = shown_to = max(shown_to, last)
+                clip["seconds"] = (shown_to - clip["frame_start"]) / fps
+                clip["caption"] += [c for c in caption if c and c not in clip["caption"]]
+                continue
             if last <= first:
                 # Already shown whole; keep its words (DE: schon gezeigt; Text behalten).
                 if clips and clips[-1]["video_id"] == video.id:

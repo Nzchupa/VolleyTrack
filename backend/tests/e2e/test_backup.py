@@ -45,7 +45,8 @@ def test_back_to_the_state_of_the_backup(match: App, monkeypatch) -> None:
     app.post(f"/videos/{app.ids['video1']}/actions", frame_idx=100, **tag)
     app.post(f"/videos/{app.ids['video2']}/notes", frame_idx=50, text="Пам'ятати про блок")
     before = state(app)
-    assert len(before["actions"][0]) == len(before["notes"]) == 1
+    mine = [a for a in before["actions"][0] if a["source"] == "manual"]
+    assert len(mine) == len(before["notes"]) == 1
     backup = app.post("/backups")
     assert (backup["events"], backup["videos"], backup["teams"]) == (1, 2, 2)
     with zipfile.ZipFile(app.data_dir / "backups" / f"{backup['id']}.zip") as archive:
@@ -58,7 +59,7 @@ def test_back_to_the_state_of_the_backup(match: App, monkeypatch) -> None:
     app.work()
     app.patch(f"/teams/{app.ids['A']}", name="Інша назва")
     app.post("/events", title="Після копії")
-    app.call("DELETE", f"/actions/{before['actions'][0][0]['id']}")
+    app.call("DELETE", f"/actions/{mine[0]['id']}")
     app.call("DELETE", f"/videos/{app.ids['video2']}")
     changed = [
         app.get("/teams"),
@@ -143,6 +144,7 @@ def test_old_and_foreign_and_broken_files(empty_app: App, tmp_path) -> None:
     # Made before the last migration: updated while restoring.
     # DE: Vor der letzten Migration entstanden: wird beim Wiederherstellen aktualisiert.
     old = upload(
+        "DROP TABLE rally_reviews;"
         "DROP TABLE notes;"
         "DROP TABLE action_tags;"
         "ALTER TABLE videos DROP COLUMN side_switches;"

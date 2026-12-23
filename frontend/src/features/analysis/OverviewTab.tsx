@@ -88,7 +88,9 @@ export function OverviewTab({
   const b = teamOf(score.data.team_b_id)
   const rallies = ralliesIn(allRallies, scope)
   const colors = teamSeriesColors(a?.color_primary, b?.color_primary)
-  const withoutWinner = rallies.filter((rally) => !rally.point_team_id).length
+  const withoutWinner = rallies.filter(
+    (rally) => !rally.point_team_id && rally.point_source !== 'manual',
+  ).length
   const sets = (score.data.sets ?? []).filter((set) => !scope.set_no || set.set_no === scope.set_no)
   const courses = sets
     .map((set) => ({ set, steps: leadSteps(allRallies, set.set_no) }))

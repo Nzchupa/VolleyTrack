@@ -8,6 +8,7 @@ import { EmptyState } from '@/components/EmptyState'
 import { ErrorState } from '@/components/ErrorState'
 import { Button } from '@/components/ui/button'
 import { Minimap } from '@/features/player/Minimap'
+import { ReviewCard } from '@/features/review/ReviewCard'
 import { PointButtons } from '@/features/score/PointButtons'
 import { scoreApi, teamsApi, type BallHint } from '@/lib/api'
 import { formatClock, formatNumber } from '@/lib/format'
@@ -29,7 +30,7 @@ function BallCell({
   if (!hint) {
     return <span className="text-muted-foreground">{t('rallies.noBall')}</span>
   }
-  const landing = hint.landing ? t(`rallies.${hint.landing}`) : null
+  const landing = hint.landing ? t(`rallies.${hint.result ?? hint.landing}`) : null
   return (
     <span title={hint.confidence === 'low' ? t('rallies.lowConfidence') : undefined}>
       {hint.winner_team_id ? teamName(hint.winner_team_id) : '—'}
@@ -52,6 +53,8 @@ interface RalliesTabProps {
   onWatch: (videoId: string, time: number) => void
   /** Opens the players' numbers for one rally. */
   onShowPlayers: (rallyId: string) => void
+  /** Opens the check of the doubtful rallies. */
+  onReview: () => void
 }
 
 export function RalliesTab({
@@ -61,6 +64,7 @@ export function RalliesTab({
   onOpenVideos,
   onWatch,
   onShowPlayers,
+  onReview,
 }: RalliesTabProps) {
   const { t } = useTranslation()
   // Beside the list where there is room, otherwise under the chosen rally.
@@ -120,6 +124,7 @@ export function RalliesTab({
   return (
     <div className="mt-4 grid gap-4 lg:grid-cols-[minmax(0,1fr)_260px]">
       <div className="space-y-3 overflow-x-auto">
+        <ReviewCard eventId={eventId} onReview={onReview} />
         <ScopeSelect eventId={eventId} value={part} onChange={onPartChange} withRallies={false} />
         {hasTeams && score.data && score.data.sets.length > 0 && (
           <p className="text-sm">

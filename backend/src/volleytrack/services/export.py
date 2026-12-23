@@ -201,14 +201,15 @@ def export_event_xlsx(db: Session, user: User, storage: Storage, event_id: str) 
                     ]
                 )
 
-    # Sheet 7 — Дії: what the owner tagged
+    # Sheet 7 — Дії: what the players did
     ws = workbook.create_sheet("Дії")
-    ws.append(["команда", "номер", "подачі", "з них ейси", "прийоми", "атаки", "з них очок",
-               "блоки", "з них очок", "помилки", "виграні очки"])  # fmt: skip
+    ws.append(["команда", "номер", "подачі", "з них ейси", "прийоми", "паси", "захист",
+               "атаки", "з них скидки", "з них очок", "блоки", "з них очок",
+               "помилки", "виграні очки"])  # fmt: skip
     for cell in ws[1]:
         cell.font = bold
     ws.freeze_panes = "A2"
-    tagged = actions_service.event_actions(db, user, event_id) or {}
+    tagged = actions_service.event_actions(db, user, event_id, storage) or {}
     for row in tagged.get("players", []):
         ws.append(
             [

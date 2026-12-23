@@ -483,6 +483,10 @@ export interface BallHint {
   landing: 'in' | 'out' | null
   landing_side: 0 | 1 | null
   winner_team_id: string | null
+  /** How the rally ended, from the flight of the ball; missing in older runs. */
+  result?: 'in' | 'out' | 'block_out' | 'touch_out' | 'net' | null
+  /** What names the winner: where the ball fell, who served next, or both. */
+  winner_by?: 'landing' | 'next_serve' | 'both' | null
 }
 
 export const overlayApi = {
@@ -647,10 +651,67 @@ export const ralliesApi = {
   remove: (rallyId: string) => request<void>(`/rallies/${rallyId}`, { method: 'DELETE' }),
 }
 
-export const ACTION_KINDS = ['serve', 'reception', 'attack', 'block', 'ace', 'error'] as const
-export type ActionKind = (typeof ACTION_KINDS)[number]
+/** Why the program asks about a rally (SPEC §5.9g). */
+export type DoubtReason = 'no_winner' | 'conflict' | 'winner' | 'action'
 
-/** What a player did at a moment of the video, tagged by hand. */
+export interface DoubtfulRally {
+  id: string
+  /** Number in the event, from 1. */
+  no: number
+  video_id: string
+  fps: number
+  frame_start: number
+  frame_end: number
+  set_no: number
+  points_before: [number, number]
+  /** Who the program thinks won. */
+  point_team_id: string | null
+  winner_by: 'landing' | 'next_serve' | 'both' | null
+  result: 'in' | 'out' | 'block_out' | 'touch_out' | 'net' | null
+  reasons: DoubtReason[]
+}
+
+export interface EventReview {
+  event_id: string
+  team_a_id: string | null
+  team_b_id: string | null
+  needs_teams: boolean
+  rallies: number
+  reviewed: number
+  doubtful: DoubtfulRally[]
+}
+
+export type RallyAnswer =
+  | { verdict: 'point'; point_team_id: string; actions_checked?: boolean }
+  | { verdict: 'no_point' | 'not_rally' }
+
+export const reviewApi = {
+  event: (eventId: string) => request<EventReview>(`/events/${eventId}/review`),
+  answer: (rallyId: string, data: RallyAnswer) =>
+    request<unknown>(`/rallies/${rallyId}/review`, { method: 'PUT', body: JSON.stringify(data) }),
+  takeBack: (rallyId: string) =>
+    request<void>(`/rallies/${rallyId}/review`, { method: 'DELETE' }),
+}
+
+/** In the order of the keys 1–9. */
+export const ACTION_KINDS = [
+  'serve',
+  'reception',
+  'attack',
+  'block',
+  'ace',
+  'error',
+  'set',
+  'tip',
+  'dig',
+] as const
+/** `over`: a ball simply played over the net; `none`: the program saw an action that was none. */
+export type ActionKind = (typeof ACTION_KINDS)[number] | 'over' | 'none'
+
+/** Below this confidence an action found by the program is not sure. */
+export const UNSURE = 0.6
+
+/** What a player did at a moment of the video: found by the program or tagged by hand. */
 export interface ActionTag {
   id: string
   video_id: string
@@ -659,7 +720,17 @@ export interface ActionTag {
   team_id: string
   /** Null: only the team is known. */
   number: number | null
+  source?: 'manual' | 'auto'
+  /** How sure the program is, 0 to 1 (auto only). */
+  confidence?: number | null
+  /** Where the ball was touched, in metres, and how fast it left (auto only). */
+  x_m?: number | null
+  y_m?: number | null
+  z_m?: number | null
+  speed_mps?: number | null
 }
+
+export type NewAction = Pick<ActionTag, 'frame_idx' | 'kind' | 'team_id' | 'number'>
 
 export interface PlayerActions {
   team_id: string
@@ -668,7 +739,11 @@ export interface PlayerActions {
   serves: number
   aces: number
   receptions: number
+  sets: number
+  digs: number
+  /** Tips included. */
   attacks: number
+  tips: number
   attack_points: number
   blocks: number
   block_points: number
@@ -681,11 +756,13 @@ export interface EventActions {
   players: PlayerActions[]
   /** Rallies that end with an attack or block but have no winner entered. */
   unknown_points: number
+  /** Actions found by the program that nobody has checked. */
+  auto: number
 }
 
 export const actionsApi = {
   list: (videoId: string) => request<ActionTag[]>(`/videos/${videoId}/actions`),
-  create: (videoId: string, data: Omit<ActionTag, 'id' | 'video_id'>) =>
+  create: (videoId: string, data: NewAction) =>
     request<ActionTag>(`/videos/${videoId}/actions`, {
       method: 'POST',
       body: JSON.stringify(data),
@@ -693,6 +770,90 @@ export const actionsApi = {
   remove: (id: string) => request<void>(`/actions/${id}`, { method: 'DELETE' }),
   event: (eventId: string, scope: StatsScope = {}) =>
     request<EventActions>(`/events/${eventId}/actions${scopeQuery(scope, '?')}`),
+}
+
+/** Metres, turned so that the team plays from the lower half (y < 9) upwards. */
+export interface CourtPlace {
+  x_m: number
+  y_m: number
+}
+
+interface TouchMoment {
+  id: string
+  video_id: string
+  rally_id: string
+  t_s: number
+  team_id: string
+  number: number | null
+  source: 'manual' | 'auto'
+  confidence: number | null
+  /** Null: tagged by hand where the program saw no touch. */
+  from: CourtPlace | null
+  to: CourtPlace | null
+}
+
+export interface Shot extends TouchMoment {
+  kind: 'serve' | 'ace' | 'attack' | 'tip'
+  result: 'point' | 'error' | 'blocked' | 'played'
+  /** Zone of the other team where the ball was touched or came down. */
+  zone: number | null
+  speed_mps: number | null
+}
+
+export interface Reception extends TouchMoment {
+  /** 3 perfect, 2 good, 1 poor, 0 lost, null: what came next was not seen. */
+  quality: 0 | 1 | 2 | 3 | null
+}
+
+export interface EventShots {
+  event_id: string
+  shots: Shot[]
+  receptions: Reception[]
+  /** Where a perfect reception goes, and how far off is still perfect or good. */
+  target: CourtPlace & { perfect_m: number; good_m: number }
+}
+
+export const shotsApi = {
+  event: (eventId: string, scope: StatsScope = {}) =>
+    request<EventShots>(`/events/${eventId}/shots${scopeQuery(scope, '?')}`),
+}
+
+/** One estimate and where in the videos it was made; the error is one standard deviation. */
+export interface MeasuredMoment {
+  video_id: string
+  t_s: number
+  value: number
+  error: number
+}
+
+export interface Measured {
+  count: number
+  average: number
+  /** Best first. */
+  moments: MeasuredMoment[]
+}
+
+export interface PlayerMeasures {
+  key: string
+  team_id: string | null
+  number: number | null
+  label: string
+  /** Metres the hips rose above standing; null: no jump was measured. */
+  jumps: Measured | null
+  /** Metres per second at the hand. */
+  serves: Measured | null
+}
+
+export interface EventMeasures {
+  event_id: string
+  players: Record<string, PlayerMeasures>
+  /** Videos processed before jumps and serves were measured. */
+  outdated: string[]
+}
+
+export const measuresApi = {
+  event: (eventId: string, scope: StatsScope = {}) =>
+    request<EventMeasures>(`/events/${eventId}/measures${scopeQuery(scope, '?')}`),
 }
 
 /** A comment of the owner on a moment of a video. */
@@ -720,9 +881,30 @@ export const notesApi = {
   remove: (id: string) => request<void>(`/notes/${id}`, { method: 'DELETE' }),
 }
 
+export type HighlightReason =
+  | 'long'
+  | 'defence'
+  | 'ace'
+  | 'attack'
+  | 'tip'
+  | 'block'
+  | 'set_end'
+  | 'tight'
+
+/** What a reel can be cut from by itself: rated rallies and every action. */
+export interface Highlights {
+  rallies: { id: string; score: number; length_s: number; reasons: HighlightReason[] }[]
+  actions: (ActionTag & {
+    rally_id: string | null
+    /** It brought the point. */
+    won: boolean
+  })[]
+}
+
 export interface ReelRequest {
   rally_ids: string[]
   note_ids: string[]
+  action_ids: string[]
   captions: boolean
   overlay: ExportOverlay
   labels: boolean
@@ -745,6 +927,7 @@ export interface Reel {
 }
 
 export const reelsApi = {
+  highlights: (eventId: string) => request<Highlights>(`/events/${eventId}/highlights`),
   list: (eventId: string) => request<Reel[]>(`/events/${eventId}/reels`),
   create: (eventId: string, body: ReelRequest) =>
     request<Reel>(`/events/${eventId}/reels`, { method: 'POST', body: JSON.stringify(body) }),
