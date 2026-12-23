@@ -194,10 +194,20 @@ def test_export_is_as_long_as_the_video(tmp_path, long_sample_video, sound_s) ->
 
 
 def test_export_of_a_cut_off_video_fails(tmp_path, long_sample_video, monkeypatch) -> None:
-    class Announces(export_video.cv2.VideoCapture):
+    # Wrapped, not subclassed: a Python subclass of an OpenCV type crashes when freed.
+    # DE: Umhüllt statt abgeleitet: eine Unterklasse eines OpenCV-Typs stürzt beim Freigeben ab.
+    real = export_video.cv2.VideoCapture
+
+    class Announces:
+        def __init__(self, path: str) -> None:
+            self.video = real(path)
+
         def get(self, prop: int) -> float:
-            value = super().get(prop)
-            return 500.0 if prop == export_video.cv2.CAP_PROP_FRAME_COUNT else value
+            announced = prop == export_video.cv2.CAP_PROP_FRAME_COUNT
+            return 500.0 if announced else self.video.get(prop)
+
+        def __getattr__(self, name: str):
+            return getattr(self.video, name)
 
     monkeypatch.setattr(export_video.cv2, "VideoCapture", Announces)
     with pytest.raises(RuntimeError, match="frame 50 of 500"):
