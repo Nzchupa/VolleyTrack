@@ -1,8 +1,11 @@
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, createEvent, fireEvent, render as renderPlain, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { ThemeProvider } from '@/app/theme'
 import '@/i18n'
 import { FrameCanvas } from './FrameCanvas'
+
+const render = (ui: React.ReactElement) => renderPlain(ui, { wrapper: ThemeProvider })
 
 class FakeImage {
   static all: FakeImage[] = []
@@ -82,5 +85,13 @@ describe('FrameCanvas', () => {
     act(() => void vi.advanceTimersByTime(200))
     finish('onload')
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('zooms without scrolling the page', () => {
+    const { container } = render(<FrameCanvas {...props('/a', vi.fn())} />)
+    const canvas = container.querySelector('canvas')!
+    const wheel = createEvent.wheel(canvas, { deltaY: 100, cancelable: true })
+    fireEvent(canvas, wheel)
+    expect(wheel.defaultPrevented).toBe(true)
   })
 })

@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useLayoutEffect, useState, type ReactNode } from 'react'
 
 import { useTranslation } from 'react-i18next'
 import { Monitor, Moon, Sun } from 'lucide-react'
@@ -33,7 +33,11 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
   const resolvedTheme: ResolvedTheme = theme === 'system' ? systemTheme : theme
 
-  useEffect(() => {
+  // Layout effect: canvases redraw in their own effects, which run before a parent's, and
+  // must already read the new colours.
+  // DE: Layout-Effekt: Canvas zeichnen in eigenen Effekten neu, die vor dem des Elternteils
+  // laufen, und müssen schon die neuen Farben lesen.
+  useLayoutEffect(() => {
     window.localStorage.setItem(STORAGE_KEY, theme)
     document.documentElement.dataset.theme = resolvedTheme
   }, [theme, resolvedTheme])

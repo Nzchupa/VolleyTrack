@@ -20,7 +20,24 @@ import { Card } from '@/components/ui/card'
 import { compareApi, eventsApi } from '@/lib/api'
 
 const ZONE_KEYS = ['1', '2', '3', '4', '5', '6']
-const PLAYER_COLORS = ['#22C55E', '#38BDF8', '#F59E0B', '#F97316', '#A78BFA', '#FB7185']
+const SERIES_COLORS = Array.from({ length: 8 }, (_, index) => `var(--chart-${index + 1})`)
+
+// Recharts paints its own white box, unreadable in the dark theme.
+// DE: Recharts malt sonst einen weißen Kasten, im dunklen Thema unlesbar.
+const TOOLTIP_STYLE = {
+  contentStyle: {
+    background: 'var(--surface-2)',
+    border: '1px solid var(--border)',
+    borderRadius: 8,
+  },
+  labelStyle: { color: 'var(--text)' },
+  itemStyle: { color: 'var(--text)' },
+  cursor: { fill: 'var(--court-invisible)', stroke: 'var(--border)' },
+}
+
+// Names in the page's text colour, not in the series colour, which is too light to read.
+// DE: Namen in der Textfarbe, nicht in der oft zu hellen Farbe der Reihe.
+const legendText = (value: string) => <span className="text-foreground">{value}</span>
 
 export default function ComparePage() {
   const { t } = useTranslation()
@@ -109,15 +126,16 @@ export default function ComparePage() {
                 <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
                 <XAxis dataKey="name" stroke="var(--text-muted)" />
                 <YAxis stroke="var(--text-muted)" />
-                <Tooltip />
-                <Legend />
+                <Tooltip {...TOOLTIP_STYLE} />
+                <Legend formatter={legendText} />
                 {players.map((player, index) => (
                   <Line
                     key={player.key}
                     type="monotone"
                     dataKey={player.key}
                     name={player.label}
-                    stroke={PLAYER_COLORS[index % PLAYER_COLORS.length]}
+                    stroke={SERIES_COLORS[index % SERIES_COLORS.length]}
+                    strokeWidth={2}
                   />
                 ))}
               </LineChart>
@@ -131,8 +149,13 @@ export default function ComparePage() {
                 <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
                 <XAxis dataKey="name" stroke="var(--text-muted)" />
                 <YAxis stroke="var(--text-muted)" />
-                <Tooltip />
-                <Bar dataKey="speed" fill="var(--accent)" />
+                <Tooltip {...TOOLTIP_STYLE} />
+                <Bar
+                  dataKey="speed"
+                  name={t('compare.speedSeries')}
+                  fill="var(--accent)"
+                  maxBarSize={48}
+                />
               </BarChart>
             </ResponsiveContainer>
           </Card>
@@ -144,14 +167,17 @@ export default function ComparePage() {
                 <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
                 <XAxis dataKey="name" stroke="var(--text-muted)" />
                 <YAxis stroke="var(--text-muted)" />
-                <Tooltip />
-                <Legend />
+                <Tooltip {...TOOLTIP_STYLE} />
+                <Legend formatter={legendText} />
                 {ZONE_KEYS.map((zone, index) => (
                   <Bar
                     key={zone}
                     dataKey={`z${zone}`}
+                    name={t('compare.zone', { zone })}
+                    stroke="var(--surface)"
+                    maxBarSize={48}
                     stackId="zones"
-                    fill={PLAYER_COLORS[index % PLAYER_COLORS.length]}
+                    fill={SERIES_COLORS[index % SERIES_COLORS.length]}
                   />
                 ))}
               </BarChart>

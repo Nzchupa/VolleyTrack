@@ -4,12 +4,14 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { useTheme } from '@/app/theme'
 import { ErrorState } from '@/components/ErrorState'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
 import { notReady, positionsApi, teamsApi, tracksApi, type TrackDisplay } from '@/lib/api'
-import { COURT_LINES, courtToCanvas } from '@/lib/court'
+import { cssVar, drawFloor, drawLines } from '@/lib/canvas'
+import { minimapToCanvas } from '@/lib/court'
 
 import { frameAt, HOLD_FRAMES } from './overlayFrames'
 import { PREFETCH_LEAD_S, WINDOW_S, WINDOW_STALE_MS } from './windows'
@@ -26,10 +28,6 @@ interface Dot {
   x: number
   y: number
   r: number
-}
-
-function cssVar(name: string): string {
-  return getComputedStyle(document.documentElement).getPropertyValue(name).trim()
 }
 
 /** Relative luminance (0–1) of a #rrggbb colour; 0.5 for anything else. */
@@ -58,6 +56,7 @@ export function Minimap({ videoId, fps, currentTime, allPeople = false }: Minima
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  const { resolvedTheme } = useTheme()
   const dotsRef = useRef<Dot[]>([])
   const [picked, setPicked] = useState<string | null>(null)
   const [teamId, setTeamId] = useState('')
@@ -107,7 +106,8 @@ export function Minimap({ videoId, fps, currentTime, allPeople = false }: Minima
     const width = rect.width
     const height = rect.height
 
-    drawCourt(ctx, width, height)
+    drawFloor(ctx, width, height, minimapToCanvas)
+    drawLines(ctx, width, height, minimapToCanvas)
 
     const frameIdx = frameAt(currentTime, fps)
     let rows: [string, number, number][] | undefined
@@ -116,12 +116,16 @@ export function Minimap({ videoId, fps, currentTime, allPeople = false }: Minima
     }
     const dots: Dot[] = []
     const accent = cssVar('--accent')
-    const { scale } = courtToCanvas(0, 0, width, height)
+    const { scale } = minimapToCanvas(0, 0, width, height)
     // Big enough for a two-digit number and a finger tap on a phone.
     // DE: Groß genug für eine zweistellige Nummer und einen Fingertipp.
     const r = Math.max(9, scale * 0.6)
     for (const [trackId, x_m, y_m] of rows ?? []) {
-      const { x, y } = courtToCanvas(x_m, y_m, width, height)
+      const point = minimapToCanvas(x_m, y_m, width, height)
+      // A player further out (a server with a long run-up) waits at the edge, not cut off.
+      // DE: Wer weiter draußen steht (langer Anlauf), bleibt am Rand sichtbar.
+      const x = Math.min(width - r - 1, Math.max(r + 1, point.x))
+      const y = Math.min(height - r - 1, Math.max(r + 1, point.y))
       const info = tracks[trackId]
       // Team colours are the owner's data (team library), not UI styling.
       // DE: Teamfarben sind Nutzerdaten (Teambibliothek), kein UI-Styling.
@@ -141,7 +145,7 @@ export function Minimap({ videoId, fps, currentTime, allPeople = false }: Minima
       dots.push({ trackId, x, y, r })
     }
     dotsRef.current = dots
-  }, [frames, tracks, teamColor, currentTime, fps, picked])
+  }, [frames, tracks, teamColor, currentTime, fps, picked, resolvedTheme])
 
   function onCanvasClick(event: React.MouseEvent<HTMLCanvasElement>) {
     const rect = event.currentTarget.getBoundingClientRect()
@@ -203,7 +207,7 @@ export function Minimap({ videoId, fps, currentTime, allPeople = false }: Minima
       <canvas
         ref={canvasRef}
         onClick={onCanvasClick}
-        className="aspect-[9/18] w-full cursor-pointer rounded-lg border border-border"
+        className="aspect-[13/24] w-full cursor-pointer rounded-lg border border-border"
       />
       {positions.isError && !notReady(positions.error) && (
         <ErrorState error={positions.error} onRetry={() => void positions.refetch()} />
@@ -260,24 +264,4 @@ export function Minimap({ videoId, fps, currentTime, allPeople = false }: Minima
       )}
     </div>
   )
-}
-
-function drawCourt(ctx: CanvasRenderingContext2D, width: number, height: number) {
-  ctx.fillStyle = cssVar('--court-free-zone')
-  ctx.fillRect(0, 0, width, height)
-  const topLeft = courtToCanvas(0, 18, width, height)
-  const bottomRight = courtToCanvas(9, 0, width, height)
-  ctx.fillStyle = cssVar('--court-floor')
-  ctx.fillRect(topLeft.x, topLeft.y, bottomRight.x - topLeft.x, bottomRight.y - topLeft.y)
-
-  ctx.strokeStyle = cssVar('--court-line')
-  ctx.lineWidth = 1
-  for (const [x1, y1, x2, y2] of COURT_LINES) {
-    const a = courtToCanvas(x1, y1, width, height)
-    const b = courtToCanvas(x2, y2, width, height)
-    ctx.beginPath()
-    ctx.moveTo(a.x, a.y)
-    ctx.lineTo(b.x, b.y)
-    ctx.stroke()
-  }
 }

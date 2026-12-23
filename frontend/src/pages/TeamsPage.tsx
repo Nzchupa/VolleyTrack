@@ -84,7 +84,7 @@ export default function TeamsPage() {
 
   return (
     <div>
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <h1 className="text-2xl font-bold md:text-3xl">{t('pages.teams.title')}</h1>
         <Button onClick={openCreate}>
           <Plus size={16} />
@@ -95,7 +95,7 @@ export default function TeamsPage() {
       {teams.isPending ? (
         <p className="mt-6 text-muted-foreground">{t('common.loading')}</p>
       ) : teams.data && teams.data.length > 0 ? (
-        <div className="mt-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="mt-6 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {teams.data.map((team) => (
             <TeamCard
               key={team.id}
@@ -211,7 +211,7 @@ function TeamCard({ team, onEdit, onDelete }: { team: Team; onEdit: () => void; 
           className="h-3 w-3 shrink-0 rounded-full border border-border"
           style={{ backgroundColor: team.color_primary }}
         />
-        <span className="flex-1 truncate font-semibold">{team.name}</span>
+        <span className="min-w-0 flex-1 truncate font-semibold">{team.name}</span>
         {team.is_mine && <Badge>{t('teams.isMine')}</Badge>}
         <button type="button" onClick={onEdit} className="rounded-md p-1 hover:bg-accent" aria-label={t('common.edit')}>
           <Pencil size={16} />

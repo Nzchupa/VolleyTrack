@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 
 import { useTheme } from '@/app/theme'
+import { cssVar } from '@/lib/canvas'
 import { COURT_LINES, COURT_POINTS, courtToCanvas } from '@/lib/court'
 
 export interface CourtPlayer {
@@ -15,10 +16,6 @@ interface CourtDiagramProps {
   selectedName: string | null
   // Players clicked on the frame, projected onto the court (players mode).
   players?: CourtPlayer[]
-}
-
-function cssVar(name: string): string {
-  return getComputedStyle(document.documentElement).getPropertyValue(name).trim()
 }
 
 export function CourtDiagram({ placedNames, selectedName, players }: CourtDiagramProps) {

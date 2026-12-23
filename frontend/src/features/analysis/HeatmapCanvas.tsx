@@ -1,14 +1,31 @@
 import { useEffect, useRef } from 'react'
 
-import { COURT_LINES, extendedToCanvas } from '@/lib/court'
+import { useTheme } from '@/app/theme'
+import { cssVar, drawFloor, drawLines } from '@/lib/canvas'
+import { EXTENDED_COURT, extendedToCanvas } from '@/lib/court'
 
-function cssVar(name: string): string {
-  return getComputedStyle(document.documentElement).getPropertyValue(name).trim()
-}
+import { HEAT_TOKENS, heatColor } from './heatScale'
 
-function heatColor(value: number): string {
-  const hue = 120 - value * 120
-  return `hsla(${hue}, 70%, 45%, 0.85)`
+/** The heatmap as a picture with one pixel per cell, north (high y) at the top. */
+function heatImage(heatmap: number[][]): HTMLCanvasElement | null {
+  const ny = heatmap.length
+  const nx = heatmap[0]?.length ?? 0
+  const image = document.createElement('canvas')
+  const ctx = image.getContext('2d')
+  if (!ctx || nx === 0) {
+    return null
+  }
+  image.width = nx
+  image.height = ny
+  const pixels = ctx.createImageData(nx, ny)
+  const stops = HEAT_TOKENS.map(cssVar)
+  for (let yi = 0; yi < ny; yi++) {
+    for (let xi = 0; xi < nx; xi++) {
+      pixels.data.set(heatColor(heatmap[yi][xi], stops), ((ny - 1 - yi) * nx + xi) * 4)
+    }
+  }
+  ctx.putImageData(pixels, 0, 0)
+  return image
 }
 
 const ZONE_LABELS: [number, number, string][] = [
@@ -28,6 +45,7 @@ const ZONE_LABELS: [number, number, string][] = [
 
 export function HeatmapCanvas({ heatmap }: { heatmap: number[][] }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  const { resolvedTheme } = useTheme()
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -46,35 +64,25 @@ export function HeatmapCanvas({ heatmap }: { heatmap: number[][] }) {
     const width = rect.width
     const height = rect.height
 
-    // Heatmap cells (array covers the extended court, 0.25 m cells).
-    const ny = heatmap.length
-    const nx = heatmap[0]?.length ?? 0
+    drawFloor(ctx, width, height, extendedToCanvas)
+
+    // Scaled up as one smoothed picture: separate rectangles left a visible grid between them.
+    // DE: Als ein geglättetes Bild skaliert; einzelne Rechtecke ergaben ein sichtbares Raster.
+    const image = heatImage(heatmap)
     const { scale } = extendedToCanvas(0, 0, width, height)
-    const cell = 0.25 * scale
-    for (let yi = 0; yi < ny; yi++) {
-      for (let xi = 0; xi < nx; xi++) {
-        const value = heatmap[yi][xi]
-        if (value > 0) {
-          const { x, y } = extendedToCanvas(-4 + xi * 0.25, -8 + (yi + 1) * 0.25, width, height)
-          ctx.fillStyle = heatColor(value)
-          ctx.fillRect(x, y, cell, cell)
-        }
-      }
+    if (image) {
+      const from = extendedToCanvas(EXTENDED_COURT.x_min, EXTENDED_COURT.y_max, width, height)
+      const to = extendedToCanvas(EXTENDED_COURT.x_max, EXTENDED_COURT.y_min, width, height)
+      ctx.imageSmoothingEnabled = true
+      ctx.imageSmoothingQuality = 'high'
+      ctx.drawImage(image, from.x, from.y, to.x - from.x, to.y - from.y)
     }
 
-    // Court lines.
-    ctx.strokeStyle = cssVar('--court-line')
-    ctx.lineWidth = 1
-    for (const [x1, y1, x2, y2] of COURT_LINES) {
-      const a = extendedToCanvas(x1, y1, width, height)
-      const b = extendedToCanvas(x2, y2, width, height)
-      ctx.beginPath()
-      ctx.moveTo(a.x, a.y)
-      ctx.lineTo(b.x, b.y)
-      ctx.stroke()
-    }
+    drawLines(ctx, width, height, extendedToCanvas)
 
     // Zone grid columns.
+    ctx.strokeStyle = cssVar('--court-line')
+    ctx.lineWidth = 1
     for (const x of [3, 6]) {
       const a = extendedToCanvas(x, 0, width, height)
       const b = extendedToCanvas(x, 18, width, height)
@@ -93,7 +101,7 @@ export function HeatmapCanvas({ heatmap }: { heatmap: number[][] }) {
       const { x: px, y: py } = extendedToCanvas(x, y, width, height)
       ctx.fillText(label, px, py)
     }
-  }, [heatmap])
+  }, [heatmap, resolvedTheme])
 
   return <canvas ref={canvasRef} className="aspect-[17/34] w-full rounded-lg border border-border" />
 }

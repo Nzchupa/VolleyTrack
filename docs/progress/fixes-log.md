@@ -379,3 +379,27 @@ cd ../frontend && pnpm lint && pnpm typecheck && pnpm test && pnpm build        
 - "Команди": add number 7 twice, the second time says that the number is taken.
 - Stop the app window with the API, open "Події": an error with "Спробувати ще", not "Ще немає подій".
 - Calibration: drag the slider quickly; "Кадр завантажується…" until the picture matches the number.
+
+## Design review 2026-12-22, package 1: interface bugs
+
+Numbers are those of the design report. Б1, Б2, Б3, Б7 and Б8 were already fixed by PRs 29–32.
+
+- Б4 "Події" on a phone: the title has its own line and no longer runs under the badge and buttons.
+- Б5 Heatmap: colours of `docs/DESIGN.md`, transparent where the player hardly was, no grid of squares.
+- Б6 Minimap: 2–3 m around the court are visible, so servers and players on the lines are not cut;
+  the net is thicker than the lines.
+- Б9 Lineup panel: a long team name wraps instead of pushing "Видалити" out of the card.
+- Б10 "Порівняння": readable tooltip in both themes, "Зона 1…6" and "Макс. швидкість, км/год" instead
+  of `z1` and `speed`; series colours are tokens per theme.
+- Б11 Maps, heatmap and calibration frame redraw at once when the theme changes.
+- Б12 Timeline: the rally under the playhead has "Видалити розіграш" with a confirmation (it was a
+  10 px button shown only on mouse hover, deleting at once).
+- Б13 The play button returns to "play" when the video ends or is stopped by a media key.
+- Б14 No sideways scrolling at 375 px; "Налаштування" fits in the bottom menu.
+- Б15 The mouse wheel over the calibration frame only zooms, the page stays.
+- Д1 The open tab and the current page in the bottom menu are green.
+
+### How to verify
+- "Гравці" → click a player: heatmap only where the player was. Switch the theme: it follows at once.
+- Player: seek into a rally, "Видалити розіграш" appears under the timeline and asks first.
+- Calibration in a low window: turn the wheel over the frame, the page must not move.

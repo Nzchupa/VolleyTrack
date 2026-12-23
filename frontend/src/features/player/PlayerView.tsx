@@ -20,8 +20,8 @@ export function PlayerView({ videoId }: { videoId: string }) {
   const durationS = video.data?.duration_s ?? 0
 
   return (
-    <div className="mt-4 grid gap-4 lg:grid-cols-[1fr_220px]">
-      <div className="space-y-2">
+    <div className="mt-4 grid gap-4 lg:grid-cols-[minmax(0,1fr)_220px]">
+      <div className="min-w-0 space-y-2">
         <VideoPlayer
           videoId={videoId}
           fps={fps}
@@ -39,7 +39,7 @@ export function PlayerView({ videoId }: { videoId: string }) {
         />
         <ExportPanel videoId={videoId} fps={fps} currentTime={currentTime} durationS={durationS} />
       </div>
-      <div className="space-y-3">
+      <div className="min-w-0 space-y-3">
         {video.data && (
           <ScoreBoard
             eventId={video.data.event_id}

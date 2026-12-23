@@ -23,6 +23,22 @@
   --court-line: #ffffff;
   --court-net: #ffffff;
   --court-invisible: rgba(255, 255, 255, 0.06);
+
+  /* Heatmap scale, transparent at zero */
+  --heat-1: #14532d;
+  --heat-2: #22c55e;
+  --heat-3: #fde047;
+  --heat-4: #f97316;
+
+  /* Chart series; neighbours stay apart for colour-blind readers */
+  --chart-1: #0aac23;
+  --chart-2: #e24d8b;
+  --chart-3: #338ced;
+  --chart-4: #e76624;
+  --chart-5: #00a888;
+  --chart-6: #d28e05;
+  --chart-7: #9887ef;
+  --chart-8: #eb6263;
 }
 
 :root[data-theme='light'] {
@@ -48,4 +64,14 @@
   --court-line: #0a0f0c;
   --court-net: #0a0f0c;
   --court-invisible: rgba(0, 0, 0, 0.06);
+
+  /* Chart series; neighbours stay apart for colour-blind readers */
+  --chart-1: #008a17;
+  --chart-2: #ee7fac;
+  --chart-3: #257de0;
+  --chart-4: #f47230;
+  --chart-5: #00b894;
+  --chart-6: #f2a600;
+  --chart-7: #6a4ce2;
+  --chart-8: #ec4647;
 }
