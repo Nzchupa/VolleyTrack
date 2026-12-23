@@ -8,6 +8,7 @@ nicht aus einem früheren Lauf der App.
 from __future__ import annotations
 
 import io
+import re
 
 import cv2
 import numpy as np
@@ -268,6 +269,10 @@ def test_tagged_actions(match: App, footage: Footage, monkeypatch) -> None:
     assert sum(p["serves"] for p in counts(rally_id=second["id"]).values()) == 1
     book = load_workbook(io.BytesIO(match.get(f"/events/{event}/export.xlsx").content))
     assert book["Дії"].max_row == 1 + 2
+    # Rotations, heatmaps and tags of a real match still fit on two pages.
+    # DE: Rotationen, Heatmaps und Markierungen eines echten Spiels passen auf zwei Seiten.
+    paper = match.get(f"/events/{event}/report.pdf").content
+    assert re.search(rb"/Count (\d+)", paper).group(1) == b"2"
 
     # The owner's tags stay through corrections and a new processing with other tracks.
     # DE: Die Markierungen überstehen Korrekturen und eine neue Verarbeitung.

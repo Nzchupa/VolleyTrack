@@ -128,7 +128,10 @@
     "editor": "Редактор треків",
     "play": "Дивитися",
     "process": "Обробити",
-    "export": "Excel",
+    "export": {
+      "pdf": "Звіт PDF",
+      "xlsx": "Excel"
+    },
     "deleteMedia": "Видалити медіа",
     "confirmDeleteMedia": "Видалити медіа, залишивши статистику?",
     "mediaDeleted": "Медіа видалено",

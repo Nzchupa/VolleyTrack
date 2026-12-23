@@ -211,8 +211,14 @@ export const videosApi = {
   upload: uploadVideo,
 }
 
-export async function downloadExport(eventId: string): Promise<void> {
-  const response = await send(`/events/${eventId}/export.xlsx`)
+const EXPORT_PATHS = { xlsx: 'export.xlsx', pdf: 'report.pdf' }
+
+/** Save the event as an Excel workbook or as the PDF report, named after the event. */
+export async function downloadExport(
+  event: Pick<Event, 'id' | 'title'>,
+  format: keyof typeof EXPORT_PATHS,
+): Promise<void> {
+  const response = await send(`/events/${event.id}/${EXPORT_PATHS[format]}`)
   if (!response.ok) {
     throw apiError(response.status, await response.text())
   }
@@ -220,7 +226,7 @@ export async function downloadExport(eventId: string): Promise<void> {
   const url = URL.createObjectURL(blob)
   const anchor = document.createElement('a')
   anchor.href = url
-  anchor.download = `event-${eventId}.xlsx`
+  anchor.download = `${event.title}.${format}`
   anchor.click()
   URL.revokeObjectURL(url)
 }

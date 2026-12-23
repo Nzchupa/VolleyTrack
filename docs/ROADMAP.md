@@ -173,7 +173,7 @@ clip and finds nearly all of its players; every rally of the clip still has its 
 ### G — For the team: notes, video of moments, profile, report, guide (added by the owner, 2026-12-23)
 - [x] Notes on moments; selected rallies and notes as one MP4 (D49).
 - [x] Player profile over a season (SPEC §5.10a).
-- [ ] PDF report of a match for the coach.
+- [x] PDF report of a match for the coach (D50).
 - [ ] Guide in Ukrainian and a demo event for the first start.
 
 ### M9 — Hardening and v1.0

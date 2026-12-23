@@ -85,6 +85,11 @@ export default function EventPage() {
     onError: (error) => toast.error(error.message),
   })
 
+  const save = useMutation({
+    mutationFn: (format: 'pdf' | 'xlsx') => downloadExport(event.data!, format),
+    onError: (error) => toast.error(error.message),
+  })
+
   const tabs = TABS.map((value) => ({ value, label: t(`event.tabs.${value}`) }))
 
   return (
@@ -102,13 +107,17 @@ export default function EventPage() {
             <Pencil size={16} />
             {t('event.edit')}
           </Button>
-          <Button
-            variant="outline"
-            onClick={() => downloadExport(eventId!).catch((error) => toast.error(error.message))}
-          >
-            <Download size={16} />
-            {t('event.export')}
-          </Button>
+          {(['pdf', 'xlsx'] as const).map((format) => (
+            <Button
+              key={format}
+              variant="outline"
+              disabled={!event.data || save.isPending}
+              onClick={() => save.mutate(format)}
+            >
+              <Download size={16} />
+              {t(`event.export.${format}`)}
+            </Button>
+          ))}
           <Button
             variant="ghost"
             onClick={async () => {

@@ -529,6 +529,16 @@ A worker job (`jobs.kind = "export"`) renders one video with the overlay burned 
 - "Clear finished" in the queue keeps finished exports (they are the download list); removing an
   export job deletes its file.
 
+### 5.11a PDF report (`/events/{id}/report.pdf`, D50)
+For the coach, at most two A4 pages, printable on one sheet.
+- Page 1: title, day, place; sets and points; the longest rally, distance, speed and most points; the own
+  team's players (movement and tagged actions). The own team stands first, else team A.
+- Page 2: points per rotation (sets added up only with a lineup in each); half-court heatmaps of the six
+  players with the most time, net on top; notes; the opponents.
+- Players without a number are only counted. Numbers from before D44 are marked `*` and are never "the best".
+- What does not fit is left out with a line that says how much (18 own players, 14 opponents, notes as far
+  as there is room, two lines each).
+
 ### 5.12a One video of selected rallies and moments (D49)
 - An `export` job on the video of the first clip; its JSON sidecar has `clips`: video, frames, caption.
   Queue, cancel, download and removal work as in §5.12; it is listed with the event, not with the video.
@@ -573,6 +583,7 @@ GET/POST          /events/{id}/reels         {rally_ids, note_ids, captions, ove
 GET               /teams/{id}/numbers/{n}/profile   one player over all events (§5.10a)
 GET               /events/{id}/actions       ?set_no=&rally_id=  tagged actions per player (§5.9a)
 GET               /events/{id}/export.xlsx
+GET               /events/{id}/report.pdf    (§5.11a)
 
 POST   /events/{id}/videos                   multipart streaming upload -> video + proxy job
 GET    /videos/{id}

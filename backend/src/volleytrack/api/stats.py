@@ -16,6 +16,7 @@ from volleytrack.db.models import User
 from volleytrack.db.session import get_db
 from volleytrack.services import export as export_service
 from volleytrack.services import profile as profile_service
+from volleytrack.services import report as report_service
 from volleytrack.services import score as score_service
 from volleytrack.services import stats as stats_service
 
@@ -125,4 +126,17 @@ def export_xlsx(event_id: str, db: Db, user: CurrentUser, storage: StorageDep):
         content=data,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f'attachment; filename="event_{event_id}.xlsx"'},
+    )
+
+
+@router.get("/events/{event_id}/report.pdf")
+def report_pdf(event_id: str, db: Db, user: CurrentUser, storage: StorageDep):
+    """Two pages for the coach (DE: zwei Seiten für den Trainer)."""
+    data = report_service.event_report_pdf(db, user, storage, event_id)
+    if data is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "event not found")
+    return Response(
+        content=data,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="report_{event_id}.pdf"'},
     )

@@ -610,3 +610,12 @@ the effect of the change, not the accuracy of a real match.
 ### How to verify
 - Open a match, press N, write a note, press Enter. Open "Нарізка", press "З нотатками", then "Зібрати
   відео" and download it: the rally of the note plays with the note in the lower left corner.
+
+## PDF report 2026-12-23
+
+- Button "Звіт PDF" next to "Excel" on the event page: two pages for the coach (SPEC §5.11a). Both files are
+  now named after the event. New dependency `reportlab` (`uv sync` installs it).
+- Limits: rotations need lineups and point winners; actions only what was tagged. Seen on a drawn match only.
+
+### How to verify
+- Open a processed match, press "Звіт PDF", print it on both sides of one sheet.
