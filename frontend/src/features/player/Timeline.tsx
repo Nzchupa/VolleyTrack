@@ -9,17 +9,14 @@ import { ErrorState } from '@/components/ErrorState'
 import { Button } from '@/components/ui/button'
 import { ralliesApi, teamsApi, type Rally } from '@/lib/api'
 
+import { formatClock } from './exportRequest'
+
 interface TimelineProps {
   videoId: string
   fps: number
   currentTime: number
   durationS: number
   onSeek: (time: number) => void
-}
-
-function clock(seconds: number): string {
-  const whole = Math.floor(seconds)
-  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`
 }
 
 export function Timeline({ videoId, fps, currentTime, durationS, onSeek }: TimelineProps) {
@@ -122,8 +119,8 @@ export function Timeline({ videoId, fps, currentTime, durationS, onSeek }: Timel
           <span className="tabular-nums">
             {t('timeline.current', {
               no: ordered.indexOf(current) + 1,
-              from: clock(current.frame_start / fps),
-              to: clock(current.frame_end / fps),
+              from: formatClock(current.frame_start / fps),
+              to: formatClock(current.frame_end / fps),
             })}
           </span>
           <Button

@@ -472,6 +472,7 @@ export const tracksApi = {
   edits: (videoId: string) => request<TrackEdit[]>(`/videos/${videoId}/track-edits`),
   undoLast: (videoId: string) =>
     request<TrackEdit>(`/videos/${videoId}/track-edits/undo-last`, { method: 'POST' }),
+  undo: (editId: string) => request<TrackEdit>(`/track-edits/${editId}/undo`, { method: 'POST' }),
   list: (videoId: string) => request<TrackInfo[]>(`/videos/${videoId}/tracks`),
   assign: (videoId: string, trackNo: number, teamId: string, number: number) =>
     request<{ op: string; track_no: number; player_id: string }>(`/videos/${videoId}/track-edits`, {

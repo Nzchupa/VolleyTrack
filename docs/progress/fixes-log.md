@@ -422,3 +422,21 @@ Numbers are those of the design report. Б1, Б2, Б3, Б7 and Б8 were already 
 ### How to verify
 - Open a match with an uncalibrated video: "Калібрувати" is green; after saving, "Обробити" is.
 - Start "Обробити", open "Черга": event name, step with percent, soon "ще приблизно …".
+
+## Design review 2026-12-22, package 3: player and track editor
+
+- З3 The track editor has the video. Choosing a track (list, ↑ ↓ or a click on the player) jumps to it;
+  "Розділити" cuts at the frame on screen; a join button marks the tracks that can be merged with the
+  chosen one; "Журнал змін" lists every manual change and takes back any single one.
+- Shortcuts of `docs/DESIGN.md` §7 (A, M, S, Del, Ctrl+Z, ← →, space), independent of the keyboard layout.
+  Shift + ← → jumps 5 seconds.
+- З4 Player: time and length, previous/next rally, space and arrows.
+- З5 "Розіграші" → "Дивитися" opens the rally in its video.
+- З6 The address keeps the tab, the open video and its time: reload and "Назад" return there.
+- З8 A click on a player in the video opens the number form right under the player.
+- Д2 Boxes and numbers in the team's colour, the chosen player in green, players without a team in gray.
+- Editor: "Видалити" turns into "Відновити" for a deleted track (one button instead of two).
+
+### How to verify
+- Player: click a player, type a number, Enter. The label on the video changes.
+- Editor: choose a track, stop where it jumps to another person, press S. Then undo it in "Журнал змін".

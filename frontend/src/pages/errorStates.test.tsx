@@ -26,7 +26,7 @@ describe('a failed request is not shown as "no data"', () => {
   it.each([
     ['players', <PlayersTab eventId="e-players" onOpenVideos={() => {}} />, /Статистики ще немає/],
     ['formation', <FormationTab eventId="e-formation" onOpenVideos={() => {}} />, /Розіграш/],
-    ['rallies', <RalliesTab eventId="e-rallies" onOpenVideos={() => {}} />, /Розіграш/],
+    ['rallies', <RalliesTab eventId="e-rallies" onOpenVideos={() => {}} onWatch={() => {}} />, /Розіграш/],
     ['events', <EventsPage />, /Ще немає подій/],
   ])('%s', async (_name, page, emptyText) => {
     show(page)
