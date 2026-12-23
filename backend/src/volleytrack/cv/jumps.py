@@ -1,4 +1,4 @@
-"""How high players jump, from their skeletons (SPEC §5.7a). Always an estimate.
+"""How high players jump, from their skeletons (SPEC §5.7b). Always an estimate.
 
 In the air only gravity moves the hips, so a jump is a stretch in which they follow a parabola
 of known curvature. No walk, squat or detector jitter does that for a third of a second. The
@@ -35,7 +35,7 @@ class JumpParams:
     max_height_m: float = 1.15
     window_s: tuple[float, float] = (0.36, 0.95)  # length of the parabola looked for
     min_samples: int = 6
-    max_gap_s: float = 0.14  # without a sample, inside the parabola
+    max_gap_s: float = 0.22  # without a sample, inside the parabola
     max_misfit_m: float = 0.045
     # Curvature found without assuming gravity, as a share of it. Also catches a wrong place
     # on the floor, which makes the person too large or too small.
@@ -125,9 +125,7 @@ def height_above(camera: Camera, floor_m: np.ndarray, pixels: np.ndarray) -> np.
     DE: Wie hoch die Bildpunkte über den Bodenorten liegen, in Metern.
     """
     p = camera.matrix
-    a = np.stack(
-        [p[0, :3] - pixels[:, :1] * p[2, :3], p[1, :3] - pixels[:, 1:] * p[2, :3]], axis=1
-    )
+    a = np.stack([p[0, :3] - pixels[:, :1] * p[2, :3], p[1, :3] - pixels[:, 1:] * p[2, :3]], axis=1)
     b = np.column_stack([pixels[:, 0] * p[2, 3] - p[0, 3], pixels[:, 1] * p[2, 3] - p[1, 3]])
     left = b - np.einsum("nij,nj->ni", a[:, :, :2], floor_m)
     return (a[:, :, 2] * left).sum(axis=1) / (a[:, :, 2] ** 2).sum(axis=1)
@@ -242,26 +240,35 @@ def _parabola(
 ) -> tuple[float, Jump] | None:
     span = slice(i, j + 1)
     dt = t[span] - t[i]
-    # From where the feet left the floor to where they came down, in a straight line.
-    # DE: Von der Absprung- zur Landestelle, geradlinig.
-    off, on = _ground(body, t, t[i], -1), _ground(body, t, t[j], 1)
-    floor = off + (dt / dt[-1])[:, None] * (on - off)
-    hips = height_above(camera, floor, body.hips[span])
-
-    fallen = hips + 0.5 * GRAVITY_MPS2 * dt**2
     design = np.column_stack([np.ones(len(dt)), dt])
-    (start_m, up_mps), *_ = np.linalg.lstsq(design, fallen, rcond=None)
-    misfit = float(np.sqrt(np.mean((design @ [start_m, up_mps] - fallen) ** 2)))
-    top_s = up_mps / GRAVITY_MPS2
+    fall = 0.5 * GRAVITY_MPS2 * dt**2
+    # The height needs the place on the floor, and the place needs the moments the feet left
+    # and came back, which follow from the height: two rounds settle it.
+    # DE: Die Höhe braucht den Bodenort, der Ort die Momente von Absprung und Landung, und
+    # die folgen aus der Höhe: zwei Durchgänge genügen.
+    off_s, on_s = t[i], t[j]
+    for _ in range(3):
+        off, on = _ground(body, t, off_s, -1), _ground(body, t, on_s, 1)
+        if off is None or on is None:
+            return None
+        share = np.clip((t[span] - off_s) / (on_s - off_s), 0.0, 1.0)
+        floor = off + share[:, None] * (on - off)
+        hips = height_above(camera, floor, body.hips[span])
+        (start_m, up_mps), *_ = np.linalg.lstsq(design, hips + fall, rcond=None)
+        top_s = up_mps / GRAVITY_MPS2
+        height_m = float(start_m + up_mps**2 / (2 * GRAVITY_MPS2) - stand_m)
+        if not 0.1 <= height_m <= 2 * params.max_height_m or not 0.0 < top_s < dt[-1]:
+            return None
+        half_s = np.sqrt(2 * height_m / GRAVITY_MPS2)
+        off_s, on_s = t[i] + top_s - half_s, t[i] + top_s + half_s
+    misfit = float(np.sqrt(np.mean((design @ [start_m, up_mps] - hips - fall) ** 2)))
     if misfit > params.max_misfit_m or not 0.12 <= top_s <= dt[-1] - 0.12:
         return None
-    height_m = float(start_m + up_mps**2 / (2 * GRAVITY_MPS2) - stand_m)
     if not params.min_height_m <= height_m <= params.max_height_m:
         return None
     # In the air longer than the height allows: not a jump of this person.
     # DE: Länger in der Luft, als die Höhe erlaubt: kein Sprung dieser Person.
-    air_s = 2 * np.sqrt(2 * height_m / GRAVITY_MPS2)
-    if dt[-1] > air_s + 0.2:
+    if dt[-1] > 2 * half_s + 0.2:
         return None
     share = -2 * np.polyfit(dt, hips, 2)[0] / GRAVITY_MPS2
     if not params.gravity_share[0] <= share <= params.gravity_share[1]:
@@ -288,11 +295,14 @@ def _parabola(
     return float(dt[-1] - 4 * misfit), jump
 
 
-def _ground(body: _Body, t: np.ndarray, at_s: float, side: int) -> np.ndarray:
-    """Floor place of the feet when they were last (first) down before (after) ``at_s``.
+def _ground(body: _Body, t: np.ndarray, at_s: float, side: int) -> np.ndarray | None:
+    """Floor place of the feet just before (after) ``at_s``, when they were still (again) down.
 
-    DE: Bodenort der Füße, als sie vor (nach) ``at_s`` zuletzt (zuerst) unten waren.
+    The lowest feet in the picture are the ones on the floor.
+    DE: Bodenort der Füße kurz vor (nach) ``at_s``. Die tiefsten Füße im Bild sind am Boden.
     """
-    lo, hi = (at_s - 0.15, at_s + 0.05) if side < 0 else (at_s - 0.05, at_s + 0.15)
+    lo, hi = (at_s - 0.15, at_s + 0.04) if side < 0 else (at_s - 0.04, at_s + 0.15)
     near = np.arange(np.searchsorted(t, lo, "left"), np.searchsorted(t, hi, "right"))
+    if not len(near):
+        return None
     return body.floor[near[np.argmax(body.ankles[near, 1])]]

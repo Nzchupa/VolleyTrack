@@ -14,13 +14,15 @@ ist der gezeigte Fehler; ein zu unsicherer Aufschlag bekommt kein Tempo.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import numpy as np
 from scipy.optimize import least_squares
 
 from volleytrack.cv.flight import GRAVITY_MPS2, Camera
-from volleytrack.cv.geometry import COURT_LENGTH_M, COURT_WIDTH_M, NET_Y_M
+from volleytrack.cv.geometry import COURT_LENGTH_M, COURT_WIDTH_M, NET_Y_M, CourtMap
+from volleytrack.cv.touches import BALL_RADIUS_M, SERVE, Ending, Touch
 
 # Deceleration by drag = DRAG · speed²: air density · drag coefficient · area / (2 · mass),
 # with 1.2 kg/m³, 0.035 m², 0.27 kg and a coefficient around 0.25 at the speed of serves.
@@ -171,3 +173,48 @@ def serve_speed(
     if not low <= speed <= high or error > params.max_error_share * speed:
         return None
     return ServeSpeed(speed, error, len(t))
+
+
+def measure_serve(
+    touches: Sequence[Touch],
+    ending: Ending | None,
+    times_s: np.ndarray,
+    pixels: np.ndarray,
+    court: CourtMap,
+    camera: Camera,
+    *,
+    width_px: float,
+) -> tuple[Touch, ServeSpeed] | None:
+    """The serve of one rally with its speed, from the touches found in it (``touches.py``).
+
+    None without a serve, without anything that says where it came down, or when the speed
+    stays too uncertain. ``pixels`` are as seen, not straightened.
+    DE: Der Aufschlag eines Ballwechsels mit Tempo, aus den gefundenen Berührungen. None ohne
+    Aufschlag, ohne bekanntes Ziel oder bei zu unsicherem Tempo.
+    """
+    at = next((k for k, touch in enumerate(touches) if touch.kind == SERVE), None)
+    if at is None or touches[at].person is None:
+        return None
+    serve = touches[at]
+    side = int(serve.person.y_m >= NET_Y_M)
+    if at + 1 < len(touches):
+        arrival_s, receiver = touches[at + 1].t_s, touches[at + 1].person
+        target = (receiver.x_m, receiver.y_m) if receiver is not None else None
+        height = None
+    elif ending is not None:
+        arrival_s, target, height = ending.t_s, (ending.x_m, ending.y_m), (BALL_RADIUS_M, 0.1)
+    else:
+        return None
+    found = serve_speed(
+        np.asarray(times_s, dtype=np.float64),
+        court.straighten(pixels),
+        camera,
+        width_px=width_px,
+        contact_s=serve.t_s,
+        arrival_s=arrival_s,
+        side=side,
+        server_m=(serve.person.x_m, serve.person.y_m),
+        receiver_m=target,
+        params=ServeParams(receive_z_m=height) if height else None,
+    )
+    return (serve, found) if found is not None else None

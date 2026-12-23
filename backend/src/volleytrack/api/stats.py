@@ -15,6 +15,7 @@ from volleytrack.core.storage import Storage, get_storage
 from volleytrack.db.models import User
 from volleytrack.db.session import get_db
 from volleytrack.services import export as export_service
+from volleytrack.services import measures as measures_service
 from volleytrack.services import profile as profile_service
 from volleytrack.services import report as report_service
 from volleytrack.services import score as score_service
@@ -47,6 +48,27 @@ def event_stats(
         )
     except stats_service.UnknownScopeError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    if data is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "event not found")
+    return data
+
+
+@router.get("/events/{event_id}/measures")
+def event_measures(
+    event_id: str,
+    db: Db,
+    user: CurrentUser,
+    storage: StorageDep,
+    set_no: int | None = None,
+    rally_id: str | None = None,
+):
+    """Estimated jump heights and serve speeds per player (SPEC §5.9c).
+
+    DE: Geschätzte Sprunghöhen und Aufschlagtempo je Spieler.
+    """
+    data = measures_service.event_measures(
+        db, user, storage, event_id, set_no=set_no, rally_id=rally_id
+    )
     if data is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "event not found")
     return data

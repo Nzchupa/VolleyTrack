@@ -172,6 +172,7 @@ export default function EventPage() {
           playerKey={params.get('player')}
           onPlayerChange={(player) => changeParams({ player })}
           onOpenVideos={openVideos}
+          onWatch={openVideo}
         />
       )}
       {tab === 'actions' && (
