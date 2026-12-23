@@ -15,6 +15,7 @@ from volleytrack.core.storage import Storage, get_storage
 from volleytrack.db.models import User
 from volleytrack.db.session import get_db
 from volleytrack.services import export as export_service
+from volleytrack.services import profile as profile_service
 from volleytrack.services import score as score_service
 from volleytrack.services import stats as stats_service
 
@@ -93,6 +94,15 @@ def player_stats(
     event_ids: Annotated[list[str] | None, Query()] = None,
 ):
     return stats_service.player_stats(db, user, storage, player_id, event_ids)
+
+
+@router.get("/teams/{team_id}/numbers/{number}/profile")
+def player_profile(team_id: str, number: int, db: Db, user: CurrentUser, storage: StorageDep):
+    """One player from event to event (DE: ein Spieler von Event zu Event)."""
+    data = profile_service.player_profile(db, user, storage, team_id, number)
+    if data is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "team not found")
+    return data
 
 
 @router.get("/compare")

@@ -5,6 +5,7 @@ import CalibrationPage from '@/pages/CalibrationPage'
 import ComparePage from '@/pages/ComparePage'
 import EventPage from '@/pages/EventPage'
 import EventsPage from '@/pages/EventsPage'
+import ProfilePage from '@/pages/ProfilePage'
 import QueuePage from '@/pages/QueuePage'
 import SettingsPage from '@/pages/SettingsPage'
 import TeamsPage from '@/pages/TeamsPage'
@@ -25,6 +26,7 @@ export default function App() {
           element={<TrackEditorPage />}
         />
         <Route path="teams" element={<TeamsPage />} />
+        <Route path="teams/:teamId/players/:number" element={<ProfilePage />} />
         <Route path="compare" element={<ComparePage />} />
         <Route path="queue" element={<QueuePage />} />
         <Route path="settings" element={<SettingsPage />} />

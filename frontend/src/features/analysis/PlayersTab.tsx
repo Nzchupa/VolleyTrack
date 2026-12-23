@@ -195,6 +195,14 @@ export function PlayersTab({ eventId, part, onPartChange, onOpenVideos }: Player
         </div>
 
         <div className="mx-auto w-full max-w-sm">
+          {selected?.number != null && selected.team_id && (
+            <Link
+              to={`/teams/${selected.team_id}/players/${selected.number}`}
+              className={cn(buttonVariants({ size: 'sm', variant: 'outline' }), 'mb-3 w-full')}
+            >
+              {t('profile.link')}
+            </Link>
+          )}
           {selected && heatmap.data ? (
             <HeatmapCanvas heatmap={heatmap.data.heatmap} />
           ) : selected && heatmap.isError ? (

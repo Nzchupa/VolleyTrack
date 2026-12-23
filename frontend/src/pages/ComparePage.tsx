@@ -24,23 +24,11 @@ import { Label } from '@/components/ui/label'
 import { Select } from '@/components/ui/select'
 import { firstSlots, MAX_PLAYERS, toggleSlot, type Slots } from '@/features/compare/slots'
 import { compareApi, eventsApi, teamsApi } from '@/lib/api'
-import { formatDate, formatNumber } from '@/lib/format'
+import { oneDecimal, TOOLTIP_STYLE } from '@/lib/charts'
+import { formatDate } from '@/lib/format'
 
 const ZONE_KEYS = ['1', '2', '3', '4', '5', '6']
 const SERIES_COLORS = Array.from({ length: MAX_PLAYERS }, (_, index) => `var(--chart-${index + 1})`)
-
-// Recharts paints its own white box, unreadable in the dark theme.
-// DE: Recharts malt sonst einen weißen Kasten, im dunklen Thema unlesbar.
-const TOOLTIP_STYLE = {
-  contentStyle: {
-    background: 'var(--surface-2)',
-    border: '1px solid var(--border)',
-    borderRadius: 8,
-  },
-  labelStyle: { color: 'var(--text)' },
-  itemStyle: { color: 'var(--text)' },
-  cursor: { fill: 'var(--court-invisible)', stroke: 'var(--border)' },
-}
 
 // Names in the page's text colour, not in the series colour, which is too light to read.
 // DE: Namen in der Textfarbe, nicht in der oft zu hellen Farbe der Reihe.
@@ -49,7 +37,6 @@ const legendText = (value: string) => <span className="text-foreground">{value}<
 // Long titles pushed the first label off the chart; the tooltip has them in full.
 // DE: Lange Titel schoben die erste Beschriftung aus dem Diagramm; der Tooltip zeigt sie ganz.
 const shortTitle = (value: string) => (value.length > 14 ? `${value.slice(0, 13)}…` : value)
-const oneDecimal = (value: number | string) => formatNumber(Number(value), 1)
 
 export default function ComparePage() {
   const { t } = useTranslation()

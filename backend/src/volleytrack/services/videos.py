@@ -19,6 +19,7 @@ from volleytrack.db.models import (
     CameraMotion,
     Job,
     Lineup,
+    Note,
     PlayerAnchor,
     Rally,
     Track,
@@ -127,6 +128,7 @@ VIDEO_CHILD_MODELS = (
     Calibration,
     CameraMotion,
     Lineup,
+    Note,
     PlayerAnchor,
     ActionTag,
 )

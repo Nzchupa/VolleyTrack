@@ -23,13 +23,14 @@ import { EventDialog } from '@/features/events/EventDialog'
 import { ReadinessCard } from '@/features/events/ReadinessCard'
 import { VideoRow } from '@/features/events/VideoRow'
 import { PlayerView } from '@/features/player/PlayerView'
+import { ReelTab } from '@/features/reels/ReelTab'
 import { useUploads } from '@/features/upload/uploads'
 import { useUploadVideos } from '@/features/upload/useUploadVideos'
 import { downloadExport, eventsApi, jobsApi, settingsApi, teamsApi, videosApi, type Event, type Video } from '@/lib/api'
 import { formatDate } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
-const TABS = ['videos', 'players', 'actions', 'formation', 'rallies'] as const
+const TABS = ['videos', 'players', 'actions', 'formation', 'rallies', 'reel'] as const
 
 export default function EventPage() {
   const { eventId } = useParams<{ eventId: string }>()
@@ -168,6 +169,10 @@ export default function EventPage() {
         />
       )}
 
+      {tab === 'reel' && (
+        <ReelTab eventId={eventId!} onOpenVideos={openVideos} onWatch={openVideo} />
+      )}
+
       <EventDialog
         open={editOpen}
         event={event.data ?? null}
@@ -188,6 +193,7 @@ const DERIVED_QUERIES = [
   'score',
   'heatmap',
   'event-stats',
+  'notes',
 ]
 
 interface VideoTabProps {

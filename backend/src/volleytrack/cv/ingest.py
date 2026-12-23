@@ -61,6 +61,17 @@ def _parse_rotation(video: dict) -> int:
     return 0
 
 
+def has_audio(path: Path) -> bool:
+    """True if the file has a sound track (DE: True, wenn die Datei eine Tonspur hat)."""
+    proc = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream=index",
+         "-of", "csv=p=0", str(path)],
+        capture_output=True,
+        text=True,
+    )  # fmt: skip
+    return bool(proc.stdout.strip())
+
+
 def ffprobe(path: Path) -> VideoMetadata:
     """Read video metadata with ffprobe.
 

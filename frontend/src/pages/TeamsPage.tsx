@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Pencil, Plus, Trash2, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
+import { Link } from 'react-router-dom'
 import { toast } from 'sonner'
 
 import { confirmAction } from '@/components/confirm'
@@ -253,7 +254,13 @@ function TeamCard({ team, onEdit, onDelete }: { team: Team; onEdit: () => void; 
             key={player.id}
             className="inline-flex items-center gap-1 rounded-full bg-muted pl-3 text-sm tabular-nums"
           >
-            {player.number}
+            <Link
+              to={`/teams/${team.id}/players/${player.number}`}
+              aria-label={t('profile.open', { number: player.number })}
+              className="inline-flex min-h-11 min-w-6 items-center justify-center rounded underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:min-h-8"
+            >
+              {player.number}
+            </Link>
             <button
               type="button"
               className="inline-flex h-11 w-11 items-center justify-center rounded-full hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:h-8 lg:w-8"

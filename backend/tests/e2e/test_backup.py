@@ -33,6 +33,7 @@ def state(app: App) -> dict:
         "tracks": [app.get(f"/videos/{v}/tracks") for v in videos],
         "edits": [app.get(f"/videos/{v}/track-edits") for v in videos],
         "actions": [app.get(f"/videos/{v}/actions") for v in videos],
+        "notes": app.get(f"/events/{event}/notes"),
         "overlay": [app.get(f"/videos/{v}/overlay", from_s=3, to_s=4) for v in videos],
     }
 
@@ -42,8 +43,9 @@ def test_back_to_the_state_of_the_backup(match: App, monkeypatch) -> None:
     enter_lineups(app)
     tag = {"kind": "ace", "team_id": app.ids["A"], "number": 7}
     app.post(f"/videos/{app.ids['video1']}/actions", frame_idx=100, **tag)
+    app.post(f"/videos/{app.ids['video2']}/notes", frame_idx=50, text="Пам'ятати про блок")
     before = state(app)
-    assert len(before["actions"][0]) == 1
+    assert len(before["actions"][0]) == len(before["notes"]) == 1
     backup = app.post("/backups")
     assert (backup["events"], backup["videos"], backup["teams"]) == (1, 2, 2)
     with zipfile.ZipFile(app.data_dir / "backups" / f"{backup['id']}.zip") as archive:
@@ -141,6 +143,7 @@ def test_old_and_foreign_and_broken_files(empty_app: App, tmp_path) -> None:
     # Made before the last migration: updated while restoring.
     # DE: Vor der letzten Migration entstanden: wird beim Wiederherstellen aktualisiert.
     old = upload(
+        "DROP TABLE notes;"
         "DROP TABLE action_tags;"
         "ALTER TABLE videos DROP COLUMN side_switches;"
         "UPDATE alembic_version SET version_num = 'd5e6f7a8b9c0';",

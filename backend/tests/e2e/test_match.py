@@ -356,6 +356,40 @@ def test_video_of_one_rally(match: App, tmp_path) -> None:
     assert 0.01 < changed.mean() < 0.4  # boxes and map, but the match is still there
 
 
+def test_selected_rallies_of_both_files_in_one_video(match: App, tmp_path) -> None:
+    """Notes pick two rallies; the drawing shows whether the right moments are in the video.
+
+    DE: Notizen wählen zwei Ballwechsel; die Zeichnung zeigt, ob die Momente stimmen.
+    """
+    rallies = match.get(f"/events/{match.ids['event']}/score")["rallies"]
+    chosen = [rallies[1], rallies[3]]
+    for rally in chosen:
+        frame = rally["frame_end"] + sm.FPS
+        match.post(f"/videos/{rally['video_id']}/notes", frame_idx=frame, text="Ще раз")
+    notes = match.get(f"/events/{match.ids['event']}/notes")
+    assert [n["rally_no"] for n in notes] == [2, 4]
+    reel = match.post(
+        f"/events/{match.ids['event']}/reels", note_ids=[n["id"] for n in notes], resolution="480"
+    )
+    match.work()
+    out = tmp_path / "reel.mp4"
+    out.write_bytes(match.get(f"/exports/{reel['id']}/download").content)
+    frames = _read(out)
+    lengths = [r["frame_end"] - r["frame_start"] + 3 * sm.FPS for r in chosen]
+    assert len(frames) == sum(lengths)
+    for rally, at in zip(chosen, (0, lengths[0]), strict=True):
+        proxy = _read(next(match.data_dir.rglob(f"{rally['video_id']}/proxy.mp4")))
+        for step in (0, 2 * sm.FPS):
+            shown = frames[at + step]
+            real = cv2.resize(proxy[rally["frame_start"] - sm.FPS + step], shown.shape[1::-1])
+            changed = np.abs(shown.astype(int) - real).max(axis=2) > 60
+            half = shown.shape[0] // 2
+            assert changed[:half].mean() < 0.005  # the same moment (DE: derselbe Moment)
+            assert changed[half:].any()  # the caption (DE: die Beschriftung)
+    # An export of the match list does not show it (DE: steht nicht bei den Exporten).
+    assert match.get(f"/videos/{rallies[1]['video_id']}/exports") == []
+
+
 def test_media_deleted_numbers_stay(match: App) -> None:
     enter_lineups(match)
     before = players(match)
@@ -370,6 +404,7 @@ def test_media_deleted_numbers_stay(match: App) -> None:
 def test_deleted_event_leaves_nothing(match: App, footage: Footage) -> None:
     enter_lineups(match)
     tag_first_set(match, footage)
+    match.post(f"/videos/{match.ids['video1']}/notes", frame_idx=5, text="нотатка")
     match.call("DELETE", f"/events/{match.ids['event']}")
     for team in "AB":
         match.call("DELETE", f"/teams/{match.ids[team]}")

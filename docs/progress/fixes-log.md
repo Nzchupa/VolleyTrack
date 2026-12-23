@@ -591,3 +591,22 @@ the effect of the change, not the accuracy of a real match.
   next one.
 - Press 3 during play and click a player: "Записано: Атака …" appears and the video goes on. The tab
   "Дії" shows the attack; it becomes a point when the rally is won by that team.
+
+## Notes, video of selected moments, player profile 2026-12-23
+
+- "Нотатки" under the video: key N stops the video, Enter saves and plays on. Notes are part of a backup.
+- New tab "Нарізка": tick rallies and notes, press "Зібрати відео": one MP4 in the order of play over all
+  files of the match, with score and notes as captions.
+- Player profile: "Команди" → a number, or "Гравці" → a player → "Профіль за сезон".
+- Migration `a8b9c0d1e2f3`: new table `notes`; no existing data changes.
+- `pillow` is now a direct dependency (it was installed already).
+
+### Assumptions and known issues
+- A video of moments needs the media of the matches. It shows the notes as they were when it was made.
+- The profile leaves out distance and speed computed before the smoothing of PR 38: process those videos
+  again to see them. Seasons start in August.
+- Checked on a drawn match only.
+
+### How to verify
+- Open a match, press N, write a note, press Enter. Open "Нарізка", press "З нотатками", then "Зібрати
+  відео" and download it: the rally of the note plays with the note in the lower left corner.

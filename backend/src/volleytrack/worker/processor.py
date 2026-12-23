@@ -11,6 +11,7 @@ import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Protocol
 
@@ -66,6 +67,7 @@ from volleytrack.cv.postprocess import (
 )
 from volleytrack.cv.rallies import Rally as CvRally
 from volleytrack.cv.rallies import activity_signal, base_track_no, detect_rallies, serving_teams
+from volleytrack.cv.reel import ClipOverlay, ReelClip, render_reel
 from volleytrack.cv.rows import Rows
 from volleytrack.cv.schedule import idle_stride_for
 from volleytrack.cv.sides import other_side, swapped, swapped_at, turn
@@ -988,6 +990,9 @@ class LocalGPUProcessor:
         DE: Das Video mit Overlay nach ``exports/{job_id}.mp4`` rendern.
         """
         options = video_export_service.load_options(self.storage, video, job.id)
+        if "clips" in options:
+            self._render_reel(db, job, video, options)
+            return
         self._stage_progress(db, job, "preparing", 0.0, 0.02)
         boxes, styles, dots = video_export_service.build_render_inputs(
             db, self.storage, video, options
@@ -1014,6 +1019,52 @@ class LocalGPUProcessor:
             progress_callback=self._stage_progress(db, job, "rendering", 0.02, 1.0),
         )
         job.stage = f"{result.frames} frames, {result.width}×{result.height}, {result.encoder}"
+
+    def _render_reel(self, db: Session, job: Job, video: Video, options: dict) -> None:
+        """Selected rallies and moments, also of other videos of the event, as one MP4.
+
+        DE: Gewählte Ballwechsel und Momente, auch aus anderen Videos des Events, als MP4.
+        """
+        clips = []
+        for part in options["clips"]:
+            source = db.get(Video, part["video_id"])
+            if source is None or not self._path(source, "proxy.mp4").exists():
+                raise ValueError("video media is not available")
+            part = {**options, **part}
+            clips.append(
+                ReelClip(
+                    src=self._path(source, "proxy.mp4"),
+                    audio_src=video_export_service.audio_source(self.storage, source),
+                    options=ExportOptions(
+                        overlay=part["overlay"],
+                        labels=part["labels"],
+                        minimap=part["minimap"],
+                        ball=part["ball"],
+                        resolution=part["resolution"],
+                        frame_start=part["frame_start"],
+                        frame_end=part["frame_end"],
+                        caption=part["caption"],
+                    ),
+                    load=partial(self._clip_overlay, db, source, part),
+                )
+            )
+        result = render_reel(
+            clips,
+            self.storage.path_for(video_export_service.output_key(video, job.id)),
+            progress_callback=self._stage_progress(db, job, "rendering", 0.0, 0.98),
+        )
+        job.stage = f"{result.frames} frames, {result.width}×{result.height}, {result.encoder}"
+
+    def _clip_overlay(self, db: Session, video: Video, options: dict) -> ClipOverlay:
+        if not any(options[k] for k in ("labels", "minimap", "ball")) and (
+            options["overlay"] == "none"
+        ):
+            return ClipOverlay()
+        boxes, styles, dots = video_export_service.build_render_inputs(
+            db, self.storage, video, options
+        )
+        ball = video_export_service.ball_points(self.storage, video, options)
+        return ClipOverlay(boxes, styles, dots, ball)
 
     def _process_stats(self, db: Session, job: Job, video: Video) -> None:
         job.stage = "computing stats"

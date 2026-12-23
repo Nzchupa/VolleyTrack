@@ -336,3 +336,24 @@ class ActionTag(Base, TimestampMixin):
     kind: Mapped[str] = mapped_column(String(16), nullable=False)
     team_id: Mapped[str] = mapped_column(String(36), ForeignKey("teams.id"), nullable=False)
     number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+
+class Note(Base, TimestampMixin):
+    """A comment of the owner on a moment of a video (SPEC §5.9b).
+
+    Which rally it belongs to is worked out on read, so moved borders count at once.
+    DE: Ein Kommentar des Besitzers zu einem Moment eines Videos. Zu welchem Ballwechsel er
+    gehört, wird beim Lesen bestimmt; verschobene Grenzen gelten sofort.
+    """
+
+    __tablename__ = "notes"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    owner_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id"), nullable=False, index=True
+    )
+    video_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("videos.id"), nullable=False, index=True
+    )
+    frame_idx: Mapped[int] = mapped_column(Integer, nullable=False)
+    text: Mapped[str] = mapped_column(Text, nullable=False)

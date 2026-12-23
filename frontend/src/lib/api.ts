@@ -687,6 +687,92 @@ export const actionsApi = {
     request<EventActions>(`/events/${eventId}/actions${scopeQuery(scope, '?')}`),
 }
 
+/** A comment of the owner on a moment of a video. */
+export interface Note {
+  id: string
+  video_id: string
+  video: string
+  fps: number
+  frame_idx: number
+  text: string
+  /** The rally it belongs to; null = between rallies. */
+  rally_id: string | null
+  rally_no: number | null
+}
+
+export const notesApi = {
+  event: (eventId: string) => request<Note[]>(`/events/${eventId}/notes`),
+  create: (videoId: string, frame_idx: number, text: string) =>
+    request<{ id: string }>(`/videos/${videoId}/notes`, {
+      method: 'POST',
+      body: JSON.stringify({ frame_idx, text }),
+    }),
+  update: (id: string, text: string) =>
+    request<{ id: string }>(`/notes/${id}`, { method: 'PATCH', body: JSON.stringify({ text }) }),
+  remove: (id: string) => request<void>(`/notes/${id}`, { method: 'DELETE' }),
+}
+
+export interface ReelRequest {
+  rally_ids: string[]
+  note_ids: string[]
+  captions: boolean
+  overlay: ExportOverlay
+  labels: boolean
+  minimap: boolean
+  ball: boolean
+  resolution: ExportResolution
+}
+
+/** One MP4 of selected rallies and moments; downloaded and removed like an export. */
+export interface Reel {
+  id: string
+  status: string
+  progress: number
+  stage: string | null
+  error: string | null
+  created_at: string
+  clips: number
+  duration_s: number
+  size_bytes: number | null
+}
+
+export const reelsApi = {
+  list: (eventId: string) => request<Reel[]>(`/events/${eventId}/reels`),
+  create: (eventId: string, body: ReelRequest) =>
+    request<Reel>(`/events/${eventId}/reels`, { method: 'POST', body: JSON.stringify(body) }),
+}
+
+export interface ProfileEvent {
+  event_id: string
+  title: string
+  date: string | null
+  kind: string
+  opponent: string | null
+  /** Null: only tagged, never recognised in the video. */
+  stats: Pick<
+    PlayerStats,
+    | 'visible_s'
+    | 'estimated_s'
+    | 'distance_m'
+    | 'distance_per_min'
+    | 'avg_speed_mps'
+    | 'max_speed_mps'
+    | 'sprints'
+    | 'zones_pct'
+  > | null
+  /** Computed by an older version: its distance and speed cannot be compared. */
+  outdated: boolean
+  /** Null: nobody's actions were tagged in this event. */
+  actions: Omit<PlayerActions, 'team_id' | 'number'> | null
+}
+
+export const profileApi = {
+  get: (teamId: string, number: number) =>
+    request<{ team_id: string; team: string; number: number; events: ProfileEvent[] }>(
+      `/teams/${teamId}/numbers/${number}/profile`,
+    ),
+}
+
 export const calibrationApi = {
   get: (videoId: string) => request<Calibration>(`/videos/${videoId}/calibration`),
   preview: (videoId: string, data: CalibrationInput) =>

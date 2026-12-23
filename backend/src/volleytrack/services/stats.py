@@ -128,7 +128,7 @@ def combine(parts: list[dict]) -> dict:
     }
 
 
-def _event_players(
+def event_players(
     db: Session, user: User, storage: Storage, event_id: str, windows: Windows | None = None
 ) -> dict[str, dict]:
     """Players of an event over all its videos; unassigned tracks stay per video.
@@ -172,7 +172,7 @@ def event_stats(
         return None
     videos = videos_repo.list_videos(db, user.id, event_id)
     windows = _windows(db, user, event_id, set_no, rally_id)
-    players = _event_players(db, user, storage, event_id, windows)
+    players = event_players(db, user, storage, event_id, windows)
 
     # Rallies come from the table, not stats.json, so manual edits show up without a
     # re-run of the stats job; they carry the derived score (SPEC §5.8a).
@@ -237,7 +237,7 @@ def player_heatmap(
     windows = _windows(db, user, event_id, set_no, rally_id)
     # Which tracks are the player's does not depend on the stretch looked at.
     # DE: Welche Tracks dem Spieler gehören, hängt nicht vom Abschnitt ab.
-    player = _event_players(db, user, storage, event_id).get(key)
+    player = event_players(db, user, storage, event_id).get(key)
     turned = _starts_turned(db, event, videos_repo.list_videos(db, user.id, event_id))
     if player is None:
         return None
@@ -278,7 +278,7 @@ def player_stats(
         event = events_repo.get_event(db, user.id, event_id)
         if event is None:
             continue
-        entry = _event_players(db, user, storage, event_id).get(key)
+        entry = event_players(db, user, storage, event_id).get(key)
         if entry:
             events.append({"event_id": event_id, "stats": entry})
     return {"player_id": player_id, "number": player.number, "events": events}
@@ -297,7 +297,7 @@ def compare(
         if event is None:
             continue
         events.append({"id": event.id, "title": event.title})
-        for key, stats in _event_players(db, user, storage, event_id).items():
+        for key, stats in event_players(db, user, storage, event_id).items():
             if stats.get("number") is None:
                 continue  # unassigned tracks are not compared across videos
             if team_id and stats.get("team_id") != team_id:

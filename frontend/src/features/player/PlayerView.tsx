@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next'
 
 import { ActionPanel } from '@/features/actions/ActionPanel'
 import { useActionTagging } from '@/features/actions/useActionTagging'
+import { NotesPanel } from '@/features/notes/NotesPanel'
 import { ScoreBoard } from '@/features/score/ScoreBoard'
 import { actionsApi, ralliesApi, videosApi } from '@/lib/api'
 
@@ -107,6 +108,15 @@ export function PlayerView({ videoId, startAt = 0, onSettle }: PlayerViewProps) 
             currentTime={currentTime}
             rallies={rallies.data ?? []}
             tagging={tagging}
+            onSeek={seek}
+          />
+        )}
+        {video.data && (
+          <NotesPanel
+            eventId={video.data.event_id}
+            videoId={videoId}
+            fps={fps}
+            player={playerRef}
             onSeek={seek}
           />
         )}

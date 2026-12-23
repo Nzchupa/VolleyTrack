@@ -170,6 +170,12 @@ clip and finds nearly all of its players; every rally of the clip still has its 
 - [x] Player skips the pauses between rallies.
 - [x] Tag actions with keys 1–6 and a click; numbers per player for the event, a set or a rally; Excel.
 
+### G — For the team: notes, video of moments, profile, report, guide (added by the owner, 2026-12-23)
+- [x] Notes on moments; selected rallies and notes as one MP4 (D49).
+- [x] Player profile over a season (SPEC §5.10a).
+- [ ] PDF report of a match for the coach.
+- [ ] Guide in Ukrainian and a demo event for the first start.
+
 ### M9 — Hardening and v1.0
 #### Part M9a — 2-hour run, error and empty states
 - [ ] Process a full 2-hour match end-to-end; fix memory/performance issues; record timings.

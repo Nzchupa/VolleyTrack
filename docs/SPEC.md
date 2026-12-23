@@ -77,6 +77,7 @@ player_anchors id, owner_id, video_id, frame_idx INT, x_px REAL, y_px REAL (feet
 action_tags    id, owner_id, video_id, frame_idx INT, team_id, number INT NULL,
                kind ('serve'|'reception'|'attack'|'block'|'ace'|'error')   (D48, §5.9a)
 settings       owner_id, key, value JSON, PK(owner_id, key)
+notes          id, owner_id, video_id, frame_idx INT, text, created_at, updated_at
 ```
 
 Every repository function receives `current_user` and filters by `owner_id` (for child tables via the
@@ -481,9 +482,19 @@ also when several of their tracks overlap; max speed and sprints within unbroken
   tag of a rally won by its team. Rallies that end with an attack or block but have no winner are
   reported. Tags never set the point winner.
 
+### 5.9b Notes (D49)
+- A note = moment and text (up to 500 characters) on a video. Rally of a note: as for tags (§5.9a), worked
+  out on read. Notes hold no names: players are written by number (hint under the field).
+
 ### 5.10 Comparison
 For players of the team with `is_mine = true`, across selected events: `distance_per_min`,
 `max_speed_mps`, `sprints per rally`, zone distribution. Shown as charts (§9.6).
+
+### 5.10a Player profile
+One player (team + number) over all events of the team and all trainings, oldest first: time on court,
+distance, distance/min, maximum speed and the tagged actions of each event. Seasons run from August to
+July. Movement numbers computed before D44 (recognised by the missing estimated time) are left out of
+charts and totals, with a hint to process those videos again; their actions still count.
 
 ### 5.11 Excel export (`/events/{id}/export.xlsx`, openpyxl)
 Sheets (Ukrainian headers, bold, frozen first row, number formats, column widths):
@@ -518,6 +529,19 @@ A worker job (`jobs.kind = "export"`) renders one video with the overlay burned 
 - "Clear finished" in the queue keeps finished exports (they are the download list); removing an
   export job deletes its file.
 
+### 5.12a One video of selected rallies and moments (D49)
+- An `export` job on the video of the first clip; its JSON sidecar has `clips`: video, frames, caption.
+  Queue, cancel, download and removal work as in §5.12; it is listed with the event, not with the video.
+- Clips in the order of play over all files of the event: a rally from 1 s before to 2 s after it; a note
+  between rallies from 7 s before to 3 s after it; a note in a rally brings the rally. No moment is shown
+  twice.
+- Caption (can be switched off): rally number, set, score before the rally, and the notes, at most 4 lines.
+- Every clip is rendered like an export, all in the size and frame rate of the first one (others are
+  fitted with black bars) and with sound or silence, then joined without encoding again. If the GPU
+  encoder fails on one clip, all are made again with libx264.
+- Not cut from videos whose media was deleted. A finished video stays until it, or the video of its first
+  clip (or that one's media), is deleted.
+
 ### 5.13 Backup and restore (D47)
 - One zip per backup in `data/backups/`: a consistent snapshot of `app.db`, the derived per-video files
   (top-level Parquet and JSON, `thumb.jpg`) and `manifest.json`. No videos, no raw detections, no exports.
@@ -544,6 +568,9 @@ GET/POST          /events                    ?kind=&q=&from=&to=
 GET/PATCH/DELETE  /events/{id}
 GET               /events/{id}/stats         ?include_unreliable=false
 GET               /events/{id}/score         derived score per rally and set (§5.8a)
+GET               /events/{id}/notes         notes of all videos with their rally (§5.9b)
+GET/POST          /events/{id}/reels         {rally_ids, note_ids, captions, overlay, …} (§5.12a)
+GET               /teams/{id}/numbers/{n}/profile   one player over all events (§5.10a)
 GET               /events/{id}/actions       ?set_no=&rally_id=  tagged actions per player (§5.9a)
 GET               /events/{id}/export.xlsx
 
@@ -568,6 +595,8 @@ POST   /jobs/{id}/cancel
 POST   /jobs/{id}/retry
 GET/POST /videos/{id}/actions                {frame_idx, kind, team_id, number?} (§5.9a)
 DELETE /actions/{id}
+POST /videos/{id}/notes                      {frame_idx, text} (§5.9b)
+PATCH/DELETE /notes/{id}                     {text}
 POST   /videos/{id}/exports                  {overlay, labels, minimap, resolution, rally_id?,
                                              from_s?, to_s?} -> queued export job (§5.12)
 GET    /videos/{id}/exports                  export jobs with options, progress and size
@@ -655,7 +684,8 @@ Tabs:
   boundaries, add/delete; a stripe in the point winner's colour) and camera-motion segments
   highlighted, playback speed 0.5/1/2×, frame step. **Лише розіграші** skips the pauses (from 1 s before
   a rally to 2 s after it) and stops after the last one. **Дії гравців**: keys 1–6 or buttons tag an
-  action; the player is clicked before or after, meanwhile the video waits. Under the timeline: **Експорт MP4** button (dialog
+  action; the player is clicked before or after, meanwhile the video waits. **Нотатки**: key N stops the
+  video and opens a text field for this moment. Under the timeline: **Експорт MP4** button (dialog
   with the §5.12 options, custom range starts at the playhead) and the video's exports with progress,
   cancel, download and delete.
 - **Гравці** — table of players (team, number, stats from §5.9); select a player → heatmap with
@@ -665,6 +695,8 @@ Tabs:
   key; per-rally scrubber.
 - **Розіграші** — list of all the event's rallies in video order (no., start, duration, serving team,
   set, score, point winner buttons) with the set score above; click → mini-court replay.
+- **Нарізка** — rallies and notes with checkboxes (all, with notes), look of the video, "Зібрати відео",
+  finished videos to download (§5.12a).
 
 ### 9.3 Калібрування
 Left: video frame (choose frame via slider), zoom/pan, click to place a point, then pick its name from
@@ -681,6 +713,9 @@ highlighted. Unassigned tracks are sorted first. Stats recompute after edits (jo
 ### 9.5 Команди
 List of teams; edit name, colours (colour picker + "взяти колір з кадру" eyedropper on a frame),
 `моя команда` toggle, jersey numbers list.
+
+A click on a number opens the **player profile** (§5.10a), also reachable from "Гравці" of an event:
+season and match/training filter, key numbers, charts from event to event, table with links.
 
 ### 9.6 Порівняння
 Pick my team's players and events. Charts: distance/min per event (line), max speed (bar), sprints
