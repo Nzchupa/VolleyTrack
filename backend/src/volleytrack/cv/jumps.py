@@ -12,6 +12,7 @@ Stand derselben Person lagen. Füße täuschen, denn sie werden in der Luft ange
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 import numpy as np
@@ -28,10 +29,12 @@ from volleytrack.cv.keypoints import (
 )
 from volleytrack.cv.rows import Rows
 
+FEET_SEEN_S = 0.15
+
 
 @dataclass(frozen=True)
 class JumpParams:
-    min_height_m: float = 0.25  # lower ones drown in the jitter of the skeleton
+    min_height_m: float = 0.28  # lower ones are hops, or jitter of the skeleton
     max_height_m: float = 1.15
     window_s: tuple[float, float] = (0.36, 0.95)  # length of the parabola looked for
     min_samples: int = 6
@@ -50,6 +53,11 @@ class JumpParams:
     # DE: Fehler, die keine Anpassung zeigt: wie aufrecht der Stand war, wie groß ein Meter.
     stand_error_m: float = 0.04
     scale_error: float = 0.045
+    # Tracks often break in the crowd at the net. Without the feet at one end of the jump the
+    # person is taken to come down where they left, give or take this much.
+    # DE: Tracks reißen im Gedränge am Netz oft ab. Ohne die Füße an einem Ende gilt der Ort
+    # des anderen, mit dieser Unsicherheit.
+    unseen_ground_m: float = 0.6
 
 
 @dataclass(frozen=True)
@@ -68,51 +76,64 @@ def find_jumps(
     camera: Camera,
     *,
     fps: float,
+    person_of: Mapping[str, str] | None = None,
     params: JumpParams | None = None,
 ) -> list[Jump]:
-    """All jumps of all tracks, in order of time. ``rows`` carry ``track_id`` and ``kp``.
+    """All jumps of all people, in order of time. ``rows`` carry ``track_id`` and ``kp``.
 
-    DE: Alle Sprünge aller Tracks, zeitlich geordnet.
+    ``person_of`` names the person behind a track, so that a jump may go on in the next track
+    of the same player; a track it does not know stands for itself.
+    DE: Alle Sprünge, zeitlich geordnet. ``person_of`` nennt die Person hinter einem Track,
+    damit ein Sprung im nächsten Track desselben Spielers weitergehen kann.
     """
     rows = Rows.of(rows)
     if not len(rows) or "kp" not in rows:
         return []
     params = params or JumpParams()
-    out: list[Jump] = []
+    person_of = person_of or {}
+    people: dict[str, list[Rows]] = {}
     for track_id, track in rows.groups("track_id").items():
-        if track_id is None:
-            continue
-        track = track.sorted_by("frame_idx")
-        body = _Body.of(track, court, camera)
+        if track_id is not None:
+            people.setdefault(person_of.get(track_id, track_id), []).append(track)
+    out: list[Jump] = []
+    for tracks in people.values():
+        person = Rows.concat(tracks, ["frame_idx", "track_id", "kp"]).sorted_by("frame_idx")
+        body = _Body.of(person, court)
         if body is not None:
-            out += _track_jumps(track_id, body, court, camera, fps, params)
+            out += _jumps_of(body, camera, fps, params)
     return sorted(out, key=lambda jump: jump.frame_idx)
 
 
 @dataclass(frozen=True)
 class _Body:
-    """Hips and ankles of one track where all four points are seen, in straightened pixels.
+    """Hips and ankles of one person where all four points are seen, in straightened pixels.
 
-    DE: Hüften und Knöchel eines Tracks, wo alle vier Punkte sichtbar sind.
+    DE: Hüften und Knöchel einer Person, wo alle vier Punkte sichtbar sind.
     """
 
     frames: np.ndarray
+    tracks: np.ndarray  # track of every sample
     hips: np.ndarray
     ankles: np.ndarray
     floor: np.ndarray  # metres; only right while the feet are on the floor
 
     @classmethod
-    def of(cls, track: Rows, court: CourtMap, camera: Camera) -> _Body | None:
-        points = track.column("kp").reshape(-1, NUM_KEYPOINTS, 3).astype(np.float64)
+    def of(cls, person: Rows, court: CourtMap) -> _Body | None:
+        points = person.column("kp").reshape(-1, NUM_KEYPOINTS, 3).astype(np.float64)
         needed = points[:, [L_HIP, R_HIP, L_ANKLE, R_ANKLE]]
         seen = (needed[:, :, 2] >= KP_MIN_CONF).all(axis=1)
+        # Two tracks of one person may overlap for a moment: one sample per frame.
+        # DE: Zwei Tracks einer Person können sich kurz überlappen: ein Wert je Frame.
+        frames = person.column("frame_idx").astype(np.int64)
+        seen[1:] &= ~((frames[1:] == frames[:-1]) & seen[:-1])
         if not seen.any():
             return None
         needed = needed[seen]
         hips = court.straighten(needed[:, :2, :2].mean(axis=1))
         feet_px = needed[:, 2:, :2].mean(axis=1)
         return cls(
-            track.column("frame_idx")[seen].astype(np.int64),
+            frames[seen],
+            person.column("track_id")[seen],
             hips,
             court.straighten(feet_px),
             court.to_court(feet_px),
@@ -131,9 +152,7 @@ def height_above(camera: Camera, floor_m: np.ndarray, pixels: np.ndarray) -> np.
     return (a[:, :, 2] * left).sum(axis=1) / (a[:, :, 2] ** 2).sum(axis=1)
 
 
-def _track_jumps(
-    track_id: str, body: _Body, court: CourtMap, camera: Camera, fps: float, params: JumpParams
-) -> list[Jump]:
+def _jumps_of(body: _Body, camera: Camera, fps: float, params: JumpParams) -> list[Jump]:
     t = body.frames / fps
     # Hips over the own feet: right while standing, and good enough to know where to look
     # when the feet are in the air and the place on the floor is too far away.
@@ -150,7 +169,7 @@ def _track_jumps(
         if still.sum() < params.min_stand_s * fps * _density(body.frames[around]):
             continue
         stand_m = float(np.percentile(upright[still], params.stand_percentile))
-        jump = _measure(track_id, body, t, camera, first, last, stand_m, params)
+        jump = _measure(body, t, camera, first, last, stand_m, params)
         if jump is not None:
             out.append(jump)
             busy_until = jump.frame_idx / fps + 0.3
@@ -194,7 +213,6 @@ def _raised(
 
 
 def _measure(
-    track_id: str,
     body: _Body,
     t: np.ndarray,
     camera: Camera,
@@ -220,7 +238,7 @@ def _measure(
                 break
             if np.max(np.diff(t[i : j + 1])) > params.max_gap_s:
                 break
-            found = _parabola(track_id, body, t, camera, i, j, stand_m, params)
+            found = _parabola(body, t, camera, i, j, stand_m, params)
             # Prefer long stretches; the last few centimetres of misfit count less.
             # DE: Lange Abschnitte bevorzugen.
             if found is not None and (best is None or found[0] > best[0]):
@@ -229,7 +247,6 @@ def _measure(
 
 
 def _parabola(
-    track_id: str,
     body: _Body,
     t: np.ndarray,
     camera: Camera,
@@ -249,8 +266,10 @@ def _parabola(
     off_s, on_s = t[i], t[j]
     for _ in range(3):
         off, on = _ground(body, t, off_s, -1), _ground(body, t, on_s, 1)
-        if off is None or on is None:
+        if off is None and on is None:
             return None
+        guessed = off is None or on is None
+        off, on = (on if off is None else off), (off if on is None else on)
         share = np.clip((t[span] - off_s) / (on_s - off_s), 0.0, 1.0)
         floor = off + share[:, None] * (on - off)
         hips = height_above(camera, floor, body.hips[span])
@@ -279,13 +298,22 @@ def _parabola(
         return None
 
     top = int(np.argmin(np.abs(dt - top_s)))
+    unseen_m = 0.0
+    if guessed:
+        # Half way through the jump half of the unseen way has been made.
+        # DE: In der Mitte des Sprungs ist die Hälfte des ungesehenen Weges zurückgelegt.
+        away = floor[top] - camera.centre[:2]
+        moved = floor[top] + away / np.linalg.norm(away) * params.unseen_ground_m / 2
+        higher = height_above(camera, moved[None], body.hips[span][top : top + 1])[0]
+        unseen_m = float(abs(higher - hips[top]))
     error = np.sqrt(
         params.stand_error_m**2
         + (params.scale_error * (stand_m + height_m)) ** 2
         + (2 * misfit) ** 2 / len(dt)
+        + unseen_m**2
     )
     jump = Jump(
-        track_id=track_id,
+        track_id=str(body.tracks[i + top]),
         frame_idx=int(body.frames[i + top]),
         height_m=height_m,
         error_m=float(error),
@@ -305,4 +333,10 @@ def _ground(body: _Body, t: np.ndarray, at_s: float, side: int) -> np.ndarray | 
     near = np.arange(np.searchsorted(t, lo, "left"), np.searchsorted(t, hi, "right"))
     if not len(near):
         return None
-    return body.floor[near[np.argmax(body.ankles[near, 1])]]
+    lowest = near[np.argmax(body.ankles[near, 1])]
+    # Seen last on the way down (or first on the way up), the feet were still in the air.
+    # DE: Zuletzt im Fallen (oder zuerst im Steigen) gesehen, waren die Füße noch in der Luft.
+    beyond = lowest + side
+    if not 0 <= beyond < len(t) or abs(t[beyond] - t[lowest]) > FEET_SEEN_S:
+        return None
+    return body.floor[lowest]

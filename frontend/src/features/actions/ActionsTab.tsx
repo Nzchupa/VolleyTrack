@@ -23,7 +23,7 @@ interface ActionsTabProps {
 
 type Row = StatsRow & PlayerActions
 
-/** Numbers per player from the actions tagged by hand. */
+/** Numbers per player from the actions found by the program and tagged by hand. */
 export function ActionsTab({
   eventId,
   part,
@@ -49,7 +49,7 @@ export function ActionsTab({
       </div>
     )
   }
-  const { players = [], unknown_points: unknownPoints = 0 } = stats.data ?? {}
+  const { players = [], unknown_points: unknownPoints = 0, auto = 0 } = stats.data ?? {}
   if (players.length === 0 && !part) {
     return (
       <EmptyState text={t('actions.empty')}>
@@ -66,7 +66,16 @@ export function ActionsTab({
   }))
   /** How many, and below it how many of them brought the point. */
   const column = (
-    key: 'serves' | 'receptions' | 'attacks' | 'blocks' | 'errors' | 'points',
+    key:
+      | 'serves'
+      | 'receptions'
+      | 'sets'
+      | 'digs'
+      | 'attacks'
+      | 'tips'
+      | 'blocks'
+      | 'errors'
+      | 'points',
     points?: 'aces' | 'attack_points' | 'block_points',
   ): StatsColumn<Row> => ({
     key,
@@ -105,7 +114,10 @@ export function ActionsTab({
             column('points'),
             column('serves', 'aces'),
             column('receptions'),
+            column('sets'),
+            column('digs'),
             column('attacks', 'attack_points'),
+            column('tips'),
             column('blocks', 'block_points'),
             column('errors'),
           ]}
@@ -121,6 +133,9 @@ export function ActionsTab({
         <p className="text-sm text-warning">
           {t('actions.unknownPoints', { count: unknownPoints })}
         </p>
+      )}
+      {auto > 0 && (
+        <p className="text-sm text-muted-foreground">{t('actions.autoCount', { count: auto })}</p>
       )}
     </div>
   )

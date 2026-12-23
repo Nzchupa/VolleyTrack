@@ -151,9 +151,7 @@ def sighting_rows(camera: Camera, pixels: np.ndarray, noise_px: float, depth: np
     DE: Zwei lineare Gleichungen ``a·X = b`` je Sichtung, in Einheiten des Rauschens.
     """
     p = camera.matrix
-    a = np.stack(
-        [p[0, :3] - pixels[:, :1] * p[2, :3], p[1, :3] - pixels[:, 1:] * p[2, :3]], axis=1
-    )
+    a = np.stack([p[0, :3] - pixels[:, :1] * p[2, :3], p[1, :3] - pixels[:, 1:] * p[2, :3]], axis=1)
     b = np.column_stack([pixels[:, 0] * p[2, 3] - p[0, 3], pixels[:, 1] * p[2, 3] - p[1, 3]])
     scale = 1.0 / (noise_px * np.maximum(depth, 1.0))
     return a * scale[:, None, None], b * scale[:, None]

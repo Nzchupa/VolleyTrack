@@ -1,0 +1,199 @@
+"""What the program saw the players do, and who won the rally (SPEC §5.8b).
+
+The stats step works this out from the ball flight (``cv/touches.py``) and keeps it in
+``touches.json`` beside the video: derived, so it is written anew every time. What the owner
+entered lives in the database and always counts more; both are brought together on read
+(``services/actions.py``).
+DE: Was das Programm die Spieler tun sah und wer den Ballwechsel gewann. Der Statistikschritt
+leitet es aus dem Ballflug ab und legt es in ``touches.json`` neben das Video. Eingaben des
+Besitzers stehen in der Datenbank und gelten immer mehr; beides kommt beim Lesen zusammen.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+
+from volleytrack.core.storage import Storage
+from volleytrack.cv.geometry import NET_Y_M, Court
+from volleytrack.cv.touches import SERVE, Ending, PeopleIndex, Touch, rally_touches
+from volleytrack.db.models import Video
+
+TOUCHES_FILE = "touches.json"
+
+# The ball is looked at from the toss until it lies on the floor, but never into the next rally.
+# DE: Der Ball wird vom Aufwurf bis zum Boden betrachtet, nie bis in den nächsten Ballwechsel.
+LEAD_S = 2.0
+TAIL_S = 1.5
+# With a longer break a rally in between may have been missed, so the next server says nothing.
+# DE: Bei längerer Pause kann ein Ballwechsel fehlen; dann sagt der nächste Aufschlag nichts.
+NEXT_SERVE_S = 45.0
+
+
+@dataclass(frozen=True)
+class RallySpan:
+    id: str
+    frame_start: int
+    frame_end: int
+    sides: dict[str, int]  # team id → half of the court (0: y < 9 m)
+    set_start: bool = False
+
+
+def windows(rallies: Sequence[RallySpan], fps: float) -> list[tuple[int, int]]:
+    out = []
+    for k, rally in enumerate(rallies):
+        lo = rally.frame_start - round(LEAD_S * fps)
+        hi = rally.frame_end + round(TAIL_S * fps)
+        if k:
+            lo = max(lo, rallies[k - 1].frame_end)
+        if k + 1 < len(rallies):
+            hi = min(hi, rallies[k + 1].frame_start)
+        out.append((max(lo, 0), hi))
+    return out
+
+
+def find_plays(
+    rallies: Sequence[RallySpan],
+    ball: Sequence[dict],
+    people: PeopleIndex,
+    court: Court,
+    *,
+    fps: float,
+    width_px: float,
+    height_px: float,
+    tracks: dict[int, dict],
+) -> dict[str, dict]:
+    """Rally id → ``{"touches", "ending", "winner"}``, JSON-ready.
+
+    ``tracks``: track number → its ``team_id``, ``number`` and ``identity``.
+    """
+    seen = [p for p in ball if not p.get("interpolated")]
+    frames = np.array([int(p["frame_idx"]) for p in seen], dtype=np.int64)
+    pixels = np.array([(p["x_px"], p["y_px"]) for p in seen], dtype=np.float64).reshape(-1, 2)
+    out: dict[str, dict] = {}
+    for rally, (lo, hi) in zip(rallies, windows(rallies, fps), strict=True):
+        mine = (frames >= lo) & (frames <= hi)
+        sides = {
+            no: rally.sides[track["team_id"]]
+            for no, track in tracks.items()
+            if track.get("team_id") in rally.sides
+        }
+        touches, ending = rally_touches(
+            frames[mine] / fps,
+            pixels[mine],
+            court,
+            width_px=width_px,
+            height_px=height_px,
+            people_at=people.on_sides(sides),
+        )
+        team_on = _team_on(rally.sides)
+        out[rally.id] = {
+            "touches": [_touch(t, tracks, team_on, fps) for t in touches],
+            "ending": _ending(ending, fps),
+            "winner": _winner(ending, touches, team_on),
+        }
+    _check_with_next_serve(rallies, out, fps)
+    return out
+
+
+def _team_on(sides: dict[str, int]) -> dict[int, str]:
+    """Half → team, only when the two teams stand on different halves (DE: Hälfte → Team)."""
+    halves = {side: team for team, side in sides.items()}
+    return halves if len(halves) == len(sides) else {}
+
+
+def _touch(touch: Touch, tracks: dict[int, dict], team_on: dict[int, str], fps: float) -> dict:
+    track = tracks.get(touch.person.track, {}) if touch.person else {}
+    return {
+        "frame": max(round(touch.t_s * fps), 0),
+        "kind": touch.kind,
+        "team_id": team_on.get(touch.side) or track.get("team_id"),
+        "track_no": touch.person.track if touch.person else None,
+        "number": track.get("number"),
+        "identity": track.get("identity"),
+        # Where that player stood; the ball itself is at x, y, z.
+        # DE: Wo dieser Spieler stand; der Ball selbst ist bei x, y, z.
+        "stand_m": [round(float(touch.person.x_m), 2), round(float(touch.person.y_m), 2)]
+        if touch.person
+        else None,
+        "side": touch.side,
+        "x_m": round(float(touch.place[0]), 2),
+        "y_m": round(float(touch.place[1]), 2),
+        "z_m": round(float(touch.place[2]), 2),
+        "speed_mps": round(touch.speed_mps, 1),
+        "confidence": round(touch.confidence, 2),
+    }
+
+
+def _ending(ending: Ending | None, fps: float) -> dict | None:
+    if ending is None:
+        return None
+    return {
+        "frame": round(ending.t_s * fps),
+        "result": ending.result,
+        "x_m": round(ending.x_m, 2),
+        "y_m": round(ending.y_m, 2),
+        "side": int(ending.y_m >= NET_Y_M),
+        "seen": ending.sure,
+    }
+
+
+def _winner(ending: Ending | None, touches: Sequence[Touch], team_on: dict[int, str]) -> dict:
+    """Who won by the place where the ball came down (DE: Gewinner nach dem Aufprallort)."""
+    team_id = None
+    confidence = 0.0
+    if ending is not None and ending.winner_side is not None:
+        team_id = team_on.get(ending.winner_side)
+        if team_id is not None:
+            confidence = (0.8 if ending.sure else 0.5) * (0.5 + 0.5 * touches[-1].confidence)
+    return {"team_id": team_id, "by": "landing" if team_id else None, "confidence": confidence}
+
+
+def _check_with_next_serve(rallies: Sequence[RallySpan], plays: dict[str, dict], fps: float):
+    """Whoever serves next won the rally: this confirms, corrects or fills the winner.
+
+    The serve is read from the flight over the net, which is far easier to see than a ball
+    on the line; where both disagree the serve counts and the rally is marked as unsure.
+    DE: Wer als Nächster aufschlägt, hat gewonnen: das bestätigt, korrigiert oder ergänzt den
+    Gewinner. Der Aufschlag über das Netz ist viel leichter zu sehen als ein Ball auf der
+    Linie; bei Widerspruch zählt er, und der Ballwechsel gilt als unsicher.
+    """
+    for rally, following in zip(rallies[:-1], rallies[1:], strict=True):
+        if following.set_start or following.frame_start - rally.frame_end > NEXT_SERVE_S * fps:
+            continue
+        server = serving_team(plays[following.id])
+        if server is None:
+            continue
+        winner = plays[rally.id]["winner"]
+        if winner["team_id"] is None:
+            winner.update(team_id=server, by="next_serve", confidence=0.7)
+        elif winner["team_id"] == server:
+            winner.update(by="both", confidence=0.95)
+        else:
+            winner.update(team_id=server, by="next_serve", confidence=0.4)
+    for play in plays.values():
+        play["winner"]["confidence"] = round(play["winner"]["confidence"], 2)
+
+
+def serving_team(play: dict | None) -> str | None:
+    """Team of the serve seen in the ball flight (DE: Team des gesehenen Aufschlags)."""
+    first = play["touches"][0] if play and play["touches"] else None
+    # Alone, a "serve" may be a ball rolled back between two rallies.
+    # DE: Allein kann ein „Aufschlag“ auch ein zurückgerollter Ball zwischen zwei Rallyes sein.
+    if first is None or first["kind"] != SERVE or len(play["touches"]) < 2:
+        return None
+    return first["team_id"] if play["touches"][1]["side"] != first["side"] else None
+
+
+def path(storage: Storage, video: Video) -> Path:
+    return storage.path_for(f"{video.storage_dir}/{TOUCHES_FILE}")
+
+
+def load(storage: Storage, video: Video) -> dict[str, dict]:
+    """Plays per rally id from the last stats run (DE: Aktionen je Ballwechsel-ID)."""
+    file = path(storage, video)
+    return json.loads(file.read_text()) if file.exists() else {}

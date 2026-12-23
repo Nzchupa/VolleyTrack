@@ -58,7 +58,9 @@ def player_profile(
     events = []
     for event in sorted(played, key=lambda e: (e.date or date.max, e.created_at)):
         player = stats_service.event_players(db, user, storage, event.id).get(key)
-        tagged = (actions_service.event_actions(db, user, event.id) or {}).get("players", [])
+        tagged = (actions_service.event_actions(db, user, event.id, storage) or {}).get(
+            "players", []
+        )
         actions = next(
             (p for p in tagged if p["team_id"] == team_id and p["number"] == number), None
         )

@@ -6,7 +6,7 @@ import { toast } from 'sonner'
 import type { PickedTrack } from '@/features/player/AssignForm'
 import { frameAt } from '@/features/player/overlayFrames'
 import type { PlayerControls } from '@/features/player/VideoPlayer'
-import { actionsApi, type ActionKind, type ActionTag } from '@/lib/api'
+import { actionsApi, type ActionKind, type ActionTag, type NewAction } from '@/lib/api'
 
 /** An action whose player is still to be named. */
 export interface PendingAction {
@@ -32,7 +32,7 @@ export function useActionTagging(videoId: string, fps: number, player: RefObject
     void queryClient.invalidateQueries({ queryKey: ['event-actions'] })
   }
   const create = useMutation({
-    mutationFn: (tag: Omit<ActionTag, 'id' | 'video_id'>) => actionsApi.create(videoId, tag),
+    mutationFn: (tag: NewAction) => actionsApi.create(videoId, tag),
     onSuccess: (tag) => {
       setSaved(tag)
       refresh()
@@ -47,6 +47,11 @@ export function useActionTagging(videoId: string, fps: number, player: RefObject
     },
     onError: (error) => toast.error(error.message),
   })
+
+  function copy(tag: ActionTag, kind: ActionKind) {
+    const { frame_idx, team_id, number } = tag
+    create.mutate({ frame_idx, kind, team_id, number })
+  }
 
   function finish() {
     setPending(null)
@@ -116,8 +121,11 @@ export function useActionTagging(videoId: string, fps: number, player: RefObject
       }
     },
     saved,
-    remove: remove.mutate,
-    removing: remove.isPending,
+    /** An action found by the program is right: keep it as the owner's word. */
+    confirm: (tag: ActionTag) => copy(tag, tag.kind),
+    /** Takes a tag away, or says that the program saw an action that was none. */
+    remove: (tag: ActionTag) => (tag.source === 'auto' ? copy(tag, 'none') : remove.mutate(tag.id)),
+    removing: remove.isPending || create.isPending,
   }
 }
 

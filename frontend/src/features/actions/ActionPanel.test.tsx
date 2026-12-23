@@ -58,6 +58,16 @@ describe('ActionPanel', () => {
     )
     vi.spyOn(actionsApi, 'list').mockResolvedValue([
       { id: 'in', video_id: 'v', frame_idx: 220, kind: 'block', team_id: 'a', number: 1 },
+      {
+        id: 'auto:r:0',
+        video_id: 'v',
+        frame_idx: 150,
+        kind: 'set',
+        team_id: 'b',
+        number: 9,
+        source: 'auto',
+        confidence: 0.4,
+      },
       { id: 'out', video_id: 'v', frame_idx: 900, kind: 'serve', team_id: 'b', number: null },
     ])
     vi.spyOn(actionsApi, 'create').mockImplementation(async (_, data) => ({
@@ -129,10 +139,26 @@ describe('ActionPanel', () => {
     expect(actionsApi.create).not.toHaveBeenCalled()
   })
 
+  it('confirms or takes away an action the program found', async () => {
+    const tag = '0:15 · Пас · Вони №9'
+    expect(await screen.findByText('авто, не певно')).toBeVisible()
+    click(`Підтвердити: ${tag}`)
+    const found = { frame_idx: 150, team_id: 'b', number: 9 }
+    await waitFor(() =>
+      expect(actionsApi.create).toHaveBeenCalledWith('v', { ...found, kind: 'set' }),
+    )
+    await waitFor(() => expect(screen.getByRole('button', { name: `Прибрати позначку: ${tag}` })).toBeEnabled())
+    click(`Прибрати позначку: ${tag}`)
+    await waitFor(() =>
+      expect(actionsApi.create).toHaveBeenCalledWith('v', { ...found, kind: 'none' }),
+    )
+    expect(actionsApi.remove).not.toHaveBeenCalled()
+  })
+
   it('lists the actions of the rally, all of them on request', async () => {
     expect(await screen.findByText('0:22 · Блок · Ми №1')).toBeVisible()
     expect(screen.queryByText(/Подача · Вони/)).toBeNull()
-    click('Показати всі (2)')
+    click('Показати всі (3)')
     expect(screen.getByText('1:30 · Подача · Вони')).toBeVisible()
   })
 })

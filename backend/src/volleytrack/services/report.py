@@ -61,8 +61,8 @@ BESIDE_M, BEHIND_M = 1.5, 3.0
 EVENT_KINDS = {"match": "Матч", "training": "Тренування"}
 MOVEMENT_HEAD = ["№", "у кадрі,\nхв", "дистанція,\nм", "м за\nхв", "макс.,\nкм/год",
                  "сприн-\nти", "оцінено,\n%"]  # fmt: skip
-ACTION_HEAD = ["подачі", "ейси", "при-\nйоми", "атаки", "з них\nочок", "блоки", "з них\nочок",
-               "по-\nмилки", "очки\nразом"]  # fmt: skip
+ACTION_HEAD = ["подачі", "ейси", "при-\nйоми", "паси", "за-\nхист", "атаки", "скид-\nки",
+               "з них\nочок", "блоки", "з них\nочок", "по-\nмилки", "очки\nразом"]  # fmt: skip
 
 
 def event_report_pdf(db: Session, user: User, storage: Storage, event_id: str) -> bytes | None:
@@ -71,7 +71,7 @@ def event_report_pdf(db: Session, user: User, storage: Storage, event_id: str) -
     if event is None:
         return None
     stats = stats_service.event_stats(db, user, storage, event_id) or {}
-    tagged = (actions_service.event_actions(db, user, event_id) or {}).get("players", [])
+    tagged = (actions_service.event_actions(db, user, event_id, storage) or {}).get("players", [])
     notes = notes_service.event_notes(db, user, event_id) or []
     score, rallies = stats["score"], stats["rallies"]
     teams = [
@@ -211,7 +211,7 @@ def _hints(groups: list[list[dict]], tagged: list[dict], unnumbered: int) -> lis
     if unnumbered:
         hints.append(f"Без номера і тому не в таблиці: {unnumbered}.")
     if tagged:
-        hints.append("Подачі, атаки й решта дій — позначки, поставлені вручну.")
+        hints.append("Дії гравців визначила програма; позначки, поставлені вручну, мають перевагу.")
     return hints
 
 

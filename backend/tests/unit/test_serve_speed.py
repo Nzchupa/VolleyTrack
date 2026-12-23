@@ -11,7 +11,6 @@ import pytest
 from volleytrack.cv.flight import Camera
 from volleytrack.cv.geometry import CourtMap
 from volleytrack.cv.serve_speed import DRAG_PER_M, fly, measure_serve, serve_speed
-from volleytrack.cv.touches import Ending, Person, Touch
 
 FPS = 30.0
 WIDTH = 1920.0
@@ -93,14 +92,18 @@ def test_serve_of_a_rally() -> None:
     start, speed, until_s, _ = SERVES["far float"]
     times, pixels, end = flight(camera, start, speed, until_s)
     times = times + 5.0
+    known = {"fps": 100.0, "width_px": WIDTH}
 
     def touch(kind, t_s, x_m, y_m):
-        person = Person(track=int(t_s), x_m=x_m, y_m=y_m, gap=0.1, height_px=200)
-        return Touch(t_s, np.zeros(3), np.zeros(2), person=person, kind=kind)
+        where = {"frame": round(100 * t_s), "stand_m": [x_m, y_m], "z_m": 2.5}
+        return {"kind": kind, "track_no": 3, "confidence": 0.9, **where}
+
+    def play(*touches, ending=None):
+        return {"touches": list(touches), "ending": ending}
 
     serve = touch("serve", 5.0, *start[:2])
     reception = touch("reception", 5.0 + until_s, *end[:2])
-    result = measure_serve([serve, reception], None, times, pixels, court, camera, width_px=WIDTH)
+    result = measure_serve(play(serve, reception), times, pixels, court, camera, **known)
     assert result is not None
     assert result[0] is serve
     assert result[1].speed_mps == pytest.approx(np.linalg.norm(speed), rel=0.1)
@@ -114,12 +117,17 @@ def test_serve_of_a_rally() -> None:
         if fly(np.array(start), np.array(speed), DRAG_PER_M, np.array([t]))[0, 2] < 0.105
     )
     times, pixels, end = flight(camera, start, speed, down)
-    ending = Ending("in", down, end[0], end[1], 0, True)
-    ace = measure_serve(
-        [touch("serve", 0.0, *start[:2])], ending, times, pixels, court, camera, width_px=WIDTH
-    )
+    served = touch("serve", 0.0, *start[:2])
+    ending = {"frame": round(100 * down), "x_m": end[0], "y_m": end[1]}
+    ace = measure_serve(play(served, ending=ending), times, pixels, court, camera, **known)
     assert ace is not None
     assert ace[1].speed_mps == pytest.approx(np.linalg.norm(speed), rel=0.1)
 
-    assert measure_serve([], None, times, pixels, court, camera, width_px=WIDTH) is None
-    assert measure_serve([reception], None, times, pixels, court, camera, width_px=WIDTH) is None
+    assert measure_serve(play(served), times, pixels, court, camera, **known) is None
+    assert measure_serve(play(), times, pixels, court, camera, **known) is None
+    # A dig called a serve, and one nobody was seen to hit.
+    # DE: Eine als Aufschlag benannte Abwehr und einer ohne gesehenen Schläger.
+    for change in ({"z_m": 0.4}, {"stand_m": None}):
+        odd = play({**serve, **change}, reception)
+        assert measure_serve(odd, times, pixels, court, camera, **known) is None
+    assert measure_serve(play(reception), times, pixels, court, camera, **known) is None

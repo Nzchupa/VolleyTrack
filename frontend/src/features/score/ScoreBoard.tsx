@@ -117,7 +117,9 @@ export function ScoreBoard({ eventId, videoId, fps, currentTime }: ScoreBoardPro
               {t('score.ballHint', {
                 team: byId.get(rally.ball.winner_team_id)?.name ?? '—',
               })}
-              {rally.ball.landing && ` ${t('score.ballLanding', { landing: t(`rallies.${rally.ball.landing}`) })}`}
+              {rally.ball.landing &&
+                ` ${t('score.ballLanding', { landing: t(`rallies.${rally.ball.result ?? rally.ball.landing}`) })}`}
+              {rally.ball.winner_by && ` ${t(`score.winnerBy.${rally.ball.winner_by}`)}`}
             </p>
           )}
           <details className="text-xs">

@@ -223,6 +223,8 @@ const DERIVED_QUERIES = [
   'heatmap',
   'event-stats',
   'notes',
+  'actions',
+  'event-actions',
 ]
 
 interface VideoTabProps {

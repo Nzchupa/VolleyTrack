@@ -101,6 +101,23 @@ def test_two_jumps_in_a_row_and_a_hidden_one(view) -> None:
     assert len(find_jumps(hidden, court, camera, fps=FPS)) == 1
 
 
+def test_a_track_that_breaks_in_the_air(view) -> None:
+    court, camera = view
+    rows = skeletons(camera, *jumping(0.6), noise_px=1.0)
+    whole = find_jumps(rows, court, camera, fps=FPS)[0]
+    # Landing never seen: still a jump, with a larger error (DE: Landung nie gesehen).
+    cut = [r for r in rows if r["frame_idx"] <= 128]
+    alone = find_jumps(cut, court, camera, fps=FPS)
+    assert len(alone) == 1
+    assert abs(alone[0].height_m - 0.6) < 2 * alone[0].error_m
+    assert alone[0].error_m > whole.error_m
+    # Going on as another track of the same player (DE: weiter als anderer Track).
+    parts = [{**r, "track_id": "7" if r["frame_idx"] <= 122 else "9"} for r in rows]
+    joined = find_jumps(parts, court, camera, fps=FPS, person_of={"7": "slot:A1", "9": "slot:A1"})
+    assert [j.track_id for j in joined] == ["7"]
+    assert joined[0].height_m == pytest.approx(whole.height_m, abs=0.01)
+
+
 def test_without_skeletons_there_is_nothing(view) -> None:
     court, camera = view
     assert find_jumps([], court, camera, fps=FPS) == []

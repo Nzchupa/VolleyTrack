@@ -14,15 +14,14 @@ ist der gezeigte Fehler; ein zu unsicherer Aufschlag bekommt kein Tempo.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 from scipy.optimize import least_squares
 
 from volleytrack.cv.flight import GRAVITY_MPS2, Camera
 from volleytrack.cv.geometry import COURT_LENGTH_M, COURT_WIDTH_M, NET_Y_M, CourtMap
-from volleytrack.cv.touches import BALL_RADIUS_M, SERVE, Ending, Touch
+from volleytrack.cv.touches import BALL_RADIUS_M, SERVE
 
 # Deceleration by drag = DRAG · speed²: air density · drag coefficient · area / (2 · mass),
 # with 1.2 kg/m³, 0.035 m², 0.27 kg and a coefficient around 0.25 at the speed of serves.
@@ -49,6 +48,12 @@ class ServeParams:
     contact_sigma_s: float = 0.03
     min_sightings: int = 6
     min_flight_s: float = 0.35
+    # A ball hit from below the hips is a dig, whatever it is called; and a receiver who is
+    # only a guess must not hold the flight.
+    # DE: Ein unterhalb der Hüfte gespielter Ball ist eine Abwehr, egal wie er heißt; ein nur
+    # geratener Annahmespieler darf den Flug nicht festhalten.
+    lowest_contact_m: float = 1.0
+    min_receiver_confidence: float = 0.6
     speed_range_mps: tuple[float, float] = (7.0, 38.0)
     max_error_share: float = 0.15
     max_misfit: float = 2.5  # typical distance from the sightings, in units of the noise
@@ -176,45 +181,52 @@ def serve_speed(
 
 
 def measure_serve(
-    touches: Sequence[Touch],
-    ending: Ending | None,
+    play: dict,
     times_s: np.ndarray,
     pixels: np.ndarray,
     court: CourtMap,
     camera: Camera,
     *,
+    fps: float,
     width_px: float,
-) -> tuple[Touch, ServeSpeed] | None:
-    """The serve of one rally with its speed, from the touches found in it (``touches.py``).
+) -> tuple[dict, ServeSpeed] | None:
+    """The serve of one rally with its speed, from the actions found in it (SPEC §5.8b).
 
-    None without a serve, without anything that says where it came down, or when the speed
-    stays too uncertain. ``pixels`` are as seen, not straightened.
-    DE: Der Aufschlag eines Ballwechsels mit Tempo, aus den gefundenen Berührungen. None ohne
-    Aufschlag, ohne bekanntes Ziel oder bei zu unsicherem Tempo.
+    ``play`` holds ``touches`` and ``ending`` as kept in ``touches.json``. None without a
+    serve, without anything that says where it came down, or when the speed stays too
+    uncertain. ``pixels`` are as seen, not straightened.
+    DE: Der Aufschlag eines Ballwechsels mit Tempo, aus den Aktionen in ``touches.json``. None
+    ohne Aufschlag, ohne bekanntes Ziel oder bei zu unsicherem Tempo.
     """
-    at = next((k for k, touch in enumerate(touches) if touch.kind == SERVE), None)
-    if at is None or touches[at].person is None:
+    touches, ending = play["touches"], play["ending"]
+    at = next((k for k, touch in enumerate(touches) if touch["kind"] == SERVE), None)
+    if at is None:
         return None
-    serve = touches[at]
-    side = int(serve.person.y_m >= NET_Y_M)
-    if at + 1 < len(touches):
-        arrival_s, receiver = touches[at + 1].t_s, touches[at + 1].person
-        target = (receiver.x_m, receiver.y_m) if receiver is not None else None
-        height = None
-    elif ending is not None:
-        arrival_s, target, height = ending.t_s, (ending.x_m, ending.y_m), (BALL_RADIUS_M, 0.1)
+    serve, params = touches[at], ServeParams()
+    # The moment of a serve is only sure next to a person who hit it.
+    # DE: Der Moment des Aufschlags ist nur neben einer Person sicher, die ihn schlug.
+    if serve["stand_m"] is None or serve["z_m"] < params.lowest_contact_m:
+        return None
+    target = touches[at + 1] if at + 1 < len(touches) else ending
+    if target is None:
+        return None
+    if target is ending:
+        params = replace(params, receive_z_m=(BALL_RADIUS_M, 0.1))
+        end_m = (target["x_m"], target["y_m"])
     else:
-        return None
+        end_m = (
+            target["stand_m"] if target["confidence"] >= params.min_receiver_confidence else None
+        )
     found = serve_speed(
         np.asarray(times_s, dtype=np.float64),
         court.straighten(pixels),
         camera,
         width_px=width_px,
-        contact_s=serve.t_s,
-        arrival_s=arrival_s,
-        side=side,
-        server_m=(serve.person.x_m, serve.person.y_m),
-        receiver_m=target,
-        params=ServeParams(receive_z_m=height) if height else None,
+        contact_s=serve["frame"] / fps,
+        arrival_s=target["frame"] / fps,
+        side=int(serve["stand_m"][1] >= NET_Y_M),
+        server_m=serve["stand_m"],
+        receiver_m=end_m,
+        params=params,
     )
     return (serve, found) if found is not None else None

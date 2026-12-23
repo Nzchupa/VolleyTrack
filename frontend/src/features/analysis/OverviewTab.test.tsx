@@ -76,7 +76,7 @@ it('shows score, best own player and what is still missing', async () => {
         errors: 0,
       },
     ] as PlayerActions[],
-    unknown_points: 0,
+    unknown_points: 0, auto: 0,
   })
   const showPlayer = vi.fn()
   const openRallies = vi.fn()
