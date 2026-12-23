@@ -78,7 +78,7 @@ action_tags    id, owner_id, video_id, frame_idx INT, team_id, number INT NULL,
                kind ('serve'|'reception'|'set'|'attack'|'tip'|'block'|'dig'|'over'|'ace'|'error'
                |'none')   (D48, D54, §5.9a)
 rally_reviews  id, owner_id, video_id, rally_id UNIQUE, verdict ('point'|'no_point'|'not_rally'),
-               actions_checked BOOL, found JSON, tag_ids JSON, created_at, updated_at   (D55, §5.9d)
+               actions_checked BOOL, found JSON, tag_ids JSON, created_at, updated_at   (D57, §5.9g)
 settings       owner_id, key, value JSON, PK(owner_id, key)
 notes          id, owner_id, video_id, frame_idx INT, text, created_at, updated_at
 ```
@@ -568,7 +568,7 @@ also when several of their tracks overlap; max speed and sprints within unbroken
 - A note = moment and text (up to 500 characters) on a video. Rally of a note: as for tags (§5.9a), worked
   out on read. Notes hold no names: players are written by number (hint under the field).
 
-### 5.9d Doubtful rallies and the owner's answers (D55)
+### 5.9g Doubtful rallies and the owner's answers (D57)
 - A rally is doubtful, worked out on every read, when its point winner was not entered by hand and
   - `no_winner`: there is none; `conflict`: the next serve contradicts the landing (§5.8b); `winner`: the
     winner's confidence is below 0.7 (videos processed before §5.8b always);
@@ -690,7 +690,7 @@ GET               /events/{id}/notes         notes of all videos with their rall
 GET/POST          /events/{id}/reels         {rally_ids, note_ids, captions, overlay, …} (§5.12a)
 GET               /teams/{id}/numbers/{n}/profile   one player over all events (§5.10a)
 GET               /events/{id}/actions       ?set_no=&rally_id=  actions per player (§5.9a), `auto` = found ones
-GET               /events/{id}/review        doubtful rallies with reasons, number of reviewed ones (§5.9d)
+GET               /events/{id}/review        doubtful rallies with reasons, number of reviewed ones (§5.9g)
 GET               /events/{id}/export.xlsx
 GET               /events/{id}/report.pdf    (§5.11a)
 POST              /demo                      the demo event, made on the first call (§5.14)
@@ -737,7 +737,7 @@ POST   /track-edits/{id}/undo
 GET/POST          /videos/{id}/rallies
 PATCH/DELETE      /rallies/{id}             PATCH also: point_team_id, serving_team_id, set_start
                                              (explicit null clears; §5.8a)
-PUT/DELETE        /rallies/{id}/review       {verdict, point_team_id?, actions_checked?} / take back (§5.9d)
+PUT/DELETE        /rallies/{id}/review       {verdict, point_team_id?, actions_checked?} / take back (§5.9g)
 
 GET    /players/{id}/stats                   ?event_ids=
 GET    /compare                              ?team_id=&event_ids=
@@ -827,7 +827,7 @@ Tabs:
   key; per-rally scrubber.
 - **Розіграші** — list of all the event's rallies in video order, under a heading per set (no., start, duration, serving team,
   score, point winner buttons) with the set score above; click → mini-court replay. **Перевірити** shows the
-  doubtful rallies only (§5.9d), one after the other: the rally plays, stops at its end, and one click on a
+  doubtful rallies only (§5.9g), one after the other: the rally plays, stops at its end, and one click on a
   team (keys Q, W) saves the point and starts the next. "Усе правильно" (Enter) also confirms the actions
   listed below, which can be corrected first as under the video. Also: nobody's point, not a rally, skip
   (S), replay (R), take back the last answer.

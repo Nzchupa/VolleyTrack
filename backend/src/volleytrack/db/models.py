@@ -339,7 +339,7 @@ class ActionTag(Base, TimestampMixin):
 
 
 class RallyReview(Base, TimestampMixin):
-    """The owner's answer on a rally, next to what the program had seen (SPEC §5.9d).
+    """The owner's answer on a rally, next to what the program had seen (SPEC §5.9g).
 
     The truth itself lives where it always does: point winner on the rally, actions as tags.
     This row says that a rally was looked at and keeps the program's own version, which every

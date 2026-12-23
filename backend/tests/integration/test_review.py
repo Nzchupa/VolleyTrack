@@ -1,4 +1,4 @@
-"""Doubtful rallies: which are asked, what an answer changes, taking it back (SPEC §5.9d).
+"""Doubtful rallies: which are asked, what an answer changes, taking it back (SPEC §5.9g).
 
 DE: Unsichere Ballwechsel: welche gefragt werden, was eine Antwort ändert, Zurücknehmen.
 """
@@ -22,6 +22,7 @@ def _touch(frame, kind, team_id, number=5, confidence=0.9) -> dict:
     return {
         "frame": frame, "kind": kind, "team_id": team_id, "number": number,
         "confidence": confidence, "x_m": 4.0, "y_m": 8.0, "z_m": 2.5, "speed_mps": 15.0,
+        "side": 0,
     }  # fmt: skip
 
 
@@ -132,7 +133,7 @@ def test_all_right_keeps_the_actions_with_their_place(api, match) -> None:
     )
     _answer(api, rally, verdict="point", point_team_id=match.ours, actions_checked=True)
     kept = [
-        ("serve", 3, "manual", 4.0), ("none", 1, "manual", None), ("attack", 7, "manual", 4.0),
+        ("serve", 3, "manual", 4.0), ("none", 1, "manual", 4.0), ("attack", 7, "manual", 4.0),
     ]  # fmt: skip
     assert _actions(api, match, rally) == kept
     # Another run sees one touch more: the confirmed list does not grow.

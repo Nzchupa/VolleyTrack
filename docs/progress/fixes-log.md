@@ -740,7 +740,7 @@ person), with the nine-frame ball network and the skeletons of `yolo11s-pose`:
 ## Doubtful rallies, one click each 2026-12-23
 
 - "Розіграші" says how many rallies the program is not sure about; "Перевірити" plays only those, one after
-  the other. A click on a team (or Q, W) saves the point, "Усе правильно" (Enter) also the actions (D55, SPEC §5.9d).
+  the other. A click on a team (or Q, W) saves the point, "Усе правильно" (Enter) also the actions (D57, SPEC §5.9g).
 - New table `rally_reviews` (migration `b9c0d1e2f3a4`): the program's own version next to each answer, so that
   the answers can be used for training and measuring later. No training step exists yet.
 - A tag that replaces a found action of the same team now takes over its place and speed.

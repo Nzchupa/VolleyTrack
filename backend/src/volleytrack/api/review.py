@@ -1,4 +1,4 @@
-"""Endpoints for checking doubtful rallies (SPEC §5.9d, §6).
+"""Endpoints for checking doubtful rallies (SPEC §5.9g, §6).
 
 DE: Endpunkte zum Prüfen unsicherer Ballwechsel.
 """

@@ -144,6 +144,7 @@ def test_old_and_foreign_and_broken_files(empty_app: App, tmp_path) -> None:
     # Made before the last migration: updated while restoring.
     # DE: Vor der letzten Migration entstanden: wird beim Wiederherstellen aktualisiert.
     old = upload(
+        "DROP TABLE rally_reviews;"
         "DROP TABLE notes;"
         "DROP TABLE action_tags;"
         "ALTER TABLE videos DROP COLUMN side_switches;"

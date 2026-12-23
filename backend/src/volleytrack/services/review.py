@@ -1,4 +1,4 @@
-"""Rallies the program is not sure about, and the owner's answers (SPEC §5.9d).
+"""Rallies the program is not sure about, and the owner's answers (SPEC §5.9g).
 
 Only a few rallies of a match deserve a second look. The doubt is worked out on every read from
 the point winner and the action that brought the point; one answer settles a rally. Answers go
@@ -62,9 +62,8 @@ def event_review(db: Session, user: User, storage: Storage, event_id: str) -> di
         return out
     videos = {v.id: v for v in videos_repo.list_videos(db, user.id, event_id)}
     plays = {video_id: plays_service.load(storage, v) for video_id, v in videos.items()}
-    by_rally: dict[str | None, list[actions_service.Action]] = {}
-    for action in actions_service.played_actions(db, user, storage, score):
-        by_rally.setdefault(action.rally_id, []).append(action)
+    played = actions_service.played_actions(db, user, event_id, storage)
+    by_rally = played.by_rally if played else {}
     reviewed = set(
         db.scalars(
             select(RallyReview.rally_id).where(

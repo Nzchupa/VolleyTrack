@@ -651,7 +651,7 @@ export const ralliesApi = {
   remove: (rallyId: string) => request<void>(`/rallies/${rallyId}`, { method: 'DELETE' }),
 }
 
-/** Why the program asks about a rally (SPEC §5.9d). */
+/** Why the program asks about a rally (SPEC §5.9g). */
 export type DoubtReason = 'no_winner' | 'conflict' | 'winner' | 'action'
 
 export interface DoubtfulRally {

@@ -15,7 +15,7 @@ bestimmt; verschobene Grenzen und korrigierte Punkte zählen sofort.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Literal, get_args
 
 from sqlalchemy import select
@@ -78,8 +78,9 @@ COUNTED_AS = {
     "block": ("blocks",),
     "error": ("errors",),
 }
-PLACE = ("side", "x_m", "y_m", "z_m", "speed_mps")
 WINNING = {"attack": "attack_points", "tip": "attack_points", "block": "block_points"}
+# What only the program knows about a touch (DE: was nur das Programm über eine Berührung weiß).
+SEEN = ("x_m", "y_m", "z_m", "speed_mps", "side")
 # After the winning hit the other side may still have touched the ball, once and in vain.
 # DE: Nach dem Punktschlag darf die andere Seite den Ball noch einmal vergeblich berühren.
 IN_VAIN = ("reception", "dig", "block")
@@ -100,11 +101,11 @@ class Action:
     rally_id: str | None = None
     # Where the ball was touched, in metres, and how fast it left.
     # DE: Wo der Ball berührt wurde, in Metern, und wie schnell er wegflog.
-    side: int | None = None
     x_m: float | None = None
     y_m: float | None = None
     z_m: float | None = None
     speed_mps: float | None = None
+    side: int | None = None  # half the team played on (0: y < 9 m)
 
 
 def list_actions(
@@ -137,7 +138,7 @@ def list_actions(
 
 
 def checked_rallies(db: Session, user: User, video_ids: Sequence[str]) -> set[str]:
-    """Rallies whose list of actions the owner has confirmed as a whole (SPEC §5.9d).
+    """Rallies whose list of actions the owner has confirmed as a whole (SPEC §5.9g).
 
     DE: Ballwechsel, deren Aktionsliste der Besitzer als Ganzes bestätigt hat.
     """
@@ -176,7 +177,7 @@ def _actions(
                 rally_id=rally["id"] if rally else None,
             )
         )
-    served = {a.rally_id for a in out if a.kind in SERVES}
+    served = {a.rally_id: a for a in out if a.kind in SERVES}
     tagged = list(out)
     plays = plays_service.load(storage, video) if storage is not None else {}
     for rally in rallies:
@@ -186,6 +187,9 @@ def _actions(
             # DE: Die Datei kann ein seither gelöschtes oder geändertes Team nennen.
             if touch["team_id"] is None or touch["team_id"] not in teams:
                 continue
+            if touch["kind"] in SERVES and rally["id"] in served:
+                _take_over(served[rally["id"]], touch)
+                continue
             found.append(
                 Action(
                     id=f"auto:{rally['id']}:{index}",
@@ -194,8 +198,8 @@ def _actions(
                     source="auto",
                     rally_id=rally["id"],
                     **{
-                        key: touch.get(key)
-                        for key in ("kind", "team_id", "number", "confidence") + PLACE
+                        key: touch[key]
+                        for key in ("kind", "team_id", "number", "confidence", *SEEN)
                     },
                 )
             )
@@ -209,16 +213,14 @@ def _actions(
                     and (_kind(a), a.team_id) == (_kind(tag), tag.team_id)
                 ]
                 same = late[-1:]
-            if not same and tag.kind in SERVES and tag.rally_id == rally["id"]:
-                same = [a for a in found if a.kind in SERVES]
-            if same and tag.kind != "none":
-                _take_over(tag, min(same, key=lambda a: abs(a.frame_idx - tag.frame_idx)))
+            if same:
+                closest = min(same, key=lambda a: abs(tag.frame_idx - a.frame_idx))
+                _take_over(tag, asdict(closest))
             found = [a for a in found if a not in same]
         # A confirmed list is complete: what a later run finds on top is not added.
         # DE: Eine bestätigte Liste ist vollständig; spätere Funde kommen nicht dazu.
-        if rally["id"] in checked:
-            continue
-        out.extend(a for a in found if a.kind not in SERVES or rally["id"] not in served)
+        if rally["id"] not in checked:
+            out.extend(found)
     out.sort(key=lambda a: a.frame_idx)
     winners = {r["id"]: r["point_team_id"] for r in rallies}
     by_rally: dict[str | None, list[Action]] = {}
@@ -232,16 +234,15 @@ def _actions(
     return out
 
 
-def _take_over(tag: Action, found: Action) -> None:
-    """The owner names the touch; where the ball was is still the program's to say.
+def _take_over(tag: Action, found: dict) -> None:
+    """A tag says what happened, the found touch it replaces where: a confirmed action keeps it.
 
-    Not across teams: there the program looked at another side of the net.
-    DE: Der Besitzer benennt die Berührung; den Ort kennt weiter das Programm. Nicht über
-    Teams hinweg: dann schaute das Programm auf die andere Netzseite.
+    DE: Die Markierung sagt, was geschah, der ersetzte Fund, wo: eine bestätigte Aktion behält
+    ihren Ort.
     """
-    if tag.team_id == found.team_id:
-        for key in PLACE:
-            setattr(tag, key, getattr(found, key))
+    if tag.x_m is None and tag.team_id == found["team_id"]:
+        for key in SEEN:
+            setattr(tag, key, found[key])
 
 
 def _kind(action: Action) -> str:
@@ -328,6 +329,45 @@ def rally_at(rallies: Sequence[dict], frame_idx: int, slack_frames: float) -> di
     return closest if closest is not None and away(closest) <= slack_frames else None
 
 
+@dataclass
+class Played:
+    """All actions of an event with what the score knows (DE: alle Aktionen mit Spielstand)."""
+
+    teams: tuple[str | None, str | None]
+    videos: list[Video]
+    actions: list[Action]
+    rallies: dict[str, dict]  # id → rally of the score (number of its set, winner)
+    by_rally: dict[str, list[Action]]
+
+
+def played_actions(
+    db: Session, user: User, event_id: str, storage: Storage | None
+) -> Played | None:
+    score = score_service.event_score(db, user, event_id)
+    if score is None:
+        return None
+    videos = videos_repo.list_videos(db, user.id, event_id)
+    rallies: dict[str, list[dict]] = {video.id: [] for video in videos}
+    for rally in score["rallies"]:
+        rallies[rally["video_id"]].append(rally)
+    tags: dict[str, list[ActionTag]] = {video.id: [] for video in videos}
+    for tag in _tags(db, user, list(rallies)):
+        tags[tag.video_id].append(tag)
+    teams = (score["team_a_id"], score["team_b_id"])
+    checked = checked_rallies(db, user, list(rallies))
+    actions = [
+        action
+        for video in videos
+        for action in _actions(tags[video.id], storage, video, rallies[video.id], teams, checked)
+    ]
+    by_rally: dict[str, list[Action]] = {}
+    for action in actions:
+        if action.rally_id is not None:
+            by_rally.setdefault(action.rally_id, []).append(action)
+    rally_of = {rally["id"]: rally for own in rallies.values() for rally in own}
+    return Played(teams, videos, actions, rally_of, by_rally)
+
+
 def event_actions(
     db: Session,
     user: User,
@@ -347,16 +387,10 @@ def event_actions(
     ein Ass immer. ``unknown_points``: Ballwechsel mit Angriff oder Block am Ende ohne
     Gewinner. ``auto``: Aktionen, die niemand geprüft hat.
     """
-    score = score_service.event_score(db, user, event_id)
-    if score is None:
+    played = played_actions(db, user, event_id, storage)
+    if played is None:
         return None
-    teams = (score["team_a_id"], score["team_b_id"])
-    actions = played_actions(db, user, storage, score)
-    rally_of = {rally["id"]: rally for rally in score["rallies"]}
-    by_rally: dict[str, list[Action]] = {}
-    for action in actions:
-        if action.rally_id is not None:
-            by_rally.setdefault(action.rally_id, []).append(action)
+    rally_of = played.rallies
 
     def wanted(rally: dict | None) -> bool:
         if set_no is not None and (rally is None or rally["set_no"] != set_no):
@@ -365,7 +399,7 @@ def event_actions(
 
     players: dict[tuple[str, int | None], dict] = {}
     auto = 0
-    for action in actions:
+    for action in played.actions:
         if action.kind == "none" or not wanted(rally_of.get(action.rally_id or "")):
             continue
         auto += action.source == "auto"
@@ -376,7 +410,7 @@ def event_actions(
         for name in COUNTED_AS[action.kind]:
             row[name] += 1
     unknown_points = 0
-    for key, mine in by_rally.items():
+    for key, mine in played.by_rally.items():
         rally = rally_of[key]
         hit = winning_hit(mine, rally["point_team_id"]) if wanted(rally) else None
         if hit is None or hit.kind not in WINNING:
@@ -389,7 +423,7 @@ def event_actions(
         row = players[(hit.team_id, hit.number)]
         row[WINNING[hit.kind]] += 1
         row["points"] += 1
-    order = {team_id: i for i, team_id in enumerate(teams)}
+    order = {team_id: i for i, team_id in enumerate(played.teams)}
     return {
         "event_id": event_id,
         "players": sorted(
@@ -404,27 +438,6 @@ def event_actions(
         "unknown_points": unknown_points,
         "auto": auto,
     }
-
-
-def played_actions(db: Session, user: User, storage: Storage | None, score: dict) -> list[Action]:
-    """All actions of an event whose ``event_score`` is given, video by video.
-
-    DE: Alle Aktionen eines Events, dessen ``event_score`` gegeben ist, Video für Video.
-    """
-    videos = videos_repo.list_videos(db, user.id, score["event_id"])
-    rallies: dict[str, list[dict]] = {video.id: [] for video in videos}
-    for rally in score["rallies"]:
-        rallies[rally["video_id"]].append(rally)
-    tags: dict[str, list[ActionTag]] = {video.id: [] for video in videos}
-    for tag in _tags(db, user, list(rallies)):
-        tags[tag.video_id].append(tag)
-    teams = (score["team_a_id"], score["team_b_id"])
-    checked = checked_rallies(db, user, list(rallies))
-    return [
-        action
-        for video in videos
-        for action in _actions(tags[video.id], storage, video, rallies[video.id], teams, checked)
-    ]
 
 
 def _fps(video: Video) -> float:

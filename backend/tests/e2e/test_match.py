@@ -286,8 +286,10 @@ def test_tagged_actions(match: App, footage: Footage, monkeypatch) -> None:
     # DE: Die Markierungen überstehen Korrekturen und eine neue Verarbeitung.
     def tagged() -> list[dict]:
         found = match.get(f"/videos/{video}/actions")
-        # A new processing gives the rallies new ids (DE: neue IDs der Ballwechsel).
-        return [a | {"rally_id": None} for a in found if a["source"] == "manual"]
+        # A new processing gives the rallies new ids and finds the ball's places anew.
+        # DE: Neue Verarbeitung: neue IDs der Ballwechsel, Orte des Balls neu gefunden.
+        derived = ("rally_id", "x_m", "y_m", "z_m", "speed_mps", "side")
+        return [a | dict.fromkeys(derived) for a in found if a["source"] == "manual"]
 
     tags = tagged()
     for track in match.get(f"/videos/{video}/tracks")[:3]:
