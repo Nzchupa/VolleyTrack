@@ -135,11 +135,12 @@ with the same boxes and labels as in the app.
       Savitzky–Golay smoothing → `ball_track.parquet` (derived).
 - [x] Worker job `ball` (detect → ball → track → postprocess → stats) with progress; "Знайти м'яч"
       for already processed videos; `vt ball` CLI; `scripts/train-ball.py` for fine-tuning.
+- [x] Nine-frame volleyball network instead of stock YOLO, trained further on the owner's hall without
+      labelling by hand (D53, numbers in docs/BALL.md §1).
 - [x] Rally hints: auto rally bounds moved to serve toss / landing; landing point, in/out, winner hint
       per rally in `ball_hints.json` and the rallies API.
 - [x] Player draws the ball with a short trail; Розіграші tab shows the point hint.
-- [ ] Owner: measure ball recall and fps on own GoPro videos with stock weights; if recall < ~60 %,
-      fine-tune on a public dataset (docs/BALL.md) and record numbers here.
+- [ ] Owner: run "Знайти м'яч" on a whole match and record the fps on the laptop here.
 **Accept:** on an owner video the ball marker follows the ball in most of the rally, and most rally
 ends get a landing side.
 
@@ -206,6 +207,6 @@ clip and finds nearly all of its players; every rally of the clip still has its 
 
 ## v3 — later
 
-TrackNet-style ball model (if YOLO ball is not enough), ball height/3D, action recognition (serve/attack/block), automatic
+ball height/3D, action recognition (serve/attack/block), automatic
 court-line calibration, continuous moving-camera compensation, pose (jump count), desktop app (Tauri)
 with ONNX Runtime, mobile apps.

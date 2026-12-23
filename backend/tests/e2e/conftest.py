@@ -47,7 +47,7 @@ def environment() -> Iterator[pytest.MonkeyPatch]:
     with pytest.MonkeyPatch.context() as patch:
         for module in (processor_module, eco):
             patch.setattr(module, "UltralyticsDetector", sm.PixelDetector)
-        patch.setattr(ball_cv, "UltralyticsBallDetector", sm.PixelBallDetector)
+        patch.setattr(ball_cv, "make_ball_detector", sm.PixelBallDetector)
         patch.setenv("PLAYER_LOOKS", "false")
         yield patch
 

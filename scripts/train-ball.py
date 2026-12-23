@@ -1,50 +1,309 @@
-"""Fine-tune a YOLO ball detector on a volleyball dataset (runs on the owner's GPU).
+"""Train the ball network on videos of your own hall, without labelling by hand (D53).
 
-Usage (from backend/):
-    uv run python ../scripts/train-ball.py path/to/data.yaml --model yolo11s.pt --epochs 80
+Usage (from backend/; the teacher models come from a clone of
+https://github.com/asigatchov/fast-volleyball-tracking-inference, MIT):
+    uv run --extra gpu --with onnxruntime python ../scripts/train-ball.py \
+        ~/fast-volleyball-tracking-inference/models ~/ball-work clip1.mp4 clip2.mp4 ...
 
-``data.yaml`` is a YOLO-format dataset with one class (the ball), e.g. exported from
-Roboflow Universe in "YOLOv11" format, or frames from your own videos labelled there.
-Check the dataset licence before training (CC BY 4.0 is fine, NC/ND is not for AGPL).
-The best weights end up in runs/ball/<name>/weights/best.pt; copy them to
-data/models/ball.pt and set BALL_MODEL=data/models/ball.pt in .env.
-DE: Feintuning eines YOLO-Balldetektors auf einem Volleyball-Datensatz (lokale GPU).
+Four published networks look at every clip. Where at least two of them see a ball at the same
+spot and the spots form a flight, the frame becomes a training example; places where they
+disagree are left out. The bundled network then learns from these examples. Clips of about a
+minute with rallies are best; keep one clip out and compare the old and new weights on it.
+The result is ``<work>/ball.npz``: put its path into ``BALL_MODEL`` in ``.env``.
+Nothing leaves the computer.
+DE: Das Ballnetz auf Videos der eigenen Halle trainieren, ohne Handlabels. Vier veröffentlichte
+Netze sehen jeden Clip an. Wo mindestens zwei am selben Ort einen Ball sehen und die Orte einen
+Flug bilden, entsteht ein Trainingsbeispiel; strittige Stellen bleiben außen vor.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
+import random
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from pathlib import Path
+
+import cv2
+import numpy as np
+import torch
+import torch.nn.functional as F
+
+from volleytrack.cv.ball import build_ball_track
+from volleytrack.cv.ball_net import (
+    CELL,
+    CLIP,
+    INPUT_H,
+    INPUT_W,
+    BallNet,
+    load_ball_net,
+    save_ball_net,
+)
+
+# name → (file, input size, colour); all give a grid of ball-in-cell, x, y per frame.
+# DE: Name → (Datei, Eingabegröße, Farbe); alle liefern ein Raster je Frame.
+TEACHERS = {
+    "ravel11": ("RAVEL-VB-011-9f.onnx", (1024, 576), False),
+    "ravel12": ("RAVEL-VB-012-9f.onnx", (640, 360), True),
+    "grid2": ("VballNetGridV2b_seq9_grayscale_20260909_001145.onnx", (768, 432), False),
+    "grid3": ("VballNetGridV3_seq9_grayscale_20260908_225156.onnx", (1024, 576), False),
+}
+WIDTH, HEIGHT = 1920, 1080  # the scale labels are compared in, whatever the video has
+SAME_SPOT_PX = 20
+CROP_W, CROP_H = 640, 384  # training on crops costs a third of whole pictures
+MAX_FPS = 30  # the proxy never has more
+
+Peak = tuple[float, float, float]  # x, y (0..1), confidence
+
+
+@dataclass
+class LabelledClip:
+    grey: np.ndarray  # (N, 576, 1024) uint8
+    ball: np.ndarray  # (N, 2) x, y in 0..1; NaN = no sure label
+    unsure: list[list[tuple[float, float, int]]]  # per frame: x, y, radius in cells
+
+
+def read_clip(path: Path) -> tuple[np.ndarray, np.ndarray, float]:
+    """Grey network frames, small colour frames and the frame rate after thinning to ≤ 30."""
+    video = cv2.VideoCapture(str(path))
+    fps = video.get(cv2.CAP_PROP_FPS)
+    if not video.isOpened() or fps <= 0:
+        raise SystemExit(f"cannot open {path}")
+    step = max(1, round(fps / MAX_FPS))
+    grey, colour, index = [], [], 0
+    while video.grab():
+        if index % step == 0:
+            _, frame = video.retrieve()
+            picture = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+            grey.append(cv2.resize(picture, (INPUT_W, INPUT_H), interpolation=cv2.INTER_AREA))
+            small = cv2.resize(frame, TEACHERS["ravel12"][1], interpolation=cv2.INTER_AREA)
+            colour.append(small[:, :, ::-1])
+        index += 1
+    if len(grey) < CLIP:
+        raise SystemExit(f"{path} is too short")
+    return np.stack(grey), np.stack(colour), fps / step
+
+
+def peaks(grid: np.ndarray, conf: float = 0.1) -> list[Peak]:
+    sure = grid[0]
+    rows, cols = np.nonzero((sure > conf) & (sure == cv2.dilate(sure, np.ones((3, 3)))))
+    height, width = sure.shape
+    return [
+        (float((c + grid[1, r, c]) / width), float((r + grid[2, r, c]) / height), float(sure[r, c]))
+        for r, c in zip(rows, cols, strict=True)
+    ]
+
+
+def ask_teachers(models: Path, grey: np.ndarray, colour: np.ndarray) -> list[dict[str, list[Peak]]]:
+    """Per frame: teacher → balls it sees (DE: je Frame: Netz → gesehene Bälle)."""
+    import onnxruntime as ort
+
+    seen: list[dict[str, list[Peak]]] = [{} for _ in grey]
+    for name, (file, size, in_colour) in TEACHERS.items():
+        session = ort.InferenceSession(str(models / file), providers=["CPUExecutionProvider"])
+        ravel = name.startswith("ravel")
+        for first in range(0, len(grey), CLIP):
+            first = min(first, len(grey) - CLIP)
+            frames = (colour if in_colour else grey)[first : first + CLIP]
+            if frames.shape[2:0:-1] != size:
+                frames = [cv2.resize(f, size, interpolation=cv2.INTER_AREA) for f in frames]
+            clip = np.stack(frames).astype(np.float32) / 255
+            if in_colour:
+                clip = clip.transpose(0, 3, 1, 2)
+            elif ravel:
+                clip = clip[:, None]
+            wanted = ["ball_grid"] if ravel else None
+            out = session.run(wanted, {session.get_inputs()[0].name: clip[None]})[0][0]
+            for k, grid in enumerate(out.reshape(CLIP, -1, *out.shape[-2:])):
+                seen[first + k][name] = peaks(grid)
+    return seen
+
+
+def spots(seen: dict[str, list[Peak]], conf: float = 0.15) -> list[tuple[float, float, int, float]]:
+    """Places several teachers may agree on: x, y (1920 px scale), votes, mean confidence."""
+    groups: list[tuple[float, float, dict[str, float]]] = []
+    for name, found in seen.items():
+        for x, y, sure in found:
+            if sure < conf:
+                continue
+            x_px, y_px = x * WIDTH, y * HEIGHT
+            for gx, gy, votes in groups:
+                if np.hypot(gx - x_px, gy - y_px) < SAME_SPOT_PX:
+                    votes[name] = max(sure, votes.get(name, 0.0))
+                    break
+            else:
+                groups.append((x_px, y_px, {name: sure}))
+    return [(x, y, len(v), sum(v.values()) / len(TEACHERS)) for x, y, v in groups]
+
+
+def label(grey: np.ndarray, seen: list[dict[str, list[Peak]]], fps: float) -> LabelledClip:
+    agreed = [[s for s in spots(frame) if s[2] >= 2] for frame in seen]
+    rows = [
+        {"frame_idx": k, "t_s": k / fps, "conf": conf}
+        | {"x1": x - 10, "y1": y - 10, "x2": x + 10, "y2": y + 10}
+        for k, found in enumerate(agreed)
+        for x, y, _, conf in found
+    ]
+    track = {r["frame_idx"]: r for r in build_ball_track(rows, fps=fps, width_px=WIDTH)}
+    ball = np.full((len(grey), 2), np.nan)
+    unsure: list[list[tuple[float, float, int]]] = [[] for _ in grey]
+    for k, found in enumerate(agreed):
+        point, best = track.get(k), None
+        if point is not None:
+            near = [
+                s
+                for s in found
+                if np.hypot(s[0] - point["x_px"], s[1] - point["y_px"]) < 1.5 * SAME_SPOT_PX
+                and (s[2] >= 3 or s[3] >= 0.3)
+            ]
+            if near:
+                best = max(near, key=lambda s: s[2:])
+                ball[k] = best[0] / WIDTH, best[1] / HEIGHT
+            else:
+                unsure[k].append((point["x_px"] / WIDTH, point["y_px"] / HEIGHT, 3))
+        unsure[k] += [(s[0] / WIDTH, s[1] / HEIGHT, 1) for s in found if s is not best]
+    return LabelledClip(grey, ball, unsure)
+
+
+def example(clips: list[LabelledClip]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """A random zoomed, mirrored, brighter or darker crop: frames, targets, weights.
+
+    DE: Zufälliger Ausschnitt (Zoom, Spiegelung, Helligkeit): Frames, Ziele, Gewichte.
+    """
+    clip = random.choice(clips)
+    for _ in range(30):
+        first = random.randrange(len(clip.grey) - CLIP + 1)
+        known = ~np.isnan(clip.ball[first : first + CLIP, 0])
+        if known.sum() >= 4 or random.random() < 0.15:
+            break
+    zoom, mirror = random.uniform(0.75, 1.45), random.random() < 0.5
+    width, height = INPUT_W * zoom, INPUT_H * zoom
+    balls = clip.ball[first : first + CLIP][known]
+    if len(balls) and random.random() < 0.85:
+        x, y = random.choice(list(balls))
+        left = x * width - random.uniform(0.1, 0.9) * CROP_W
+        top = y * height - random.uniform(0.1, 0.9) * CROP_H
+    else:
+        left, top = random.uniform(0, width - CROP_W), random.uniform(0, height - CROP_H)
+    left = min(max(left, 0), width - CROP_W)
+    top = min(max(top, 0), height - CROP_H)
+    move = np.array([[zoom, 0, -left], [0, zoom, -top]], np.float32)
+    gain, offset = random.uniform(0.7, 1.35), random.uniform(-20, 20)
+    frames = np.stack(
+        [
+            cv2.warpAffine(np.asarray(f), move, (CROP_W, CROP_H))
+            for f in clip.grey[first : first + CLIP]
+        ]
+    )
+    frames = np.clip(frames.astype(np.float32) * gain + offset, 0, 255) / 255
+    if mirror:
+        frames = frames[:, :, ::-1]
+
+    cols, rows = CROP_W // CELL, CROP_H // CELL
+    target = np.zeros((CLIP, 3, rows, cols), np.float32)
+    weight = np.ones((CLIP, rows, cols), np.float32)
+
+    def to_cells(x: float, y: float) -> tuple[float, float]:
+        cx = (x * width - left) / CELL
+        return (cols - cx if mirror else cx), (y * height - top) / CELL
+
+    for k in range(CLIP):
+        for x, y, radius in clip.unsure[first + k]:
+            cx, cy = (int(np.floor(v)) for v in to_cells(x, y))
+            weight[
+                k,
+                max(0, cy - radius) : max(0, cy + radius + 1),
+                max(0, cx - radius) : max(0, cx + radius + 1),
+            ] = 0
+        if not np.isnan(clip.ball[first + k, 0]):
+            cx, cy = to_cells(*clip.ball[first + k])
+            if 0 <= cx < cols and 0 <= cy < rows:
+                target[k, :, int(cy), int(cx)] = 1, cx % 1, cy % 1
+                weight[k, int(cy), int(cx)] = 1
+    return frames.copy(), target, weight
+
+
+def train(
+    clips: list[LabelledClip], out: Path, *, start: Path | None, steps: int, batch: int, lr: float
+) -> None:
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    net = load_ball_net(start).to(device).train()
+    net.radius.requires_grad_(False)  # the teachers' labels say nothing about the size
+    optimizer = torch.optim.AdamW(
+        [p for p in net.parameters() if p.requires_grad], lr=lr, weight_decay=1e-4
+    )
+    # The running mean of the weights is steadier than the last step.
+    # DE: Der laufende Mittelwert der Gewichte ist ruhiger als der letzte Schritt.
+    mean = {name: value.clone() for name, value in net.state_dict().items()}
+
+    def make_batch() -> list[torch.Tensor]:
+        parts = zip(*(example(clips) for _ in range(batch)), strict=True)
+        return [torch.from_numpy(np.stack(part)) for part in parts]
+
+    with ThreadPoolExecutor(1) as pool:
+        upcoming = pool.submit(make_batch)
+        for step in range(steps):
+            frames, target, weight = (t.to(device) for t in upcoming.result())
+            upcoming = pool.submit(make_batch)
+            for group in optimizer.param_groups:
+                warmup = min(1.0, (step + 1) / 50)
+                group["lr"] = lr * warmup * (0.5 + 0.5 * np.cos(np.pi * step / steps))
+            grid = net(frames)
+            is_ball, sure = target[:, :, 0], grid[:, :, 0].sigmoid()
+            balls = is_ball.sum().clamp(min=1)
+            entropy = F.binary_cross_entropy_with_logits(grid[:, :, 0], is_ball, reduction="none")
+            focus = torch.where(is_ball > 0, (1 - sure) ** 2, sure**2)
+            found = (entropy * focus * weight).sum() / balls
+            offset = (grid[:, :, 1:3].sigmoid() - target[:, :, 1:]).abs().sum(2)
+            loss = found + (offset * is_ball).sum() / balls
+            optimizer.zero_grad()
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
+            optimizer.step()
+            keep = min(0.995, (step + 1) / (step + 10))
+            for name, value in net.state_dict().items():
+                mean[name].mul_(keep).add_(value, alpha=1 - keep)
+            if (step + 1) % 50 == 0:
+                print(f"step {step + 1}/{steps}, loss {loss.item():.3f}", flush=True)
+    result = BallNet()
+    result.load_state_dict(mean)
+    save_ball_net(result, out)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("data", help="YOLO data.yaml with a single ball class")
-    parser.add_argument("--model", default="yolo11s.pt", help="start weights")
-    parser.add_argument("--epochs", type=int, default=80)
-    # Small objects: keep the large input size; batch 8 fits into 6 GB at 1280.
-    # DE: Kleine Objekte: große Eingabe behalten; Batch 8 passt bei 1280 in 6 GB.
-    parser.add_argument("--imgsz", type=int, default=1280)
-    parser.add_argument("--batch", type=int, default=8)
-    parser.add_argument("--name", default="ball")
+    parser.add_argument("teachers", type=Path, help="folder with the four .onnx files")
+    parser.add_argument("work", type=Path, help="folder for labels and the result")
+    parser.add_argument("clips", type=Path, nargs="+", help="videos with rallies")
+    parser.add_argument("--start", type=Path, help="start weights (default: the bundled ones)")
+    parser.add_argument("--steps", type=int, default=700)
+    parser.add_argument("--batch", type=int, default=6)
+    parser.add_argument("--lr", type=float, default=3e-4)
     args = parser.parse_args()
+    args.work.mkdir(parents=True, exist_ok=True)
+    random.seed(0)
+    torch.manual_seed(0)
 
-    from ultralytics import YOLO
-
-    model = YOLO(args.model)
-    model.train(
-        data=args.data,
-        epochs=args.epochs,
-        imgsz=args.imgsz,
-        batch=args.batch,
-        project="runs/ball",
-        name=args.name,
-        # Motion blur and lighting vary a lot between halls; mosaic helps tiny objects.
-        # DE: Bewegungsunschärfe und Licht variieren stark; Mosaic hilft kleinen Objekten.
-        mosaic=1.0,
-        degrees=0.0,
-        fliplr=0.5,
-        patience=20,
-    )
+    labelled = []
+    for path in args.clips:
+        grey_file = args.work / f"{path.stem}.npy"
+        seen_file = args.work / f"{path.stem}.json"
+        if not seen_file.exists():
+            grey, colour, fps = read_clip(path)
+            np.save(grey_file, grey)
+            seen_file.write_text(
+                json.dumps({"fps": fps, "seen": ask_teachers(args.teachers, grey, colour)})
+            )
+        stored = json.loads(seen_file.read_text())
+        # Read from disk while training: a minute of video is 1 GB.
+        # DE: Beim Training von der Platte gelesen: eine Minute Video ist 1 GB.
+        clip = label(np.load(grey_file, mmap_mode="r"), stored["seen"], stored["fps"])
+        labelled.append(clip)
+        print(f"{path.name}: {int((~np.isnan(clip.ball[:, 0])).sum())} of {len(clip.grey)} frames")
+    out = args.work / "ball.npz"
+    train(labelled, out, start=args.start, steps=args.steps, batch=args.batch, lr=args.lr)
+    print(f"saved {out}")
 
 
 if __name__ == "__main__":

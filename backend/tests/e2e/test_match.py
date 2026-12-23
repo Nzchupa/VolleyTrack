@@ -442,17 +442,17 @@ def test_cancelled_ball_search_keeps_the_ball(match: App, monkeypatch) -> None:
     score = f"/events/{match.ids['event']}/score"
     points = [r["point_team_id"] for r in match.get(score)["rallies"]]
     assert all(points)
-    calls = 0
+    seen = 0
 
     class Dies(sm.PixelBallDetector):
         def detect(self, frames):
-            nonlocal calls
-            calls += 1
-            if calls == 130:
+            nonlocal seen
+            seen += len(frames)
+            if seen >= 1040:
                 raise SystemExit("power cut")
             return super().detect(frames)
 
-    monkeypatch.setattr(ball_cv, "UltralyticsBallDetector", Dies)
+    monkeypatch.setattr(ball_cv, "make_ball_detector", Dies)
     match.post(f"/videos/{video}/ball", preset="balanced")
     with pytest.raises(SystemExit):
         match.work()

@@ -495,7 +495,7 @@ def test_ball_job_writes_trajectory_and_stats_hints(
         return (40.0 + 3.0 * f, y)
 
     monkeypatch.setattr(
-        ball_cv, "UltralyticsBallDetector", lambda **_kwargs: ball_cv.FakeBallDetector(path)
+        ball_cv, "make_ball_detector", lambda *_args: ball_cv.FakeBallDetector(path)
     )
     storage = LocalStorage(tmp_path / "storage")
     session = factory()

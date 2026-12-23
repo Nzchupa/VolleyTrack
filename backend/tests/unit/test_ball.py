@@ -8,9 +8,12 @@ from __future__ import annotations
 import numpy as np
 
 from volleytrack.cv.ball import (
+    BALL_PRESETS,
     FakeBallDetector,
+    ball_batch_size,
     build_ball_track,
     find_bounces,
+    is_ball_net,
     rally_hint,
     read_ball_track,
     read_candidates,
@@ -315,3 +318,30 @@ def test_rallies_do_not_overlap() -> None:
     from volleytrack.cv.ball import separate_rallies
 
     assert separate_rallies([(300, 500), (0, 310)]) == [(0, 310), (311, 500)]
+
+
+def test_short_flight_before_a_long_one_is_kept() -> None:
+    # The old flight still has false candidates after the hit, while the new one has begun.
+    # DE: Der alte Flug hat nach dem Schlag noch Fehlkandidaten, der neue hat schon begonnen.
+    rows = [_box(k, 900.0 - 5.0 * k, 450.0 + 5.0 * k, conf=0.6) for k in range(19)]
+    rows += [
+        _box(k, 850.0 - 6.0 * (k - 15), 700.0 - 9.0 * (k - 15), conf=0.8) for k in range(15, 90)
+    ]
+    # Somebody's head, less sure than the ball (DE: ein Kopf, unsicherer als der Ball).
+    rows += [_box(k, 1180.0 - 5.0 * k, 520.0 + k, conf=0.3) for k in range(16)]
+    track = {r["frame_idx"]: r for r in build_ball_track(rows, fps=FPS, width_px=WIDTH)}
+    assert abs(track[8]["x_px"] - 860.0) < 5
+
+
+def test_smoothing_does_not_round_off_a_hit() -> None:
+    rows = [_box(k, 400.0 + 25.0 * min(k, 80 - k), 500.0) for k in range(60)]
+    track = {r["frame_idx"]: r for r in build_ball_track(rows, fps=FPS, width_px=WIDTH)}
+    assert abs(track[40]["x_px"] - 1400.0) < 1
+
+
+def test_model_name_decides_the_network() -> None:
+    assert is_ball_net(BALL_PRESETS["balanced"].model)
+    assert is_ball_net("data/models/ball.npz")
+    assert not is_ball_net("data/models/ball.pt")
+    assert ball_batch_size("data/models/ball.pt") == 8
+    assert ball_batch_size(BALL_PRESETS["eco"].model) % 9 == 0

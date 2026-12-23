@@ -14,6 +14,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from volleytrack.cv.ball import ball_batch_size
 from volleytrack.cv.detect import CropDetector, Detector, detect_video
 
 DetectorFactory = Callable[[str, str, int, int | None], Detector]
@@ -22,9 +23,9 @@ DetectorFactory = Callable[[str, str, int, int | None], Detector]
 
 def _ultralytics_detector(kind: str, model: str, imgsz: int, class_id: int | None) -> Detector:
     if kind == "ball":
-        from volleytrack.cv.ball import UltralyticsBallDetector
+        from volleytrack.cv.ball import make_ball_detector
 
-        return UltralyticsBallDetector(model_name=model, imgsz=imgsz, class_id=class_id)
+        return make_ball_detector(model, imgsz, class_id)
     from volleytrack.cv.detect import UltralyticsDetector
 
     return UltralyticsDetector(model_name=model, imgsz=imgsz)
@@ -67,6 +68,7 @@ def run_pass(
         root / spec["out_dir"],
         detector,
         stride=int(spec.get("stride", 1)),
+        batch_size=ball_batch_size(model) if kind == "ball" else 8,
         preset=spec["preset"],
         model=spec["model_label"],
         progress_callback=progress,
