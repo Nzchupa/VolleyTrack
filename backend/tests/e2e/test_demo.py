@@ -23,7 +23,7 @@ def _no_model(*_args, **_kwargs):
 def test_demo_event(empty_app: App, monkeypatch) -> None:
     for module in (processor_module, eco):
         monkeypatch.setattr(module, "UltralyticsDetector", _no_model)
-    monkeypatch.setattr(ball_cv, "UltralyticsBallDetector", _no_model)
+    monkeypatch.setattr(ball_cv, "make_ball_detector", _no_model)
     app = empty_app
     event = app.post("/demo")["id"]
     assert app.post("/demo")["id"] == event  # a second press opens the same one

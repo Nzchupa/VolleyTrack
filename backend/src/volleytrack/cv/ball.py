@@ -23,9 +23,20 @@ import pyarrow.parquet as pq
 from scipy.optimize import linear_sum_assignment
 from scipy.signal import savgol_filter
 
-from volleytrack.cv.detect import Detections
+from volleytrack.cv.detect import Detections, Detector
 from volleytrack.cv.geometry import COURT_LENGTH_M, COURT_WIDTH_M, NET_Y_M, Court, CourtMap
 from volleytrack.cv.rows import Rows, write_parquet
+
+# The nine-frame volleyball network (cv/ball_net.py, D52), bundled with the package. Raise the
+# number with new weights: an interrupted pass must not continue with other ones.
+# DE: Das Neun-Frame-Volleyballnetz (D52), liegt dem Paket bei. Nummer mit neuen Gewichten
+# erhöhen: ein unterbrochener Lauf darf nicht mit anderen weitergehen.
+BALL_NET = "ballnet-1"
+# File name ending of own weights of that network; anything else is a YOLO model.
+# DE: Dateiendung eigener Gewichte dieses Netzes; alles andere ist ein YOLO-Modell.
+BALL_NET_SUFFIX = ".npz"
+# Two clips of nine frames (DE: zwei Clips zu neun Frames).
+BALL_NET_BATCH = 18
 
 # COCO class id of "sports ball" in the stock YOLO weights.
 # DE: COCO-Klassen-ID von "sports ball" in den Standard-YOLO-Gewichten.
@@ -38,17 +49,15 @@ class BallPreset:
     imgsz: int
 
 
-# The ball is a few pixels wide on wide-angle footage, so it needs a larger input size
-# than people; stride is always 1 because the ball moves too fast to skip frames.
-# DE: Der Ball ist auf Weitwinkelaufnahmen nur wenige Pixel groß, daher größere
-# Eingabe als bei Personen; Stride immer 1, weil der Ball zu schnell ist.
+# One small network for all local presets: it finds more than YOLO11m did and costs less than
+# YOLO11n. Stride is always 1 because the network needs frames that follow each other.
+# DE: Ein kleines Netz für alle lokalen Presets: findet mehr als YOLO11m und kostet weniger
+# als YOLO11n. Stride immer 1, weil das Netz aufeinanderfolgende Frames braucht.
 BALL_PRESETS: dict[str, BallPreset] = {
-    "fast": BallPreset(model="yolo11n.pt", imgsz=1280),
-    "balanced": BallPreset(model="yolo11s.pt", imgsz=1920),
-    "accurate": BallPreset(model="yolo11m.pt", imgsz=1920),
-    # Same as "accurate"; the pass looks at fewer frames (cv/eco.py, D41).
-    # DE: Wie "accurate"; der Lauf sieht weniger Frames an (D41).
-    "eco": BallPreset(model="yolo11m.pt", imgsz=1920),
+    "fast": BallPreset(model=BALL_NET, imgsz=1024),
+    "balanced": BallPreset(model=BALL_NET, imgsz=1024),
+    "accurate": BallPreset(model=BALL_NET, imgsz=1024),
+    "eco": BallPreset(model=BALL_NET, imgsz=1024),
     # Cloud only (D39): the largest detector; the proxy is at most 1920 px wide.
     # DE: Nur Cloud (D39): der größte Detektor; der Proxy ist höchstens 1920 px breit.
     "cloud": BallPreset(model="yolo11x.pt", imgsz=1920),
@@ -125,6 +134,28 @@ class UltralyticsBallDetector:
         return out
 
 
+def is_ball_net(model: str) -> bool:
+    """Whether ``model`` is the nine-frame network (bundled or own weights), not a YOLO."""
+    return model == BALL_NET or model.endswith(BALL_NET_SUFFIX)
+
+
+def ball_batch_size(model: str, default: int = 8) -> int:
+    return BALL_NET_BATCH if is_ball_net(model) else default
+
+
+def make_ball_detector(model: str, imgsz: int | list[int], class_id: int | None) -> Detector:
+    """Detector for a model name or file (DE: Detektor zu Modellname oder Datei)."""
+    if not is_ball_net(model):
+        return UltralyticsBallDetector(model_name=model, imgsz=imgsz, class_id=class_id)
+    try:
+        from volleytrack.cv.ball_net import SequenceBallDetector
+    except ImportError as exc:  # pragma: no cover - needs the gpu extra
+        raise RuntimeError(
+            "torch is required for ball detection; run `uv sync --extra gpu`"
+        ) from exc
+    return SequenceBallDetector(None if model == BALL_NET else Path(model))
+
+
 class FakeBallDetector:
     """Test detector: one ball box per frame from a callable ``frame number → (x, y)``.
 
@@ -173,6 +204,13 @@ class BallTrackParams:
     max_link_gap_s: float = 0.15  # frames a tracklet may miss and still continue
     min_detections: int = 4  # shorter tracklets are noise
     min_extent_frac: float = 0.01  # tracklets that do not move are static objects
+    # A tracklet may share this part of its span with better ones and still fill in the rest.
+    # At a hit the old and the new flight overlap by a few frames; at 20 % a short flight
+    # before a long one was thrown away and a player's head took its place.
+    # DE: Diesen Anteil darf ein Tracklet mit besseren teilen und trotzdem den Rest füllen.
+    # Beim Schlag überlappen alter und neuer Flug um einige Frames; bei 20 % fiel ein kurzer
+    # Flug vor einem langen weg, und ein Kopf nahm seinen Platz ein.
+    max_overlap: float = 0.5
     max_interp_s: float = 0.4  # bridge gaps between tracklets up to this long
     # A flight (no hit in between) may be bridged longer when one parabola fits the
     # samples on both sides of the gap within ``parabola_tol_frac`` of the width.
@@ -182,6 +220,9 @@ class BallTrackParams:
     parabola_samples: int = 6
     parabola_tol_frac: float = 0.004
     smooth_window: int = 5
+    # Smoothing must not round off a hit: a point moved further than this stays as detected.
+    # DE: Glätten darf keinen Schlag abrunden: ein weiter verschobener Punkt bleibt.
+    max_smooth_shift_frac: float = 0.003
 
 
 def read_candidates(detections_dir: Path) -> Rows:
@@ -403,7 +444,7 @@ def _select(
     selected: list[_Tracklet] = []
     for tracklet in good:
         span = set(range(tracklet.frames[0], tracklet.frames[-1] + 1))
-        if len(span & taken) > 0.2 * len(span):
+        if len(span & taken) > params.max_overlap * len(span):
             continue
         keep = [k for k, frame in enumerate(tracklet.frames) if frame not in taken]
         if len(keep) < params.min_detections:
@@ -533,8 +574,12 @@ def build_ball_track(
     window = params.smooth_window if params.smooth_window % 2 == 1 else params.smooth_window + 1
     for start, end in _runs(present):
         if end - start >= window:
-            xs[start:end] = savgol_filter(xs[start:end], window, 2)
-            ys[start:end] = savgol_filter(ys[start:end], window, 2)
+            smooth_x = savgol_filter(xs[start:end], window, 2)
+            smooth_y = savgol_filter(ys[start:end], window, 2)
+            shift = np.hypot(smooth_x - xs[start:end], smooth_y - ys[start:end])
+            jitter = shift <= params.max_smooth_shift_frac * width_px
+            xs[start:end] = np.where(jitter, smooth_x, xs[start:end])
+            ys[start:end] = np.where(jitter, smooth_y, ys[start:end])
 
     known_frames = sorted(times)
     known_t = [times[f] for f in known_frames]

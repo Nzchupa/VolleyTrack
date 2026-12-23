@@ -119,7 +119,7 @@ def make_detector(
     kind: str, model: str, imgsz: int | list[int], class_id: int | None
 ) -> Detector:  # pragma: no cover - needs the gpu extra
     if kind == "ball":
-        return ball_cv.UltralyticsBallDetector(model_name=model, imgsz=imgsz, class_id=class_id)
+        return ball_cv.make_ball_detector(model, imgsz, class_id)
     return UltralyticsDetector(model_name=model, imgsz=imgsz, task="pose")
 
 
@@ -247,6 +247,10 @@ def run_eco(
     def heavy(
         kind: str, model: str, imgsz: int, class_id: int | None, size: tuple[int, int], multiple=32
     ) -> Detector:
+        if kind == "ball" and ball_cv.is_ball_net(model):
+            # So small that an engine would save nothing worth its build time.
+            # DE: So klein, dass eine Engine ihre Bauzeit nicht einspielt.
+            return make(kind, model, imgsz, class_id)
         detector, is_engine = accelerated(
             lambda name, shape: make(kind, name, shape, class_id),
             model,
@@ -299,7 +303,7 @@ def run_eco(
                     "ball", ball.model, ball.imgsz, ball.class_id, (meta.width, meta.height)
                 ),
                 schedule=FrameSchedule(1, play),
-                batch_size=BATCH_SIZE,
+                batch_size=ball_cv.ball_batch_size(ball.model, BATCH_SIZE),
                 preset=ball.label,
                 model=f"{ball.model}|{frames_label}",
             )
@@ -319,7 +323,7 @@ def run_eco(
         ball=summaries[-1] if ball is not None else None,
         play=play,
         play_share=covered / frames if frames else 1.0,
-        engines=all(on_engine),
+        engines=bool(on_engine) and all(on_engine),
         gpu_decode=gpu_decode,
         pauses=cooler.pauses,
         paused_s=cooler.paused_s,

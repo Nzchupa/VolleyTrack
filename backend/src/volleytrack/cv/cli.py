@@ -90,7 +90,7 @@ def ball(
     src: Annotated[Path, typer.Argument(help="proxy video")],
     out_dir: Annotated[Path, typer.Argument(help="output dir (candidates + ball_track.parquet)")],
     preset: Annotated[str, typer.Option(help="fast | balanced | accurate")] = DEFAULT_PRESET,
-    model: Annotated[str, typer.Option(help="own weights (.pt); empty = COCO sports ball")] = "",
+    model: Annotated[str, typer.Option(help="own weights (.npz or .pt); empty = bundled")] = "",
     class_id: Annotated[int, typer.Option(help="ball class id in own weights")] = 0,
     imgsz: Annotated[int, typer.Option(help="inference size; 0 = preset")] = 0,
 ) -> None:
@@ -98,13 +98,17 @@ def ball(
     if preset not in ball_cv.BALL_PRESETS:
         raise typer.BadParameter(f"unknown preset {preset!r}")
     cfg = ball_cv.BALL_PRESETS[preset]
-    detector = ball_cv.UltralyticsBallDetector(
-        model_name=model or cfg.model,
-        imgsz=imgsz or cfg.imgsz,
-        class_id=class_id if model else ball_cv.COCO_SPORTS_BALL,
-    )
+    model = model or cfg.model
+    detector = ball_cv.make_ball_detector(model, imgsz or cfg.imgsz, class_id)
     candidates_dir = out_dir / "ball_detections"
-    summary = detect_video(src, candidates_dir, detector, preset=f"ball-{preset}", model=model)
+    summary = detect_video(
+        src,
+        candidates_dir,
+        detector,
+        batch_size=ball_cv.ball_batch_size(model),
+        preset=f"ball-{preset}",
+        model=model,
+    )
     meta = ffprobe(src)
     track_rows = ball_cv.build_ball_track(
         ball_cv.read_candidates(candidates_dir), fps=meta.fps, width_px=float(meta.width)

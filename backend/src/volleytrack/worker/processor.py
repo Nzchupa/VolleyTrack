@@ -561,13 +561,16 @@ class LocalGPUProcessor:
             return
         done_file.unlink(missing_ok=True)
         demo = demo_service.is_demo(self.storage, video)
-        make_detector = drawn_match.PixelBallDetector if demo else ball_cv.UltralyticsBallDetector
-        detector = make_detector(model_name=plan.model, imgsz=plan.imgsz, class_id=plan.class_id)
+        if demo:
+            detector = drawn_match.PixelBallDetector()
+        else:
+            detector = ball_cv.make_ball_detector(plan.model, plan.imgsz, plan.class_id)
         summary = detect_video(
             self._path(video, "proxy.mp4"),
             self._path(video, "ball_detections"),
             detector,
             stride=1,
+            batch_size=ball_cv.ball_batch_size(plan.model),
             preset=plan.preset_label,
             model=plan.model,
             progress_callback=self._stage_progress(db, job, "ball", 0.0, 0.95),
