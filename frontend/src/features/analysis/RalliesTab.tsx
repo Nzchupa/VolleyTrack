@@ -39,9 +39,11 @@ interface RalliesTabProps {
   onOpenVideos: () => void
   /** Opens a video in the player at a time in seconds. */
   onWatch: (videoId: string, time: number) => void
+  /** Opens the players' numbers for one rally. */
+  onShowPlayers: (rallyId: string) => void
 }
 
-export function RalliesTab({ eventId, onOpenVideos, onWatch }: RalliesTabProps) {
+export function RalliesTab({ eventId, onOpenVideos, onWatch, onShowPlayers }: RalliesTabProps) {
   const { t } = useTranslation()
   const [selected, setSelected] = useState<string | null>(null)
 
@@ -182,11 +184,21 @@ export function RalliesTab({ eventId, onOpenVideos, onWatch }: RalliesTabProps) 
 
       <div className="mx-auto w-full max-w-sm">
         {selectedRally ? (
-          <Minimap
-            videoId={selectedRally.video_id}
-            fps={selectedRally.fps}
-            currentTime={selectedRally.frame_start / selectedRally.fps}
-          />
+          <div className="space-y-3">
+            <Minimap
+              videoId={selectedRally.video_id}
+              fps={selectedRally.fps}
+              currentTime={selectedRally.frame_start / selectedRally.fps}
+            />
+            <Button
+              size="sm"
+              variant="outline"
+              className="w-full"
+              onClick={() => onShowPlayers(selectedRally.id)}
+            >
+              {t('rallies.players')}
+            </Button>
+          </div>
         ) : (
           <p className="text-sm text-muted-foreground">{t('rallies.select')}</p>
         )}

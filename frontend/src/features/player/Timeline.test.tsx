@@ -15,13 +15,17 @@ const rally = (id: string, frame_start: number, frame_end: number) => ({
   point_team_id: null,
 })
 
-const show = (currentTime: number) =>
-  render(
-    <QueryClientProvider client={new QueryClient()}>
-      <Timeline videoId="v" fps={10} currentTime={currentTime} durationS={100} onSeek={() => {}} />
-      <ConfirmHost />
-    </QueryClientProvider>,
-  )
+const client = new QueryClient()
+const at = (currentTime: number) => (
+  <QueryClientProvider client={client}>
+    <Timeline videoId="v" fps={10} currentTime={currentTime} durationS={100} onSeek={() => {}} />
+    <ConfirmHost />
+  </QueryClientProvider>
+)
+const show = (currentTime: number) => {
+  client.clear()
+  return render(at(currentTime))
+}
 
 describe('Timeline', () => {
   beforeEach(() => {
@@ -30,6 +34,7 @@ describe('Timeline', () => {
       rally('late', 500, 600),
       rally('early', 100, 200),
     ] as never)
+    vi.spyOn(ralliesApi, 'update').mockResolvedValue({ id: 'late', video_id: 'v' } as never)
     vi.spyOn(ralliesApi, 'remove').mockResolvedValue(undefined as never)
   })
   afterEach(() => vi.restoreAllMocks())
@@ -52,5 +57,37 @@ describe('Timeline', () => {
     show(30)
     await waitFor(() => expect(ralliesApi.list).toHaveBeenCalled())
     expect(screen.queryByRole('button', { name: 'Видалити розіграш' })).toBeNull()
+  })
+
+  it('moves the end to the playhead, also after the rally is over', async () => {
+    const { rerender } = show(15)
+    expect(await screen.findByText('Розіграш 1 · 0:10–0:20')).toBeVisible()
+    rerender(at(23))
+    expect(screen.getByRole('button', { name: 'Почати тут' })).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: 'Закінчити тут' }))
+    await waitFor(() => expect(ralliesApi.update).toHaveBeenCalledWith('early', { frame_end: 230 }))
+  })
+
+  it('moves a border with the arrow keys and saves on release', async () => {
+    show(55)
+    const start = await screen.findByRole('slider', { name: 'Початок розіграшу' })
+    expect(start).toHaveAttribute('aria-valuetext', '0:50,0')
+    fireEvent.keyDown(start, { key: 'ArrowLeft', shiftKey: true })
+    fireEvent.keyDown(start, { key: 'ArrowRight' })
+    expect(start).toHaveAttribute('aria-valuetext', '0:49,1')
+    expect(ralliesApi.update).not.toHaveBeenCalled()
+    fireEvent.keyUp(start, { key: 'ArrowRight' })
+    await waitFor(() => expect(ralliesApi.update).toHaveBeenCalledWith('late', { frame_start: 491 }))
+  })
+
+  it('keeps the borders between the neighbours', async () => {
+    vi.mocked(ralliesApi.list).mockResolvedValue([
+      rally('one', 100, 200),
+      rally('two', 210, 300),
+    ] as never)
+    show(25)
+    const start = await screen.findByRole('slider', { name: 'Початок розіграшу' })
+    fireEvent.keyDown(start, { key: 'ArrowLeft', shiftKey: true })
+    expect(start).toHaveAttribute('aria-valuenow', '201')
   })
 })

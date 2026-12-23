@@ -10,6 +10,7 @@ import { AssignForm, type PickedTrack } from './AssignForm'
 import { ExportPanel } from './ExportPanel'
 import { LineupPanel } from './LineupPanel'
 import { Minimap } from './Minimap'
+import { SideSwitches } from './SideSwitches'
 import { Timeline } from './Timeline'
 import { VideoPlayer } from './VideoPlayer'
 
@@ -55,6 +56,8 @@ export function PlayerView({ videoId, startAt = 0, onSettle }: PlayerViewProps) 
     settleTimer.current = window.setTimeout(() => onSettle?.(time), SETTLE_DELAY_MS)
   }
 
+  const seek = (time: number) => setSeekTo((prev) => ({ t: time, n: (prev?.n ?? 0) + 1 }))
+
   // The player opens below the list of videos, often outside the window.
   // DE: Der Player öffnet unter der Videoliste, oft außerhalb des Fensters.
   useEffect(() => {
@@ -96,8 +99,12 @@ export function PlayerView({ videoId, startAt = 0, onSettle }: PlayerViewProps) 
           fps={fps}
           currentTime={currentTime}
           durationS={durationS}
-          onSeek={(time) => setSeekTo((prev) => ({ t: time, n: (prev?.n ?? 0) + 1 }))}
+          switches={video.data?.side_switches ?? undefined}
+          onSeek={seek}
         />
+        {video.data && (
+          <SideSwitches video={video.data} fps={fps} currentTime={currentTime} onSeek={seek} />
+        )}
         <ExportPanel videoId={videoId} fps={fps} currentTime={currentTime} durationS={durationS} />
       </div>
       <div className="min-w-0 space-y-3">

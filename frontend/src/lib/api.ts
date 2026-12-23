@@ -116,6 +116,8 @@ export interface Video {
   codec: string | null
   size_bytes: number | null
   media_deleted: boolean
+  /** Frames from which the teams stand on swapped halves. */
+  side_switches?: number[] | null
 }
 
 export interface Job {
@@ -187,6 +189,11 @@ export const videosApi = {
   get: (id: string) => request<Video>(`/videos/${id}`),
   update: (id: string, order_index: number) =>
     request<Video>(`/videos/${id}`, { method: 'PATCH', body: JSON.stringify({ order_index }) }),
+  setSideSwitches: (id: string, frames: number[]) =>
+    request<Video>(`/videos/${id}/side-switches`, {
+      method: 'PUT',
+      body: JSON.stringify({ frames }),
+    }),
   remove: (id: string) => request<void>(`/videos/${id}`, { method: 'DELETE' }),
   deleteMedia: (id: string) => request<Video>(`/videos/${id}/media`, { method: 'DELETE' }),
   process: (id: string, preset: string) =>
@@ -390,6 +397,27 @@ export interface RallyScore {
   ball?: BallHint | null
 }
 
+/** Points of a team in one of its six rotations. */
+export interface RotationRow {
+  /** Rotations since the set started; missing in the total over sets. */
+  rotation?: number
+  /** Jersey number per zone "1"–"6"; null without a lineup. */
+  zones: Record<string, number | null> | null
+  won: number
+  lost: number
+  serve_won: number
+  serve_lost: number
+  receive_won: number
+  receive_lost: number
+}
+
+export interface TeamRotations {
+  team_id: string
+  sets: { set_no: number; missing_points: number; unknown_serve: boolean; rows: RotationRow[] }[]
+  /** Sets added up by the player in zone 1; null unless every set has its lineup. */
+  total: RotationRow[] | null
+}
+
 export interface EventScore {
   event_id: string
   team_a_id: string | null
@@ -398,6 +426,7 @@ export interface EventScore {
   rallies: RallyScore[]
   sets: { set_no: number; points: [number, number]; winner_team_id: string | null; finished: boolean }[]
   sets_won: [number, number]
+  rotations?: TeamRotations[]
 }
 
 export const scoreApi = {
@@ -441,6 +470,8 @@ export interface PlayerStats {
   number: number | null
   sources: { video_id: string; track_ids: string[] }[]
   visible_s: number
+  /** Part of visible_s that is a guess; null in results from before it was kept. */
+  estimated_s?: number | null
   distance_m: number
   distance_per_min: number
   avg_speed_mps: number
@@ -450,10 +481,24 @@ export interface PlayerStats {
   videos?: number
 }
 
+/** One set or one rally of an event; empty = everything. */
+export interface StatsScope {
+  set_no?: number
+  rally_id?: string
+}
+
+function scopeQuery(scope: StatsScope, start: '?' | '&'): string {
+  const query = new URLSearchParams()
+  if (scope.set_no) query.set('set_no', String(scope.set_no))
+  if (scope.rally_id) query.set('rally_id', scope.rally_id)
+  const text = query.toString()
+  return text && start + text
+}
+
 export const statsApi = {
-  event: (eventId: string) =>
+  event: (eventId: string, scope: StatsScope = {}) =>
     request<{ event_id: string; videos: number; players: Record<string, PlayerStats> }>(
-      `/events/${eventId}/stats`,
+      `/events/${eventId}/stats${scopeQuery(scope, '?')}`,
     ),
 }
 
@@ -546,9 +591,9 @@ export const compareApi = {
 
 export const heatmapApi = {
   // One player of the event stats, over all videos of the event.
-  get: (eventId: string, key: string) =>
+  get: (eventId: string, key: string, scope: StatsScope = {}) =>
     request<{ heatmap: number[][] }>(
-      `/events/${eventId}/heatmap?key=${encodeURIComponent(key)}`,
+      `/events/${eventId}/heatmap?key=${encodeURIComponent(key)}${scopeQuery(scope, '&')}`,
     ),
 }
 

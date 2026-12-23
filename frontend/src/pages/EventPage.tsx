@@ -139,12 +139,24 @@ export default function EventPage() {
           onSettle={(time) => changeParams({ t: time.toFixed(1) })}
         />
       )}
-      {tab === 'players' && <PlayersTab eventId={eventId!} onOpenVideos={openVideos} />}
+      {tab === 'players' && (
+        <PlayersTab
+          eventId={eventId!}
+          part={params.get('part') ?? ''}
+          onPartChange={(part) => changeParams({ part: part || null })}
+          onOpenVideos={openVideos}
+        />
+      )}
       {tab === 'formation' && (
         <FormationTab eventId={eventId!} onOpenVideos={openVideos} onWatch={openVideo} />
       )}
       {tab === 'rallies' && (
-        <RalliesTab eventId={eventId!} onOpenVideos={openVideos} onWatch={openVideo} />
+        <RalliesTab
+          eventId={eventId!}
+          onOpenVideos={openVideos}
+          onWatch={openVideo}
+          onShowPlayers={(rallyId) => changeParams({ tab: 'players', part: `rally:${rallyId}` })}
+        />
       )}
 
       <EventDialog

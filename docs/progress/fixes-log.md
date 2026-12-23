@@ -502,3 +502,28 @@ the effect of the change, not the accuracy of a real match.
 - Calibration: place 6+ points. The error appears in cm and the yellow lines lie on the painted ones
   up to the picture edges. Move one point far away: it is named and left out.
 - Then "Обробити" and compare "Гравці": a player who mostly stands has far fewer metres than before.
+
+## Statistics 2026-12-23: sets, rallies, rotations, reliability, side switches
+
+- "Гравці": choose the whole event, a set or a rally; table and heatmap follow. Column "Надійність".
+- "Розстановка": points won and lost in each rotation. "Розіграші": button to the players of a rally.
+- Under the video: drag the borders of a rally (or arrow keys, "Почати тут", "Закінчити тут"); mark
+  where the teams change sides.
+- Excel: sheets "Сети" and "Ефективність", share of estimated time in "Гравці".
+- Migration `e6f7a8b9c0d1`: nullable column `videos.side_switches`; no existing data changes.
+- Score: "Новий сет" set by hand now also starts a set when no points are entered. The server number
+  follows a lineup entered in the middle of a set (second file).
+
+### Assumptions and known issues
+- Checked on a synthetic match only, not on a real one.
+- "Надійність" shows "—" until a video has been recomputed.
+- Serving team and ball hints of a rally are not recomputed when its borders move; the next stats run
+  does that.
+- A lineup of a later set only numbers tracks that start after it; a player tracked without a break
+  since before keeps the old number.
+- The switch at 8 points in the fifth set is not suggested; mark it by hand.
+
+### How to verify
+- Open a match with two sets in one file, press "Так, позначити" at the suggested side switch, wait for
+  the queue: the numbers and teams of set 2 are right, and each heatmap stays on one half.
+- Drag the end of a rally, then "Гравці" → that rally: time and distance change at once.

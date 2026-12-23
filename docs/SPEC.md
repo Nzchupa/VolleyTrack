@@ -378,6 +378,15 @@ Applied on read of raw tracks + `track_edits`:
 6. `visible` = position inside visible polygon and not in a `camera_motion` segment.
 Result: `positions.parquet`.
 
+### 5.6d Side switches inside a video (D45)
+- `videos.side_switches`: sorted frames from which the teams stand on swapped halves. Marked by the
+  owner under the timeline; set breaks without a mark are suggested, never applied by themselves.
+- Team by side, slots without teams and clicked players use the "team frame" (`cv/sides.py`): court
+  positions turned by 180° while the teams are swapped. Raw tracks and `positions.parquet` stay in
+  real court coordinates.
+- Saving recomputes a processed video (postprocess + stats). Clicked players that had the team of
+  their side, and the lineup made from them, move to the other team; an own choice stays.
+
 ### 5.8 Rally detection
 - Activity signal: median speed of all on-court players per frame (visible positions inside the
   court ± 1 m), smoothed over 1 s.
@@ -442,6 +451,18 @@ also when several of their tracks overlap; max speed and sprints within unbroken
 - **Serve formation**: for every rally, positions of all players at `frame_start`. Per player: mean
   position + all points. Group by serving team; when a server of the team is identified, group by that
   server's jersey number ("rotation key").
+  Drawn on the halves of the event's first video, also after a side switch or in a video that starts
+  the other way round (near-side team of the calibration).
+- **One set or rally** (`set_no` / `rally_id`): the same numbers from the frames of that part, read
+  from the rallies as they are now. A set runs from the start of its first to the end of its last
+  rally, pauses included.
+- **Reliability**: `estimated_s` = part of `visible_s` bridged while the player was hidden. Seen share
+  = 1 − estimated/visible: ≥ 90 % reliable, ≥ 70 % partly estimated, below mostly estimated. Longer
+  gaps are not estimated and only lower the visible time.
+- **Rotations**: points won and lost by each team in each of its 6 rotations, per set, split by own
+  serve and reception; the rotation is the one the rally was played in (before its side-out). Sets are
+  only added up, by the player in zone 1, when every set has its lineup. Rallies without a winner and
+  an unknown first server are reported, since later rotations can then be off.
 - **Rally stats**: duration, distance per player within the rally, serving team, set, point winner and
   score after the rally (§5.8a).
 - **Event stats** = aggregate over the event's videos (time-weighted), excluding unreliable segments by
@@ -460,7 +481,9 @@ Sheets (Ukrainian headers, bold, frozen first row, number formats, column widths
 3. `Розіграші` — no., video, start (mm:ss), end, duration s, serving team, set, point winner,
    score after, point source.
 4. `Розстановка` — rally no., team, player, zone, x, y at rally start.
-5. `Довідка` — definitions from §5.9 in Ukrainian.
+5. `Сети` — the players' numbers per set.
+6. `Ефективність` — points per team, set and rotation.
+7. `Довідка` — definitions from §5.9 in Ukrainian.
 
 ### 5.12 Rendered MP4 export (D33)
 A worker job (`jobs.kind = "export"`) renders one video with the overlay burned in.
@@ -503,6 +526,7 @@ GET    /videos/{id}
 PATCH  /videos/{id}                          order_index
 DELETE /videos/{id}                          everything
 DELETE /videos/{id}/media                    delete media, keep stats
+PUT    /videos/{id}/side-switches            {frames: [...]}, recomputes (§5.6d)
 GET    /videos/{id}/stream                   proxy.mp4 with HTTP Range
 GET    /videos/{id}/frame?idx=               JPEG
 GET    /videos/{id}/thumb

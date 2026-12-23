@@ -13,6 +13,8 @@ import { Minimap } from '@/features/player/Minimap'
 import { scoreApi, teamsApi } from '@/lib/api'
 import { formatClock } from '@/lib/format'
 
+import { RotationTable } from './RotationTable'
+
 interface FormationTabProps {
   eventId: string
   /** Opens the videos of the event, where the missing step is done. */
@@ -58,87 +60,90 @@ export function FormationTab({ eventId, onOpenVideos, onWatch }: FormationTabPro
   const start = current ? current.frame_start / current.fps : 0
 
   return (
-    <div className="mt-4 grid gap-4 lg:grid-cols-[1fr_320px]">
-      <div className="space-y-4">
-        {serving.length > 0 && (
-          <div className="space-y-2">
-            <Label htmlFor="formation-serving">{t('rallies.serving')}</Label>
-            <Select
-              id="formation-serving"
-              className="max-w-xs"
-              value={servingId}
-              onChange={(event) => setServingId(event.target.value)}
-            >
-              <option value="">{t('formation.anyTeam')}</option>
-              {serving.map((id) => (
-                <option key={id} value={id}>
-                  {teamName(id)}
-                </option>
-              ))}
-            </Select>
+    <div className="mt-4 space-y-8">
+      <div className="grid gap-4 lg:grid-cols-[1fr_320px]">
+        <div className="space-y-4">
+          {serving.length > 0 && (
+            <div className="space-y-2">
+              <Label htmlFor="formation-serving">{t('rallies.serving')}</Label>
+              <Select
+                id="formation-serving"
+                className="max-w-xs"
+                value={servingId}
+                onChange={(event) => setServingId(event.target.value)}
+              >
+                <option value="">{t('formation.anyTeam')}</option>
+                {serving.map((id) => (
+                  <option key={id} value={id}>
+                    {teamName(id)}
+                  </option>
+                ))}
+              </Select>
+            </div>
+          )}
+          {current ? (
+            <>
+              <div className="space-y-2">
+                <Label htmlFor="formation-rally">{t('formation.rally')}</Label>
+                <div className="flex max-w-md gap-2">
+                  <Button
+                    size="icon"
+                    variant="outline"
+                    disabled={index === 0}
+                    aria-label={t('player.previousRally')}
+                    onClick={() => setRallyId(shown[index - 1].rally.id)}
+                  >
+                    <ChevronLeft size={18} />
+                  </Button>
+                  <Select
+                    id="formation-rally"
+                    className="min-w-0"
+                    value={current.id}
+                    onChange={(event) => setRallyId(event.target.value)}
+                  >
+                    {shown.map(({ rally, no }) => (
+                      <option key={rally.id} value={rally.id}>
+                        {[
+                          `№${no}`,
+                          rally.set_no && t('formation.set', { no: rally.set_no }),
+                          formatClock(rally.frame_start / rally.fps),
+                          rally.serving_team_id &&
+                            t('formation.serves', { team: teamName(rally.serving_team_id) }),
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </option>
+                    ))}
+                  </Select>
+                  <Button
+                    size="icon"
+                    variant="outline"
+                    disabled={index === shown.length - 1}
+                    aria-label={t('player.nextRally')}
+                    onClick={() => setRallyId(shown[index + 1].rally.id)}
+                  >
+                    <ChevronRight size={18} />
+                  </Button>
+                </div>
+              </div>
+              <Button variant="outline" size="sm" onClick={() => onWatch(current.video_id, start)}>
+                <Play size={14} aria-hidden />
+                {t('rallies.watch')}
+              </Button>
+              <p className="text-sm text-muted-foreground">{t('formation.note')}</p>
+            </>
+          ) : (
+            <p className="text-sm text-muted-foreground">{t('formation.noServes')}</p>
+          )}
+        </div>
+
+        {current && (
+          <div className="mx-auto w-full max-w-xs">
+            <Minimap videoId={current.video_id} fps={current.fps} currentTime={start} />
           </div>
         )}
-        {current ? (
-          <>
-            <div className="space-y-2">
-              <Label htmlFor="formation-rally">{t('formation.rally')}</Label>
-              <div className="flex max-w-md gap-2">
-                <Button
-                  size="icon"
-                  variant="outline"
-                  disabled={index === 0}
-                  aria-label={t('player.previousRally')}
-                  onClick={() => setRallyId(shown[index - 1].rally.id)}
-                >
-                  <ChevronLeft size={18} />
-                </Button>
-                <Select
-                  id="formation-rally"
-                  className="min-w-0"
-                  value={current.id}
-                  onChange={(event) => setRallyId(event.target.value)}
-                >
-                  {shown.map(({ rally, no }) => (
-                    <option key={rally.id} value={rally.id}>
-                      {[
-                        `№${no}`,
-                        rally.set_no && t('formation.set', { no: rally.set_no }),
-                        formatClock(rally.frame_start / rally.fps),
-                        rally.serving_team_id &&
-                          t('formation.serves', { team: teamName(rally.serving_team_id) }),
-                      ]
-                        .filter(Boolean)
-                        .join(' · ')}
-                    </option>
-                  ))}
-                </Select>
-                <Button
-                  size="icon"
-                  variant="outline"
-                  disabled={index === shown.length - 1}
-                  aria-label={t('player.nextRally')}
-                  onClick={() => setRallyId(shown[index + 1].rally.id)}
-                >
-                  <ChevronRight size={18} />
-                </Button>
-              </div>
-            </div>
-            <Button variant="outline" size="sm" onClick={() => onWatch(current.video_id, start)}>
-              <Play size={14} aria-hidden />
-              {t('rallies.watch')}
-            </Button>
-            <p className="text-sm text-muted-foreground">{t('formation.note')}</p>
-          </>
-        ) : (
-          <p className="text-sm text-muted-foreground">{t('formation.noServes')}</p>
-        )}
       </div>
-
-      {current && (
-        <div className="mx-auto w-full max-w-xs">
-          <Minimap videoId={current.video_id} fps={current.fps} currentTime={start} />
-        </div>
-      )}
+      <RotationTable score={score.data} />
     </div>
   )
 }

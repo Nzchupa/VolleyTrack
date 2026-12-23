@@ -1,4 +1,4 @@
-import { useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Plus, Trash2 } from 'lucide-react'
@@ -11,15 +11,19 @@ import { Button } from '@/components/ui/button'
 import { ralliesApi, teamsApi, type Rally } from '@/lib/api'
 import { formatClock } from '@/lib/format'
 
+import { RallyBounds } from './RallyBounds'
+
 interface TimelineProps {
   videoId: string
   fps: number
   currentTime: number
   durationS: number
+  /** Frames where the teams change halves. */
+  switches?: number[]
   onSeek: (time: number) => void
 }
 
-export function Timeline({ videoId, fps, currentTime, durationS, onSeek }: TimelineProps) {
+export function Timeline({ videoId, fps, currentTime, durationS, switches, onSeek }: TimelineProps) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const barRef = useRef<HTMLDivElement>(null)
@@ -29,8 +33,9 @@ export function Timeline({ videoId, fps, currentTime, durationS, onSeek }: Timel
   const teams = useQuery({ queryKey: ['teams'], queryFn: teamsApi.list })
   const teamColor = new Map((teams.data ?? []).map((team) => [team.id, team.color_primary]))
   const refresh = () => {
-    void queryClient.invalidateQueries({ queryKey: ['rallies', videoId] })
-    void queryClient.invalidateQueries({ queryKey: ['score'] })
+    for (const key of ['rallies', 'score', 'event-stats', 'heatmap']) {
+      void queryClient.invalidateQueries({ queryKey: [key] })
+    }
   }
 
   const add = useMutation({
@@ -59,7 +64,18 @@ export function Timeline({ videoId, fps, currentTime, durationS, onSeek }: Timel
 
   const ordered = [...(rallies.data ?? [])].sort((a, b) => a.frame_start - b.frame_start)
   const frame = currentTime * fps
-  const current = ordered.find((rally) => rally.frame_start <= frame && frame <= rally.frame_end)
+  const under = ordered.find((rally) => rally.frame_start <= frame && frame <= rally.frame_end)
+  // The last rally stays open after its end, or its end could never be moved later.
+  // DE: Der letzte Ballwechsel bleibt nach seinem Ende offen, sonst ließe sich das Ende nie
+  // nach hinten schieben.
+  const [openId, setOpenId] = useState<string | null>(null)
+  useEffect(() => {
+    if (under) {
+      setOpenId(under.id)
+    }
+  }, [under])
+  const current = under ?? ordered.find((rally) => rally.id === openId)
+  const index = current ? ordered.indexOf(current) : -1
 
   const totalFrames = Math.max(1, Math.round(durationS * fps))
   const position = (rally: Rally) => ({
@@ -104,6 +120,15 @@ export function Timeline({ videoId, fps, currentTime, durationS, onSeek }: Timel
           </div>
         ))}
 
+        {switches?.map((switched) => (
+          <div
+            key={switched}
+            className="absolute top-0 h-full border-l-2 border-dashed border-foreground"
+            style={{ left: `${(switched / totalFrames) * 100}%` }}
+            title={t('sides.marker')}
+          />
+        ))}
+
         <div
           className="pointer-events-none absolute top-0 h-full w-0.5 bg-foreground"
           style={{ left: `${(currentTime / Math.max(durationS, 0.001)) * 100}%` }}
@@ -118,7 +143,7 @@ export function Timeline({ videoId, fps, currentTime, durationS, onSeek }: Timel
         <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-sm">
           <span className="tabular-nums">
             {t('timeline.current', {
-              no: ordered.indexOf(current) + 1,
+              no: index + 1,
               from: formatClock(current.frame_start / fps),
               to: formatClock(current.frame_end / fps),
             })}
@@ -137,6 +162,17 @@ export function Timeline({ videoId, fps, currentTime, durationS, onSeek }: Timel
             {t('timeline.deleteRally')}
           </Button>
         </div>
+      )}
+      {current && (
+        <RallyBounds
+          key={current.id}
+          rally={current}
+          min={(ordered[index - 1]?.frame_end ?? -1) + 1}
+          max={(ordered[index + 1]?.frame_start ?? totalFrames + 1) - 1}
+          fps={fps}
+          currentTime={currentTime}
+          onSeek={onSeek}
+        />
       )}
     </div>
   )

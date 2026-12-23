@@ -2,7 +2,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
-import { ralliesApi, type RallyUpdate } from '@/lib/api'
+import { ralliesApi, type Rally, type RallyUpdate } from '@/lib/api'
 
 /** Patch a rally and refresh everything derived from it (score, stats, timeline). */
 export function useRallyUpdate() {
@@ -10,8 +10,13 @@ export function useRallyUpdate() {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: ({ id, data }: { id: string; data: RallyUpdate }) => ralliesApi.update(id, data),
-    onSuccess: () => {
-      for (const key of ['score', 'rallies', 'event-stats']) {
+    onSuccess: (saved) => {
+      // Shown at once; the refetch below confirms it.
+      // DE: Sofort sichtbar; das Neuladen unten bestätigt es.
+      queryClient.setQueryData<Rally[]>(['rallies', saved?.video_id], (list) =>
+        list?.map((rally) => (rally.id === saved.id ? saved : rally)),
+      )
+      for (const key of ['score', 'rallies', 'event-stats', 'heatmap']) {
         void queryClient.invalidateQueries({ queryKey: [key] })
       }
     },

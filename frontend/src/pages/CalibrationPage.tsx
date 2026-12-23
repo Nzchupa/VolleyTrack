@@ -204,11 +204,14 @@ export default function CalibrationPage() {
     if (!nearSideTeamId || !eventTeams.includes(nearSideTeamId)) {
       return { near: null, far: null }
     }
-    return {
-      near: nearSideTeamId,
-      far: eventTeams.find((id) => id !== nearSideTeamId) ?? null,
-    }
-  }, [event.data, nearSideTeamId])
+    const other = eventTeams.find((id) => id !== nearSideTeamId) ?? null
+    // After a marked side switch the other team is the near one (swapped back by the next).
+    // DE: Nach einem markierten Seitenwechsel steht das andere Team vorn.
+    const passed = (video.data?.side_switches ?? []).filter((frame) => frame <= frameIdx).length
+    return passed % 2 === 1
+      ? { near: other, far: nearSideTeamId }
+      : { near: nearSideTeamId, far: other }
+  }, [event.data, nearSideTeamId, video.data?.side_switches, frameIdx])
 
   const resolved: ResolvedAnchor[] = useMemo(
     () =>

@@ -81,7 +81,17 @@ def compute_identities(
         if no in tracks and not tracks[no].hidden
     }
 
-    xy = {no: foot_points(track_rows, homography) for no, track_rows in by_track.items()}
+    # In the team frame a player stands in the same place before and after a side switch, so
+    # the slots of the two sets find each other.
+    # DE: Im Team-Rahmen steht ein Spieler vor und nach dem Seitenwechsel am selben Platz, so
+    # finden die Slots beider Sätze zueinander.
+    xy = {
+        no: turn(
+            *foot_points(track_rows, homography),
+            swapped(track_rows.column("frame_idx"), side_switches or []),
+        )
+        for no, track_rows in by_track.items()
+    }
     groups: dict[int, str | None] = {no: tracks[no].team_id for no in by_track}
     team_ids = {g for g in groups.values() if g}
     teams = {t.id: t for t in db.scalars(select(Team).where(Team.id.in_(team_ids)))}
@@ -97,12 +107,16 @@ def compute_identities(
         # two groups of 6 (A near, B far) instead of one long "?" or A1–A14 list.
         # DE: Keine Teams bekannt: nach Netzseite trennen, zwei Gruppen à 6 (A nah, B fern).
         sides = pin_sides or {}
-        groups = {}
-        for no, track_rows in by_track.items():
-            where = swapped(track_rows.column("frame_idx"), side_switches or [])
-            y_m = turn(*xy[no], where)[1]
-            near = SIDE_NEAR if float(np.median(y_m)) < NET_Y_M else SIDE_FAR
-            groups[no] = f"side:{sides[no]}" if no in sides else near
+        groups = {
+            no: (
+                f"side:{sides[no]}"
+                if no in sides
+                else SIDE_NEAR
+                if float(np.median(xy[no][1])) < NET_Y_M
+                else SIDE_FAR
+            )
+            for no in by_track
+        }
         group_labels = {SIDE_NEAR: "A", SIDE_FAR: "B"}
         capacity = {SIDE_NEAR: TEAM_CAPACITY - 1, SIDE_FAR: TEAM_CAPACITY - 1}
     # Room for every player clicked on one frame (e.g. a libero without its own colour).

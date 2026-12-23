@@ -1039,3 +1039,38 @@ def test_teams_follow_a_side_switch(factory, tmp_path, sample_video) -> None:
     session.expire_all()
     found = {t.track_no: t.team_id for t in session.scalars(select(Track))}
     assert found == {1: ours.id, 2: theirs.id, 3: theirs.id}
+
+
+def test_slots_find_each_other_across_a_side_switch(factory, tmp_path) -> None:
+    from volleytrack.core.storage import LocalStorage
+    from volleytrack.cv.rows import Rows
+    from volleytrack.db.models import Track
+    from volleytrack.services.identities import compute_identities
+
+    session = factory()
+    video = session.scalar(select(Video))
+    # Two players of one side, left and right; after frame 100 both stand on the other half,
+    # turned by 180° (x and y mirrored). Event without teams: groups by side.
+    feet = {1: (2.0, 4.0), 2: (7.0, 4.0), 3: (7.0, 14.0), 4: (2.0, 14.0)}
+    rows = [
+        {"frame_idx": f, "t_s": f / 25.0, "track_no": no}
+        | {"x1": x, "x2": x, "y1": y - 1, "y2": y, "conf": 0.9}
+        for no, (x, y) in feet.items()
+        for f in (range(0, 80) if no < 3 else range(180, 260))
+    ]
+    session.add_all(
+        Track(video_id=video.id, track_no=no, frame_from=0, frame_to=260) for no in feet
+    )
+    session.commit()
+    storage = LocalStorage(tmp_path / "storage")
+    storage.path_for(video.storage_dir).mkdir(parents=True)
+    slots = compute_identities(
+        session,
+        video,
+        storage,
+        Rows.of(rows),
+        np.eye(3),
+        side_switches=[100],
+    )
+    assert slots[1] == slots[3] != slots[2] == slots[4]
+    assert {slot[0] for slot in slots.values()} == {"A"}
