@@ -483,6 +483,10 @@ export interface BallHint {
   landing: 'in' | 'out' | null
   landing_side: 0 | 1 | null
   winner_team_id: string | null
+  /** How the rally ended, from the flight of the ball; missing in older runs. */
+  result?: 'in' | 'out' | 'block_out' | 'touch_out' | 'net' | null
+  /** What names the winner: where the ball fell, who served next, or both. */
+  winner_by?: 'landing' | 'next_serve' | 'both' | null
 }
 
 export const overlayApi = {
@@ -647,10 +651,22 @@ export const ralliesApi = {
   remove: (rallyId: string) => request<void>(`/rallies/${rallyId}`, { method: 'DELETE' }),
 }
 
-export const ACTION_KINDS = ['serve', 'reception', 'attack', 'block', 'ace', 'error'] as const
-export type ActionKind = (typeof ACTION_KINDS)[number]
+/** In the order of the keys 1–9. */
+export const ACTION_KINDS = [
+  'serve',
+  'reception',
+  'attack',
+  'block',
+  'ace',
+  'error',
+  'set',
+  'tip',
+  'dig',
+] as const
+/** `over`: a ball simply played over the net; `none`: the program saw an action that was none. */
+export type ActionKind = (typeof ACTION_KINDS)[number] | 'over' | 'none'
 
-/** What a player did at a moment of the video, tagged by hand. */
+/** What a player did at a moment of the video: found by the program or tagged by hand. */
 export interface ActionTag {
   id: string
   video_id: string
@@ -659,7 +675,17 @@ export interface ActionTag {
   team_id: string
   /** Null: only the team is known. */
   number: number | null
+  source?: 'manual' | 'auto'
+  /** How sure the program is, 0 to 1 (auto only). */
+  confidence?: number | null
+  /** Where the ball was touched, in metres, and how fast it left (auto only). */
+  x_m?: number | null
+  y_m?: number | null
+  z_m?: number | null
+  speed_mps?: number | null
 }
+
+export type NewAction = Pick<ActionTag, 'frame_idx' | 'kind' | 'team_id' | 'number'>
 
 export interface PlayerActions {
   team_id: string
@@ -668,7 +694,11 @@ export interface PlayerActions {
   serves: number
   aces: number
   receptions: number
+  sets: number
+  digs: number
+  /** Tips included. */
   attacks: number
+  tips: number
   attack_points: number
   blocks: number
   block_points: number
@@ -681,11 +711,13 @@ export interface EventActions {
   players: PlayerActions[]
   /** Rallies that end with an attack or block but have no winner entered. */
   unknown_points: number
+  /** Actions found by the program that nobody has checked. */
+  auto: number
 }
 
 export const actionsApi = {
   list: (videoId: string) => request<ActionTag[]>(`/videos/${videoId}/actions`),
-  create: (videoId: string, data: Omit<ActionTag, 'id' | 'video_id'>) =>
+  create: (videoId: string, data: NewAction) =>
     request<ActionTag>(`/videos/${videoId}/actions`, {
       method: 'POST',
       body: JSON.stringify(data),

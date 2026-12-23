@@ -1,10 +1,11 @@
-"""Endpoints for actions tagged by the owner (SPEC §5.9a, §6).
+"""Endpoints for the actions of the players (SPEC §5.9a, §6).
 
-DE: Endpunkte für vom Besitzer markierte Aktionen.
+DE: Endpunkte für die Aktionen der Spieler.
 """
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -12,6 +13,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from volleytrack.core.auth import get_current_user
+from volleytrack.core.storage import Storage, get_storage
 from volleytrack.db.models import ActionTag, User
 from volleytrack.db.session import get_db
 from volleytrack.services import actions as actions_service
@@ -19,6 +21,7 @@ from volleytrack.services import actions as actions_service
 router = APIRouter(tags=["actions"])
 
 Db = Annotated[Session, Depends(get_db)]
+StorageDep = Annotated[Storage, Depends(get_storage)]
 CurrentUser = Annotated[User, Depends(get_current_user)]
 
 
@@ -31,7 +34,7 @@ class ActionIn(BaseModel):
     number: int | None = Field(default=None, ge=1, le=99)
 
 
-def _out(tag: ActionTag) -> dict:
+def _tag_out(tag: ActionTag) -> dict:
     return {
         "id": tag.id,
         "video_id": tag.video_id,
@@ -39,15 +42,16 @@ def _out(tag: ActionTag) -> dict:
         "kind": tag.kind,
         "team_id": tag.team_id,
         "number": tag.number,
+        "source": "manual",
     }
 
 
 @router.get("/videos/{video_id}/actions")
-def list_actions(video_id: str, db: Db, user: CurrentUser):
-    tags = actions_service.list_tags(db, user, video_id)
-    if tags is None:
+def list_actions(video_id: str, db: Db, user: CurrentUser, storage: StorageDep):
+    actions = actions_service.list_actions(db, user, storage, video_id)
+    if actions is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "video not found")
-    return [_out(tag) for tag in tags]
+    return [asdict(action) for action in actions]
 
 
 @router.post("/videos/{video_id}/actions", status_code=status.HTTP_201_CREATED)
@@ -58,7 +62,7 @@ def create_action(video_id: str, body: ActionIn, db: Db, user: CurrentUser):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
     if tag is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "video or team not found")
-    return _out(tag)
+    return _tag_out(tag)
 
 
 @router.delete("/actions/{action_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -72,6 +76,7 @@ def event_actions(
     event_id: str,
     db: Db,
     user: CurrentUser,
+    storage: StorageDep,
     set_no: int | None = None,
     rally_id: str | None = None,
 ):
@@ -79,7 +84,9 @@ def event_actions(
 
     DE: Anzahlen je Spieler: ganzes Event oder nur ein Satz oder Ballwechsel.
     """
-    data = actions_service.event_actions(db, user, event_id, set_no=set_no, rally_id=rally_id)
+    data = actions_service.event_actions(
+        db, user, event_id, storage, set_no=set_no, rally_id=rally_id
+    )
     if data is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "event not found")
     return data

@@ -23,7 +23,7 @@ function BallCell({
   if (!hint) {
     return <span className="text-muted-foreground">{t('rallies.noBall')}</span>
   }
-  const landing = hint.landing ? t(`rallies.${hint.landing}`) : null
+  const landing = hint.landing ? t(`rallies.${hint.result ?? hint.landing}`) : null
   return (
     <span title={hint.confidence === 'low' ? t('rallies.lowConfidence') : undefined}>
       {hint.winner_team_id ? teamName(hint.winner_team_id) : '—'}

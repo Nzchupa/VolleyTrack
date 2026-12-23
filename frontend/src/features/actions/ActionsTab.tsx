@@ -18,7 +18,7 @@ interface ActionsTabProps {
   onOpenVideos: () => void
 }
 
-/** Numbers per player from the actions tagged by hand. */
+/** Numbers per player from the actions found by the program and tagged by hand. */
 export function ActionsTab({ eventId, part, onPartChange, onOpenVideos }: ActionsTabProps) {
   const { t } = useTranslation()
   const stats = useQuery({
@@ -38,7 +38,7 @@ export function ActionsTab({ eventId, part, onPartChange, onOpenVideos }: Action
       </div>
     )
   }
-  const { players = [], unknown_points: unknownPoints = 0 } = stats.data ?? {}
+  const { players = [], unknown_points: unknownPoints = 0, auto = 0 } = stats.data ?? {}
   if (players.length === 0 && !part) {
     return (
       <EmptyState text={t('actions.empty')}>
@@ -56,7 +56,17 @@ export function ActionsTab({ eventId, part, onPartChange, onOpenVideos }: Action
           share: formatNumber((points / count) * 100),
         })
       : String(count)
-  const columns = ['serves', 'receptions', 'attacks', 'blocks', 'errors', 'points'] as const
+  const columns = [
+    'serves',
+    'receptions',
+    'sets',
+    'digs',
+    'attacks',
+    'tips',
+    'blocks',
+    'errors',
+    'points',
+  ] as const
 
   return (
     <div className="mt-4 space-y-3">
@@ -87,6 +97,9 @@ export function ActionsTab({ eventId, part, onPartChange, onOpenVideos }: Action
                     ? t('actions.withAces', { total: player.serves, count: player.aces })
                     : player.serves,
                 receptions: player.receptions,
+                sets: player.sets,
+                digs: player.digs,
+                tips: player.tips,
                 attacks: withPoints(player.attacks, player.attack_points),
                 blocks: withPoints(player.blocks, player.block_points),
                 errors: player.errors,
@@ -117,6 +130,9 @@ export function ActionsTab({ eventId, part, onPartChange, onOpenVideos }: Action
       )}
       {unknownPoints > 0 && (
         <p className="text-sm text-warning">{t('actions.unknownPoints', { count: unknownPoints })}</p>
+      )}
+      {auto > 0 && (
+        <p className="text-sm text-muted-foreground">{t('actions.autoCount', { count: auto })}</p>
       )}
       <p className="text-sm text-muted-foreground">{t('actions.note')}</p>
     </div>

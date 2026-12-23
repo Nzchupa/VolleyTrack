@@ -84,6 +84,7 @@ from volleytrack.cv.teams import (
     sample_jersey_colors,
     spread_rows,
 )
+from volleytrack.cv.touches import PeopleIndex
 from volleytrack.cv.track import read_track_table, track_video
 from volleytrack.db.models import (
     Calibration,
@@ -102,6 +103,7 @@ from volleytrack.services import demo as demo_service
 from volleytrack.services import identities as identities_service
 from volleytrack.services import jobs as jobs_service
 from volleytrack.services import looks as looks_service
+from volleytrack.services import plays as plays_service
 from volleytrack.services import rallies as rallies_service
 from volleytrack.services import track_edits as track_edits_service
 from volleytrack.services import tracks as tracks_service
@@ -1204,7 +1206,14 @@ class LocalGPUProcessor:
                 sides=sides,
                 landing_frame=landings.get(rally.frame_end) if rally.source == "auto" else None,
             )
+        plays = self._find_plays(db, video, stored, positions, track_teams, ball, homography)
+        for rally in stored:
+            # The flight of the ball knows more than its lowest point in the picture.
+            # DE: Der Flug des Balls weiß mehr als sein tiefster Punkt im Bild.
+            if hints.get(rally.id) and (plays.get(rally.id) or {}).get("ending"):
+                _use_ending(hints[rally.id], plays[rally.id])
         write_text_atomic(self._path(video, "ball_hints.json"), json.dumps(hints, indent=2))
+        write_text_atomic(self._path(video, plays_service.TOUCHES_FILE), json.dumps(plays))
         for rally in stored:
             # A sure ball hint (bounce seen) fills the point winner as 'auto'; a winner the
             # owner entered by hand is never replaced (SPEC §5.8a).
@@ -1214,9 +1223,13 @@ class LocalGPUProcessor:
                 continue
             hint = hints.get(rally.id) or {}
             winner = hint.get("winner_team_id") if hint.get("confidence") == "high" else None
+            winner = (plays.get(rally.id) or {}).get("winner", {}).get("team_id") or winner
             rally.point_team_id = winner
             rally.point_source = "auto" if winner is not None else None
-        for rally, team_id in zip(stored, teams, strict=True):
+        for rally, standing in zip(stored, teams, strict=True):
+            # The serve flying over the net says more than who stands behind the line.
+            # DE: Der Aufschlag übers Netz sagt mehr als wer hinter der Linie steht.
+            team_id = plays_service.serving_team(plays.get(rally.id)) or standing
             # Keep a serving team the owner set by hand.
             # DE: Ein von Hand gesetztes Aufschlagteam behalten.
             if rally.serving_source != "manual" and (
@@ -1237,6 +1250,47 @@ class LocalGPUProcessor:
         ]
         write_text_atomic(self._path(video, "stats.json"), json.dumps(result, indent=2))
         video.status = "processed"
+
+    def _find_plays(
+        self, db: Session, video: Video, rallies, positions: Rows, track_teams, ball, court
+    ) -> dict[str, dict]:
+        """Serve, reception, set, attack … of every rally, and its winner (SPEC §5.8b).
+
+        DE: Aufschlag, Annahme, Zuspiel, Angriff … jedes Ballwechsels und sein Gewinner.
+        """
+        tracks_path = self._path(video, "tracks_raw.parquet")
+        if court is None or not ball or not rallies or not tracks_path.exists():
+            return {}
+        fps = video.fps or 25.0
+        spans = [
+            plays_service.RallySpan(
+                id=r.id,
+                frame_start=r.frame_start,
+                frame_end=r.frame_end,
+                sides=ball_cv.team_sides(positions, track_teams, r.frame_start, r.frame_end),
+                set_start=bool(r.set_start),
+            )
+            for r in rallies
+        ]
+        info = identities_service.track_info(db, self.storage, video)
+        people = PeopleIndex.read(
+            tracks_path,
+            plays_service.windows(spans, fps),
+            court,
+            fps=fps,
+            renumber=replay(track_edits_service.non_undone_edits(db, video.id)).track_nos,
+            players={no for no, track in info.items() if track["player"]},
+        )
+        return plays_service.find_plays(
+            spans,
+            ball,
+            people,
+            court,
+            fps=fps,
+            width_px=video.width,
+            height_px=video.height,
+            tracks=info,
+        )
 
     def _track_teams(
         self, db: Session, video: Video, positions: Rows, track_meta: dict[str, dict]
@@ -1287,6 +1341,22 @@ class LocalGPUProcessor:
                     "identity": identities[track.track_no],
                 }
         return meta
+
+
+def _use_ending(hint: dict, play: dict) -> None:
+    """Put how the rally ended into its ball hint (DE: das Ende in den Ball-Hinweis eintragen)."""
+    ending, winner = play["ending"], play["winner"]
+    result = ending["result"]
+    hint.update(
+        landing_x_m=ending["x_m"],
+        landing_y_m=ending["y_m"],
+        landing_side=ending["side"] if result else None,
+        landing={"in": "in", "net": "in", None: None}.get(result, "out"),
+        result=result,
+        winner_team_id=winner["team_id"],
+        winner_by=winner["by"],
+        confidence="high" if winner["confidence"] >= 0.6 else "low",
+    )
 
 
 def _cache_key(*parts) -> str:
