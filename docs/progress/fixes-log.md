@@ -630,3 +630,23 @@ the effect of the change, not the accuracy of a real match.
 
 ### How to verify
 - Open "Довідка", press "Відкрити демо-матч", wait until "Оброблено", look at every tab.
+
+## Re-check of the night's work (PRs 29–42) 2026-12-23
+
+- Corrections after "Видалити медіа, залишити статистику" work again. Any correction (number, split, slot,
+  side switch, calibration) needed the deleted video when the results kept from it were missing or stored by
+  an older version: the job failed and the statistics stayed old. Now camera movement and jersey colours known
+  from before are used, and players keep their teams.
+- A ball search that was cancelled or stopped half way no longer replaces the full ball path at the next
+  correction (rallies after that point lost their automatic winner).
+- "Економний" searches rallies whose borders were corrected by hand in full (before: only added ones).
+- "Видалити медіа" also deletes the cached pictures of players cut out of the video.
+
+### Checked without finding a problem
+- A database and a processed match made with the version before PR 29: all rows kept, same numbers shown,
+  corrections, backup and restore work.
+- Smoothing with fewer looks per second ("Економний", "Швидкий"): distances at most about 5 % shorter in a
+  simulation, so the presets stay comparable.
+
+### How to verify
+- `uv run pytest -m e2e -k "without_the_video or cancelled_ball"`

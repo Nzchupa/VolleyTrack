@@ -445,6 +445,17 @@ def _read_checkpoint(checkpoint_path: Path) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
+def pass_interrupted(detections_dir: Path) -> bool:
+    """Whether the detections in this folder cover only the start of the video.
+
+    False for passes of older versions, which did not note it.
+    DE: Ob die Erkennungen nur den Anfang des Videos abdecken; False bei Läufen älterer
+    Versionen, die das nicht vermerkten.
+    """
+    checkpoint = _read_checkpoint(detections_dir / "checkpoint.json")
+    return checkpoint is not None and checkpoint.get("complete") is False
+
+
 def _count_detections(detections_dir: Path) -> int:
     return sum(
         pq.ParquetFile(part).metadata.num_rows

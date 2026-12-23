@@ -182,6 +182,8 @@ def delete_media(db: Session, user: User, storage: Storage, video_id: str) -> Vi
         thumb_key(video),
         f"{video.storage_dir}/calib_frame.jpg",
         f"{video.storage_dir}/exports",
+        # Pictures of players cut out of the video (DE: Spielerbilder aus dem Video).
+        f"{video.storage_dir}/thumbs",
     ):
         if storage.exists(key):
             storage.delete_tree(key)

@@ -167,12 +167,16 @@ def test_delete_player_unassigns_tracks(api, sample_video) -> None:
 def test_delete_media_keeps_stats_and_cancels_open_jobs(api, sample_video) -> None:
     client, session, storage = api.client, api.session, api.storage
     seed = _seed(api, sample_video)
+    crop = storage.path_for(f"{seed.video.storage_dir}/thumbs/1_m_0.jpg")
+    crop.parent.mkdir(parents=True, exist_ok=True)
+    crop.write_bytes(b"player")
 
     response = client.delete(f"/api/videos/{seed.video_id}/media")
     assert response.status_code == 200
     assert response.json()["media_deleted"] is True
 
     assert not storage.exists(f"{seed.video.storage_dir}/proxy.mp4")
+    assert not crop.parent.exists()
     assert storage.exists(f"{seed.video.storage_dir}/tracks_raw.parquet")
     statuses = {j["status"] for j in client.get("/api/jobs").json()}
     assert statuses == {"cancelled"}

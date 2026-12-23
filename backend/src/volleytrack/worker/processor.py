@@ -38,6 +38,7 @@ from volleytrack.cv.detect import (
     UltralyticsDetector,
     detect_video,
     far_crop_imgsz,
+    pass_interrupted,
 )
 from volleytrack.cv.eco import (
     IDLE_SAMPLES_PER_S,
@@ -76,6 +77,7 @@ from volleytrack.cv.stats import compute_stats
 from volleytrack.cv.teams import (
     assign_teams_by_side,
     hex_to_lab,
+    near_team_of,
     net_sides,
     sample_jersey_colors,
     spread_rows,
@@ -413,7 +415,11 @@ class LocalGPUProcessor:
         search = calibration is not None and not is_training
         rallies = db.execute(
             select(Rally.frame_start, Rally.frame_end).where(
-                Rally.video_id == video.id, Rally.source == "manual", Rally.deleted.is_(False)
+                Rally.video_id == video.id,
+                # Also those whose borders the owner corrected.
+                # DE: Auch die, deren Grenzen der Besitzer korrigiert hat.
+                Rally.source.in_(("manual", rallies_service.EDITED)),
+                Rally.deleted.is_(False),
             )
         )
         keep = [(int(first), int(last_frame)) for first, last_frame in rallies]
@@ -805,7 +811,10 @@ class LocalGPUProcessor:
         )
         # Rebuild the ball now that people off the court are known (cheap, no detection).
         # DE: Ball neu ableiten, jetzt da Personen außerhalb des Feldes bekannt sind.
-        if any(self._path(video, "ball_detections").glob("part-*.parquet")):
+        # Not from a search that was stopped half way: the last full result is better.
+        # DE: Nicht aus einer abgebrochenen Suche: das letzte volle Ergebnis ist besser.
+        ball_dir = self._path(video, "ball_detections")
+        if any(ball_dir.glob("part-*.parquet")) and not pass_interrupted(ball_dir):
             self._build_ball_track(db, video)
 
     def _detect_camera_motion(
@@ -827,6 +836,15 @@ class LocalGPUProcessor:
             if progress:
                 progress(1, 1)
             return [CameraMotionSegment(*segment) for segment in cached]
+        if video.media_deleted:
+            # Nothing left to look at: keep what was found while the video was there.
+            # DE: Kein Video mehr da: es gilt, was damals gefunden wurde.
+            stored = db.scalars(
+                select(CameraMotion)
+                .where(CameraMotion.video_id == video.id)
+                .order_by(CameraMotion.frame_start)
+            )
+            return [CameraMotionSegment(m.frame_start, m.frame_end, m.shift_px) for m in stored]
         segments = detect_camera_motion(
             self._path(video, "proxy.mp4"),
             fps=fps,
@@ -895,7 +913,10 @@ class LocalGPUProcessor:
         # Drop automatic team guesses from earlier runs (e.g. before the event had teams, or
         # from an old pipeline); manual assignments (with a player) stay.
         # DE: Automatische Team-Zuordnungen früherer Läufe verwerfen; manuelle bleiben.
+        known_teams: dict[str, str] = {}
         for track in db.scalars(select(Track).where(Track.video_id == video.id)):
+            if track.team_id is not None:
+                known_teams[str(track.track_no)] = track.team_id
             if track.player_id is None:
                 track.team_id = None
                 track.team_confidence = None
@@ -928,6 +949,8 @@ class LocalGPUProcessor:
             }
             for team in teams[:2]
         )
+        if video.media_deleted and near_team_id is None and not track_colors:
+            near_team_id = near_team_of(track_near, known_teams, (teams[0].id, teams[1].id))
         assignment = assign_teams_by_side(
             track_near, track_colors, team_a, team_b, near_team=near_team_id
         )
@@ -969,7 +992,12 @@ class LocalGPUProcessor:
             for name, part in parts.items()
             if name not in cached
         }
-        if missing:
+        if missing and video.media_deleted:
+            # The video is gone: a new piece takes the colour of its raw track.
+            # DE: Das Video ist weg: ein neues Stück erbt die Farbe seines Roh-Tracks.
+            by_raw = {name.split(":")[0]: lab for name, lab in cached.items() if lab}
+            cached = {**cached, **{name: by_raw.get(name.split(":")[0]) for name in missing}}
+        elif missing:
             colors = sample_jersey_colors(
                 self._path(video, "proxy.mp4"),
                 [

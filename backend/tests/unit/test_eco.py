@@ -475,8 +475,9 @@ def test_eco_detects_players_and_ball_in_one_job(match, fake_models) -> None:
     assert fake_models["play"] == 80
 
 
-def test_eco_keeps_entered_rallies_and_whole_trainings(match, fake_models) -> None:
-    match.db.add(Rally(video_id=match.video.id, frame_start=300, frame_end=340, source="manual"))
+@pytest.mark.parametrize("source", ["manual", "edited"])
+def test_eco_keeps_entered_rallies_and_whole_trainings(match, fake_models, source) -> None:
+    match.db.add(Rally(video_id=match.video.id, frame_start=300, frame_end=340, source=source))
     match.db.commit()
     _run(match, "detect")
     assert fake_models["ball"] == 176 + (340 + 50) - (300 - 50) + 1

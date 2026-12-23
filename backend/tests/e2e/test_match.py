@@ -15,11 +15,12 @@ import numpy as np
 import pytest
 from app_driver import App, Footage
 from openpyxl import load_workbook
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 
+from volleytrack.cv import ball as ball_cv
 from volleytrack.cv import drawn_match as sm
 from volleytrack.db import session as db_session_module
-from volleytrack.db.models import Base
+from volleytrack.db.models import Base, Calibration, Job, Video
 from volleytrack.worker import processor as processor_module
 
 pytestmark = pytest.mark.e2e
@@ -404,6 +405,67 @@ def test_media_deleted_numbers_stay(match: App) -> None:
     assert players(match) == before
     match.call("GET", f"/videos/{match.ids['video1']}/stream", status=404)
     match.get(f"/events/{match.ids['event']}/export.xlsx")
+
+
+@pytest.mark.parametrize("near_known", [True, False])
+def test_corrections_without_the_video(match: App, footage: Footage, near_known: bool) -> None:
+    enter_lineups(match)
+    video, truth = match.ids["video1"], footage.truth[0]
+    before = players(match)
+    match.call("DELETE", f"/videos/{video}/media")
+    with db_session_module.get_session_factory()() as db:
+        row = db.get(Video, video)
+        # As left behind by an older version, which kept these results under other names.
+        # DE: Wie von einer älteren Version, die diese Ergebnisse unter anderen Namen ablegte.
+        (match.data_dir / row.storage_dir / "postprocess_cache.json").unlink()
+        if not near_known:
+            db.scalar(
+                select(Calibration).where(Calibration.video_id == video)
+            ).near_side_team_id = None
+            db.commit()
+    tracks = match.get(f"/videos/{video}/tracks")
+    teams = {t["track_no"]: t["team_id"] for t in tracks}
+    track = next(t for t in tracks if t["number"] == 7 and t["team_id"] == match.ids["A"])
+    cut = {"track_no": track["track_no"], "frame_idx": truth.rallies[1].serve_frame - 100}
+    split = match.post(f"/videos/{video}/track-edits", op="split", payload=cut)
+    match.work()
+    after = {t["track_no"]: t["team_id"] for t in match.get(f"/videos/{video}/tracks")}
+    assert after == {**teams, split["payload"]["new_track_no"]: match.ids["A"]}
+    match.post(f"/videos/{video}/track-edits/undo-last")
+    match.work()
+    for key, player in players(match).items():
+        assert player["distance_m"] == pytest.approx(before[key]["distance_m"], rel=0.001), key
+
+
+def test_cancelled_ball_search_keeps_the_ball(match: App, monkeypatch) -> None:
+    video = match.ids["video1"]
+    score = f"/events/{match.ids['event']}/score"
+    points = [r["point_team_id"] for r in match.get(score)["rallies"]]
+    assert all(points)
+    calls = 0
+
+    class Dies(sm.PixelBallDetector):
+        def detect(self, frames):
+            nonlocal calls
+            calls += 1
+            if calls == 130:
+                raise SystemExit("power cut")
+            return super().detect(frames)
+
+    monkeypatch.setattr(ball_cv, "UltralyticsBallDetector", Dies)
+    match.post(f"/videos/{video}/ball", preset="balanced")
+    with pytest.raises(SystemExit):
+        match.work()
+    job = next(j for j in match.get("/jobs") if j["kind"] == "ball" and j["status"] == "running")
+    match.post(f"/jobs/{job['id']}/cancel")
+    with db_session_module.get_session_factory()() as db:
+        db.execute(delete(Job).where(Job.status != "done"))
+        db.commit()
+    track = match.get(f"/videos/{video}/tracks")[0]
+    edit = {"op": "delete", "payload": {"track_no": track["track_no"]}}
+    match.post(f"/videos/{video}/track-edits", **edit)
+    match.work()
+    assert [r["point_team_id"] for r in match.get(score)["rallies"]] == points
 
 
 def test_deleted_event_leaves_nothing(match: App, footage: Footage) -> None:
