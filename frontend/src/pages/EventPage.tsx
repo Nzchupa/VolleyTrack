@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Download, Pencil, Trash2, Upload } from 'lucide-react'
+import { ChartColumn, Download, Pencil, Trash2, Upload } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner'
@@ -16,6 +16,7 @@ import { Select } from '@/components/ui/select'
 import { Tabs } from '@/components/ui/tabs'
 import { ActionsTab } from '@/features/actions/ActionsTab'
 import { FormationTab } from '@/features/analysis/FormationTab'
+import { OverviewTab } from '@/features/analysis/OverviewTab'
 import { PlayersTab } from '@/features/analysis/PlayersTab'
 import { RalliesTab } from '@/features/analysis/RalliesTab'
 import { CloudConfirmDialog } from '@/features/cloud/CloudConfirmDialog'
@@ -30,7 +31,7 @@ import { downloadExport, eventsApi, jobsApi, settingsApi, teamsApi, videosApi, t
 import { formatDate } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
-const TABS = ['videos', 'players', 'actions', 'formation', 'rallies', 'reel'] as const
+const TABS = ['videos', 'overview', 'players', 'actions', 'formation', 'rallies', 'reel'] as const
 
 export default function EventPage() {
   const { eventId } = useParams<{ eventId: string }>()
@@ -63,6 +64,7 @@ export default function EventPage() {
   }
   const openVideo = (videoId: string, time = 0) =>
     changeParams({ tab: 'videos', video: videoId, t: time.toFixed(1) })
+  const showPlayer = (player: string) => changeParams({ tab: 'players', player })
   const [editOpen, setEditOpen] = useState(false)
   const openVideos = () => setTab('videos')
 
@@ -147,7 +149,19 @@ export default function EventPage() {
           videoId={params.get('video')}
           startAt={Number(params.get('t')) || 0}
           onOpenVideo={openVideo}
+          onOpenStats={() => setTab('overview')}
           onSettle={(time) => changeParams({ t: time.toFixed(1) })}
+        />
+      )}
+      {tab === 'overview' && (
+        <OverviewTab
+          eventId={eventId!}
+          part={params.get('part') ?? ''}
+          onPartChange={(part) => changeParams({ part: part || null })}
+          onOpenVideos={openVideos}
+          onOpenRallies={() => setTab('rallies')}
+          onWatch={openVideo}
+          onShowPlayer={showPlayer}
         />
       )}
       {tab === 'players' && (
@@ -155,6 +169,8 @@ export default function EventPage() {
           eventId={eventId!}
           part={params.get('part') ?? ''}
           onPartChange={(part) => changeParams({ part: part || null })}
+          playerKey={params.get('player')}
+          onPlayerChange={(player) => changeParams({ player })}
           onOpenVideos={openVideos}
         />
       )}
@@ -164,6 +180,7 @@ export default function EventPage() {
           part={params.get('part') ?? ''}
           onPartChange={(part) => changeParams({ part: part || null })}
           onOpenVideos={openVideos}
+          onShowPlayer={showPlayer}
         />
       )}
       {tab === 'formation' && (
@@ -174,6 +191,8 @@ export default function EventPage() {
           eventId={eventId!}
           onOpenVideos={openVideos}
           onWatch={openVideo}
+          part={params.get('part') ?? ''}
+          onPartChange={(part) => changeParams({ part: part || null })}
           onShowPlayers={(rallyId) => changeParams({ tab: 'players', part: `rally:${rallyId}` })}
         />
       )}
@@ -215,6 +234,7 @@ interface VideoTabProps {
   videoId: string | null
   startAt: number
   onOpenVideo: (videoId: string) => void
+  onOpenStats: () => void
   onSettle: (time: number) => void
 }
 
@@ -225,6 +245,7 @@ function VideoTab({
   videoId,
   startAt,
   onOpenVideo,
+  onOpenStats,
   onSettle,
 }: VideoTabProps) {
   const { t } = useTranslation()
@@ -407,7 +428,7 @@ function VideoTab({
           onPlay={onOpenVideo}
         />
       )}
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <Button onClick={() => fileRef.current?.click()}>
           <Upload size={16} />
           {t('event.upload')}
@@ -431,6 +452,12 @@ function VideoTab({
           <option value="cloud">{t('preset.cloud')}</option>
         </Select>
         <span className="hidden text-sm text-muted-foreground lg:inline">{t('event.dropHint')}</span>
+        {videos.data?.some((video) => video.status === 'processed') && (
+          <Button variant="outline" className="sm:ml-auto" onClick={onOpenStats}>
+            <ChartColumn size={16} />
+            {t('event.openStats')}
+          </Button>
+        )}
       </div>
       {preset === 'eco' && (
         <p className="max-w-2xl text-sm text-muted-foreground">{t('event.ecoHint')}</p>
