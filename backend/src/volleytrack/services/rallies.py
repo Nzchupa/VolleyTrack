@@ -63,6 +63,8 @@ def create_rally(
 ) -> Rally | None:
     if videos_repo.get_video(db, user.id, video_id) is None:
         return None
+    if frame_end <= frame_start:
+        raise ValueError("frame_end must be after frame_start")
     rally = Rally(video_id=video_id, frame_start=frame_start, frame_end=frame_end, source="manual")
     db.add(rally)
     db.commit()
@@ -81,6 +83,8 @@ def update_rally(db: Session, user: User, rally_id: str, **fields) -> Rally | No
     rally = _get_rally(db, user, rally_id)
     if rally is None:
         return None
+    if fields.get("frame_end", rally.frame_end) <= fields.get("frame_start", rally.frame_start):
+        raise ValueError("frame_end must be after frame_start")
     for key in ("point_team_id", "serving_team_id"):
         if fields.get(key) is not None:
             _check_event_team(db, rally, fields[key])
@@ -97,8 +101,6 @@ def update_rally(db: Session, user: User, rally_id: str, **fields) -> Rally | No
         setattr(rally, key, value)
     if rally.source == "auto" and _span(rally) != before:
         rally.source = EDITED
-    if rally.frame_end <= rally.frame_start:
-        raise ValueError("frame_end must be after frame_start")
     db.commit()
     db.refresh(rally)
     return rally

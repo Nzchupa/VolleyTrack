@@ -9,7 +9,7 @@ import tempfile
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, status
 from fastapi.responses import FileResponse, Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -116,7 +116,13 @@ def thumb(video_id: str, db: Db, user: CurrentUser, storage: StorageDep):
 
 
 @router.get("/videos/{video_id}/frame")
-def frame(video_id: str, idx: int, db: Db, user: CurrentUser, storage: StorageDep):
+def frame(
+    video_id: str,
+    idx: Annotated[int, Query(ge=0)],
+    db: Db,
+    user: CurrentUser,
+    storage: StorageDep,
+):
     video = _get_video_or_404(db, user, video_id)
     proxy = storage.path_for(videos_service.proxy_key(video))
     if not proxy.exists():
@@ -126,7 +132,10 @@ def frame(video_id: str, idx: int, db: Db, user: CurrentUser, storage: StorageDe
     # DE: Temporäre Datei pro Anfrage; eine gemeinsame Datei führte zu Wettläufen.
     with tempfile.TemporaryDirectory(prefix="vt-frame-") as tmp:
         out = Path(tmp) / "frame.jpg"
-        extract_frame(proxy, out, frame_idx=idx, fps=video.fps or 25.0)
+        try:
+            extract_frame(proxy, out, frame_idx=idx, fps=video.fps or 25.0)
+        except IndexError as exc:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "frame not found") from exc
         content = out.read_bytes()
     return Response(content=content, media_type="image/jpeg")
 

@@ -5,6 +5,7 @@ import { Pencil, Plus, Trash2, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { ErrorState } from '@/components/ErrorState'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -104,6 +105,8 @@ export default function TeamsPage() {
             />
           ))}
         </div>
+      ) : teams.isError ? (
+        <ErrorState error={teams.error} onRetry={() => void teams.refetch()} />
       ) : (
         <EmptyState text={t('pages.teams.empty')} />
       )}
@@ -189,6 +192,7 @@ function TeamCard({ team, onEdit, onDelete }: { team: Team; onEdit: () => void; 
       queryClient.invalidateQueries({ queryKey: ['players', team.id] })
       setNumber('')
     },
+    onError: (error) => toast.error(error.message),
   })
 
   const removePlayer = useMutation({
@@ -217,6 +221,9 @@ function TeamCard({ team, onEdit, onDelete }: { team: Team; onEdit: () => void; 
         </button>
       </div>
 
+      {players.isError && (
+        <ErrorState error={players.error} onRetry={() => void players.refetch()} />
+      )}
       <div className="mt-3 flex flex-wrap items-center gap-1">
         {players.data?.map((player) => (
           <span
@@ -241,6 +248,7 @@ function TeamCard({ team, onEdit, onDelete }: { team: Team; onEdit: () => void; 
           <input
             type="number"
             min={1}
+            max={99}
             value={number}
             onChange={(event) => setNumber(event.target.value)}
             placeholder={t('teams.number')}

@@ -358,3 +358,24 @@ cd ../frontend && pnpm lint && pnpm typecheck && pnpm test && pnpm build        
 - "Обробити" a long video, meanwhile save something in "Команди": it saves at once.
 - "Черга" → cancel a running "Проксі": it stops within seconds, "Повторити" works.
 - Start an upload, open "Події" and come back: the progress is still there.
+
+## Code review 2026-12-22, package E: export, screens, API
+
+- MP4 export: the picture is no longer cut where the sound track ends (missing sound is silence),
+  and an export with missing frames fails with a reason instead of ending as "Готово".
+- Bad input gives a readable refusal instead of a crash (500): duplicate jersey number, number
+  outside 1–99, bad colour, rally that ends before it starts, unknown or collinear court points,
+  frame past the end, team of another owner, required field set to null.
+- Every screen tells "could not be loaded" from "nothing here yet" and offers "Спробувати ще".
+  Error messages are Ukrainian sentences; raw JSON is never shown.
+- Calibration: a click counts only for the frame that is really on screen, the slider loads only the
+  frame it rests on and ends at the last frame, the zoom stays when the frame changes. A frame is now
+  exactly the asked one (29.97 fps videos could show the next one).
+- Another video of the event opens with a fresh player: time, picked player and lineup draft are reset.
+- Deleting a team also clears the near side in calibrations and the point winner of rallies.
+- Not done, needs the owner's OK: `foreign_keys=ON` with a one-time cleanup of orphan rows.
+
+### How to verify
+- "Команди": add number 7 twice, the second time says that the number is taken.
+- Stop the app window with the API, open "Події": an error with "Спробувати ще", not "Ще немає подій".
+- Calibration: drag the slider quickly; "Кадр завантажується…" until the picture matches the number.

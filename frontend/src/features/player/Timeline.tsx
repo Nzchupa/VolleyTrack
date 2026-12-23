@@ -3,7 +3,9 @@ import { useRef } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Plus, Trash2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 
+import { ErrorState } from '@/components/ErrorState'
 import { Button } from '@/components/ui/button'
 import { ralliesApi, teamsApi, type Rally } from '@/lib/api'
 
@@ -35,11 +37,13 @@ export function Timeline({ videoId, fps, currentTime, durationS, onSeek }: Timel
       return ralliesApi.create(videoId, Math.max(0, frame - Math.round(fps)), frame + Math.round(fps))
     },
     onSuccess: refresh,
+    onError: (error) => toast.error(error.message),
   })
 
   const remove = useMutation({
     mutationFn: (id: string) => ralliesApi.remove(id),
     onSuccess: refresh,
+    onError: (error) => toast.error(error.message),
   })
 
   function seek(event: React.MouseEvent) {
@@ -67,6 +71,9 @@ export function Timeline({ videoId, fps, currentTime, durationS, onSeek }: Timel
         </Button>
       </div>
 
+      {rallies.isError && !rallies.data && (
+        <ErrorState error={rallies.error} onRetry={() => void rallies.refetch()} />
+      )}
       <div
         ref={barRef}
         onClick={seek}

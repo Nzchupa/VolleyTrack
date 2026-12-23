@@ -65,7 +65,6 @@ describe('QueuePage', () => {
       }) as unknown as Response,
     )
 
-    // Earlier tests' renders stay in the document; query only this one.
     const { container } = render(
       <Providers>
         <MemoryRouter>

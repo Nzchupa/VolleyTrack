@@ -18,6 +18,7 @@ from volleytrack.cv.geometry import (
     visible_polygon,
 )
 from volleytrack.db.models import Calibration, User, Video
+from volleytrack.db.repositories import teams as teams_repo
 from volleytrack.db.repositories import videos as videos_repo
 from volleytrack.services import track_edits as track_edits_service
 
@@ -105,6 +106,8 @@ def save_calibration(
     video = videos_repo.get_video(db, user.id, video_id)
     if video is None:
         return None
+    if near_side_team_id and teams_repo.get_team(db, user.id, near_side_team_id) is None:
+        raise ValueError("team not found")
     return _store(
         db,
         user,

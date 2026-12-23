@@ -4,21 +4,52 @@ DE: Pydantic-Request/Response-Schemata für die API.
 """
 
 import datetime
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
+
+from volleytrack.cv.geometry import COURT_POINTS
+
+HexColor = Annotated[str, Field(pattern=r"^#[0-9A-Fa-f]{6}$")]
+JerseyNumber = Annotated[int, Field(ge=1, le=99)]
+
+
+def _known_points(points: dict[str, tuple[float, float]]) -> dict[str, tuple[float, float]]:
+    unknown = sorted(set(points) - set(COURT_POINTS))
+    if unknown:
+        raise ValueError(f"unknown court points: {', '.join(unknown)}")
+    return points
+
+
+CourtPoints = Annotated[dict[str, tuple[float, float]], AfterValidator(_known_points)]
+
+
+class PatchModel(BaseModel):
+    """Partial update: a field may be left out, but a required column cannot become null.
+
+    DE: Teil-Update: Felder dürfen fehlen, Pflichtspalten aber nicht null werden.
+    """
+
+    @model_validator(mode="after")
+    def _no_null_in_required_columns(self):
+        nullable = {"color_libero", "date", "location", "team_a_id", "team_b_id", "notes"}
+        for name in self.model_fields_set - nullable:
+            if getattr(self, name) is None:
+                raise ValueError(f"{name} must not be null")
+        return self
 
 
 class TeamCreate(BaseModel):
     name: str
-    color_primary: str = "#22C55E"
-    color_libero: str | None = None
+    color_primary: HexColor = "#22C55E"
+    color_libero: HexColor | None = None
     is_mine: bool = False
 
 
-class TeamUpdate(BaseModel):
+class TeamUpdate(PatchModel):
     name: str | None = None
-    color_primary: str | None = None
-    color_libero: str | None = None
+    color_primary: HexColor | None = None
+    color_libero: HexColor | None = None
     is_mine: bool | None = None
 
 
@@ -33,7 +64,7 @@ class TeamOut(BaseModel):
 
 
 class PlayerCreate(BaseModel):
-    number: int
+    number: JerseyNumber
 
 
 class PlayerOut(BaseModel):
@@ -45,7 +76,7 @@ class PlayerOut(BaseModel):
 
 
 class EventCreate(BaseModel):
-    kind: str = "match"
+    kind: Literal["match", "training"] = "match"
     title: str
     date: datetime.date | None = None
     location: str | None = None
@@ -54,8 +85,8 @@ class EventCreate(BaseModel):
     notes: str | None = None
 
 
-class EventUpdate(BaseModel):
-    kind: str | None = None
+class EventUpdate(PatchModel):
+    kind: Literal["match", "training"] | None = None
     title: str | None = None
     date: datetime.date | None = None
     location: str | None = None
@@ -77,7 +108,7 @@ class EventOut(BaseModel):
     notes: str | None
 
 
-class VideoUpdate(BaseModel):
+class VideoUpdate(PatchModel):
     order_index: int | None = None
 
 
@@ -99,9 +130,9 @@ class VideoOut(BaseModel):
 
 
 class CalibrationPreviewRequest(BaseModel):
-    points: dict[str, tuple[float, float]]
-    width: int
-    height: int
+    points: CourtPoints
+    width: int = Field(gt=0)
+    height: int = Field(gt=0)
 
 
 class CalibrationPreviewResponse(BaseModel):
@@ -112,10 +143,10 @@ class CalibrationPreviewResponse(BaseModel):
 
 
 class CalibrationSaveRequest(BaseModel):
-    frame_idx: int
-    points: dict[str, tuple[float, float]]
-    width: int
-    height: int
+    frame_idx: int = Field(ge=0)
+    points: CourtPoints
+    width: int = Field(gt=0)
+    height: int = Field(gt=0)
     near_side_team_id: str | None = None
 
 

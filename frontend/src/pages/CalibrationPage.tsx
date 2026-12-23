@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next'
 import { useParams } from 'react-router-dom'
 
 import { BackButton } from '@/components/BackButton'
+import { ErrorState } from '@/components/ErrorState'
 import { toast } from 'sonner'
 
 import { AnchorsPanel } from '@/features/calibration/AnchorsPanel'
@@ -22,6 +23,7 @@ import {
   anchorsApi,
   calibrationApi,
   eventsApi,
+  notReady,
   teamsApi,
   videosApi,
   type PlayerAnchor,
@@ -109,7 +111,8 @@ export default function CalibrationPage() {
 
   const width = video.data?.width ?? 1280
   const height = video.data?.height ?? 720
-  const maxFrames = Math.max(0, Math.round((video.data?.duration_s ?? 0) * (video.data?.fps ?? 25)))
+  const frameCount = Math.round((video.data?.duration_s ?? 0) * (video.data?.fps ?? 25))
+  const lastFrame = Math.max(0, frameCount - 1)
 
   const pointsDict = useMemo(() => {
     const result: Record<string, [number, number]> = {}
@@ -267,6 +270,11 @@ export default function CalibrationPage() {
     onError: (error) => toast.error(error.message),
   })
 
+  // 404 = not calibrated yet, which is where everybody starts.
+  // DE: 404 = noch nicht kalibriert, der normale Anfang.
+  const broken = [video, event, teams, anchors, saved].find(
+    (query) => query.isError && !(query === saved && notReady(query.error)),
+  )
   const error = preview.data?.reprojection_error_px
   const otherVideos = (eventVideos.data ?? []).filter((item) => item.id !== videoId)
 
@@ -300,14 +308,18 @@ export default function CalibrationPage() {
       <BackButton fallback={`/events/${eventId}`} />
       <h1 className="text-2xl font-bold md:text-3xl">{t('calibration.title')}</h1>
 
+      {broken?.error && (
+        <ErrorState error={broken.error} onRetry={() => void broken.refetch()} />
+      )}
+
       <div className="mt-4 grid gap-6 lg:grid-cols-[1fr_260px]">
-        <div>
+        <div className="min-w-0">
           <div className="mb-2 flex items-center gap-3">
             <span className="text-sm text-muted-foreground">{t('calibration.frame')}</span>
             <input
               type="range"
               min={0}
-              max={maxFrames}
+              max={lastFrame}
               value={frameIdx}
               onChange={(event) => setFrameIdx(Number(event.target.value))}
               className="flex-1"
@@ -411,12 +423,17 @@ export default function CalibrationPage() {
                     {t('calibration.error', { value: error.toFixed(2) })}
                   </span>
                 )}
-                {Object.keys(pointsDict).length === 4 && (
+                {preview.isError && (
+                  <span role="alert" className="text-sm text-destructive">
+                    {preview.error.message}
+                  </span>
+                )}
+                {Object.keys(pointsDict).length === 4 && !preview.isError && (
                   <span className="text-sm text-muted-foreground">
                     {t('calibration.fewPoints')}
                   </span>
                 )}
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <Label className="whitespace-nowrap">{t('calibration.nearSideTeam')}</Label>
                   <Select
                     className="w-44"

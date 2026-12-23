@@ -68,7 +68,10 @@ def list_players(team_id: str, db: Db, user: CurrentUser) -> list:
     status_code=status.HTTP_201_CREATED,
 )
 def create_player(team_id: str, payload: schemas.PlayerCreate, db: Db, user: CurrentUser):
-    player = teams_service.create_player(db, user, team_id, payload.number)
+    try:
+        player = teams_service.create_player(db, user, team_id, payload.number)
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     if player is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "team not found")
     return player

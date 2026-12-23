@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 
+import { ErrorState } from '@/components/ErrorState'
 import { Minimap } from '@/features/player/Minimap'
 import { PointButtons } from '@/features/score/PointButtons'
 import { scoreApi, teamsApi, type BallHint } from '@/lib/api'
@@ -48,7 +49,14 @@ export function RalliesTab({ eventId }: { eventId: string }) {
   const hasTeams = !score.data?.needs_teams && pair.every(Boolean)
   const selectedRally = rallies.find((rally) => rally.id === selected)
 
-  if (score.isSuccess && rallies.length === 0) {
+  if (score.isPending) {
+    return <p className="mt-4 text-sm text-muted-foreground">{t('common.loading')}</p>
+  }
+  if (score.isError && !score.data) {
+    return <ErrorState error={score.error} onRetry={() => void score.refetch()} />
+  }
+
+  if (rallies.length === 0) {
     return (
       <div className="mt-4 rounded-lg border border-dashed border-border p-6 text-sm text-muted-foreground">
         {t('rallies.empty')}

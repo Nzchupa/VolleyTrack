@@ -15,6 +15,7 @@ import {
   YAxis,
 } from 'recharts'
 
+import { ErrorState } from '@/components/ErrorState'
 import { Card } from '@/components/ui/card'
 import { compareApi, eventsApi } from '@/lib/api'
 
@@ -82,11 +83,20 @@ export default function ComparePage() {
         ))}
       </div>
 
+      {events.isPending && <p className="text-muted-foreground">{t('common.loading')}</p>}
+      {events.isError && (
+        <ErrorState error={events.error} onRetry={() => void events.refetch()} />
+      )}
+
       {selected.length < 2 ? (
         <div className="mt-6 flex items-center justify-center rounded-lg border border-dashed border-border p-10 text-center">
           <p className="text-muted-foreground">{t('pages.compare.empty')}</p>
         </div>
-      ) : compare.data && players.length === 0 ? (
+      ) : compare.isError ? (
+        <ErrorState error={compare.error} onRetry={() => void compare.refetch()} />
+      ) : compare.isPending ? (
+        <p className="mt-6 text-muted-foreground">{t('common.loading')}</p>
+      ) : players.length === 0 ? (
         <div className="mt-6 flex items-center justify-center rounded-lg border border-dashed border-border p-10 text-center">
           <p className="text-muted-foreground">{t('pages.compare.noPlayers')}</p>
         </div>

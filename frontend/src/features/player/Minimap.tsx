@@ -4,10 +4,11 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { ErrorState } from '@/components/ErrorState'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
-import { positionsApi, teamsApi, tracksApi, type TrackDisplay } from '@/lib/api'
+import { notReady, positionsApi, teamsApi, tracksApi, type TrackDisplay } from '@/lib/api'
 import { COURT_LINES, courtToCanvas } from '@/lib/court'
 
 import { frameAt, HOLD_FRAMES } from './overlayFrames'
@@ -204,6 +205,9 @@ export function Minimap({ videoId, fps, currentTime, allPeople = false }: Minima
         onClick={onCanvasClick}
         className="aspect-[9/18] w-full cursor-pointer rounded-lg border border-border"
       />
+      {positions.isError && !notReady(positions.error) && (
+        <ErrorState error={positions.error} onRetry={() => void positions.refetch()} />
+      )}
       {pickedInfo && (
         <div className="space-y-2 rounded-lg border border-border bg-card p-3">
           <div className="font-medium">{t('player.assignTitle', { label: pickedInfo.label })}</div>

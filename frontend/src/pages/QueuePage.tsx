@@ -160,7 +160,9 @@ export default function QueuePage() {
             </div>
           ))}
         </div>
-      ) : jobs.isError ? null : (
+      ) : jobs.isError ? null : jobs.isPending ? (
+        <p className="mt-6 text-muted-foreground">{t('common.loading')}</p>
+      ) : (
         <div className="mt-6 flex items-center justify-center rounded-lg border border-dashed border-border p-10 text-center">
           <p className="text-muted-foreground">{t('pages.queue.empty')}</p>
         </div>

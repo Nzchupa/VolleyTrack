@@ -8,7 +8,7 @@ from __future__ import annotations
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from volleytrack.core.auth import get_current_user
@@ -25,12 +25,12 @@ StorageDep = Annotated[Storage, Depends(get_storage)]
 
 
 class RallyCreate(BaseModel):
-    frame_start: int
+    frame_start: int = Field(ge=0)
     frame_end: int
 
 
 class RallyUpdate(BaseModel):
-    frame_start: int | None = None
+    frame_start: int | None = Field(default=None, ge=0)
     frame_end: int | None = None
     # Explicit null clears the winner / server / override (SPEC §5.8a).
     # DE: Explizites null löscht Gewinner / Aufschlag / Satzbeginn.
@@ -67,9 +67,16 @@ def list_rallies(video_id: str, db: Db, user: CurrentUser, storage: StorageDep):
 
 @router.post("/videos/{video_id}/rallies", status_code=status.HTTP_201_CREATED)
 def create_rally(video_id: str, payload: RallyCreate, db: Db, user: CurrentUser):
-    rally = rallies_service.create_rally(
-        db, user, video_id=video_id, frame_start=payload.frame_start, frame_end=payload.frame_end
-    )
+    try:
+        rally = rallies_service.create_rally(
+            db,
+            user,
+            video_id=video_id,
+            frame_start=payload.frame_start,
+            frame_end=payload.frame_end,
+        )
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
     if rally is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "video not found")
     return _out(rally)

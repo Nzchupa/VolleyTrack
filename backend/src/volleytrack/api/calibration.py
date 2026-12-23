@@ -41,17 +41,20 @@ def save_calibration(
     user: CurrentUser,
     storage: StorageDep,
 ):
-    calibration = calibration_service.save_calibration(
-        db,
-        user,
-        storage,
-        video_id=video_id,
-        frame_idx=payload.frame_idx,
-        points=payload.points,
-        width=payload.width,
-        height=payload.height,
-        near_side_team_id=payload.near_side_team_id,
-    )
+    try:
+        calibration = calibration_service.save_calibration(
+            db,
+            user,
+            storage,
+            video_id=video_id,
+            frame_idx=payload.frame_idx,
+            points=payload.points,
+            width=payload.width,
+            height=payload.height,
+            near_side_team_id=payload.near_side_team_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
     if calibration is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "video not found")
     return calibration
@@ -65,7 +68,14 @@ def preview_calibration(
 ):
     if videos_repo.get_video(db, user.id, video_id) is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "video not found")
-    return calibration_service.preview(payload.points, width=payload.width, height=payload.height)
+    try:
+        return calibration_service.preview(
+            payload.points, width=payload.width, height=payload.height
+        )
+    except ValueError as exc:
+        # Fewer than four points, or four of them on one line.
+        # DE: Weniger als vier Punkte oder vier auf einer Linie.
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
 
 
 @router.post(

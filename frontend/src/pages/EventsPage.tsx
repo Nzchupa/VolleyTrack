@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router-dom'
 import { toast } from 'sonner'
 
+import { ErrorState } from '@/components/ErrorState'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -163,6 +164,8 @@ export default function EventsPage() {
             </Card>
           ))}
         </div>
+      ) : events.isError ? (
+        <ErrorState error={events.error} onRetry={() => void events.refetch()} />
       ) : (
         <div className="mt-6 flex items-center justify-center rounded-lg border border-dashed border-border p-10 text-center">
           <p className="text-muted-foreground">{t('pages.events.empty')}</p>

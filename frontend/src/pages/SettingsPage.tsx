@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { ErrorState } from '@/components/ErrorState'
 import { useTheme } from '@/app/theme'
 import { Label } from '@/components/ui/label'
 import { Select } from '@/components/ui/select'
@@ -47,6 +48,7 @@ export default function SettingsPage() {
           <Label>{t('settings.defaultPreset')}</Label>
           <Select
             value={defaultPreset}
+            disabled={!settings.data}
             onChange={(event) => save.mutate({ default_preset: { value: event.target.value } })}
           >
             <option value="fast">{t('preset.fast')}</option>
@@ -54,14 +56,22 @@ export default function SettingsPage() {
             <option value="accurate">{t('preset.accurate')}</option>
             <option value="cloud">{t('preset.cloud')}</option>
           </Select>
+          {settings.isError && (
+            <ErrorState error={settings.error} onRetry={() => void settings.refetch()} />
+          )}
         </div>
       </div>
 
       <div className="mt-8">
         <h2 className="text-lg font-semibold">{t('settings.storage')}</h2>
-        <p className="mt-2 text-sm text-muted-foreground">
-          {t('settings.totalStorage', { size: formatBytes(storage.data?.total_bytes ?? 0) })}
-        </p>
+        {storage.isError && (
+          <ErrorState error={storage.error} onRetry={() => void storage.refetch()} />
+        )}
+        {storage.data && (
+          <p className="mt-2 text-sm text-muted-foreground">
+            {t('settings.totalStorage', { size: formatBytes(storage.data.total_bytes) })}
+          </p>
+        )}
         <div className="mt-3 space-y-2">
           {storage.data?.events.map((event) => (
             <div

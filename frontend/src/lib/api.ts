@@ -1,24 +1,25 @@
 /** Typed API client for the VolleyTrack backend. */
 
+import { ApiError, apiError, notReady } from './apiError'
+
 const BASE = '/api'
 
-export class ApiError extends Error {
-  constructor(
-    public status: number,
-    message: string,
-  ) {
-    super(message)
-  }
+export { ApiError, notReady }
+
+/** fetch that turns "no answer at all" into a readable error. */
+function send(path: string, options?: RequestInit): Promise<Response> {
+  return fetch(`${BASE}${path}`, options).catch(() => {
+    throw apiError(0)
+  })
 }
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
-  const response = await fetch(`${BASE}${path}`, {
+  const response = await send(path, {
     ...options,
     headers: { 'Content-Type': 'application/json', ...options.headers },
   })
   if (!response.ok) {
-    const body = await response.text()
-    throw new ApiError(response.status, body || response.statusText)
+    throw apiError(response.status, await response.text())
   }
   if (response.status === 204) {
     return undefined as T
@@ -142,10 +143,10 @@ function uploadVideo(
       if (xhr.status >= 200 && xhr.status < 300) {
         resolve(JSON.parse(xhr.responseText) as Video)
       } else {
-        reject(new ApiError(xhr.status, xhr.responseText))
+        reject(apiError(xhr.status, xhr.responseText))
       }
     }
-    xhr.onerror = () => reject(new ApiError(0, 'upload failed'))
+    xhr.onerror = () => reject(apiError(0))
     xhr.onabort = () => reject(new ApiError(0, 'upload cancelled'))
     signal?.addEventListener('abort', () => xhr.abort())
     const form = new FormData()
@@ -197,9 +198,9 @@ export const videosApi = {
 }
 
 export async function downloadExport(eventId: string): Promise<void> {
-  const response = await fetch(`${BASE}/events/${eventId}/export.xlsx`)
+  const response = await send(`/events/${eventId}/export.xlsx`)
   if (!response.ok) {
-    throw new ApiError(response.status, response.statusText)
+    throw apiError(response.status, await response.text())
   }
   const blob = await response.blob()
   const url = URL.createObjectURL(blob)

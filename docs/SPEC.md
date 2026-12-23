@@ -264,7 +264,8 @@ unknown), numbered by first appearance:
 1. Min-cost matching (Hungarian) of tracklet ends to starts of the same team: allowed when the
    gap ≤ 8 s, overlap ≤ 0.2 s and the court distance ≤ 6 m/s × gap + 1.5 m; cost = distance
    between the ends extrapolated by their velocity to the middle of the gap + 0.5 × gap (s);
-   starting a new slot costs 6.
+   starting a new slot costs 6. A team that ends above its capacity is also filled in order of
+   appearance, and the result that gives more court time a slot is kept.
 2. While a team has more slots than its capacity (6, or 7 with a libero colour), merge the two
    slots with the smallest mean jump at their junctions that never overlap in time.
 3. If slots still overlap beyond capacity (more people of one team at once than can play), keep
@@ -503,6 +504,12 @@ GET    /compare                              ?team_id=&event_ids=
 
 GET/PUT /settings
 ```
+
+Bad input is answered with 4xx, never 500: 422 for values that cannot be right (jersey number outside
+1–99, colour that is not `#RRGGBB`, unknown court point, court points on one line, rally that ends
+before it starts, team of another owner), 409 for a conflict (jersey number already in the team), 404
+for a frame past the end of the video. The UI shows a sentence, never the raw answer, and a failed
+request is shown as an error with "Спробувати ще", not as an empty screen.
 
 Overlay response format (`?kp=true` adds keypoints as a 7th element: 34 ints `[x0, y0, …]`,
 -1 = not visible): `{fps, frames: [[frame_idx, [[track_id, x1, y1, x2, y2, interpolated], …]], …]}`

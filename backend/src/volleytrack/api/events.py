@@ -41,7 +41,10 @@ def list_events(
 
 @router.post("/events", response_model=schemas.EventOut, status_code=status.HTTP_201_CREATED)
 def create_event(payload: schemas.EventCreate, db: Db, user: CurrentUser):
-    return events_service.create_event(db, user, **payload.model_dump())
+    try:
+        return events_service.create_event(db, user, **payload.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
 
 
 @router.get("/events/{event_id}", response_model=schemas.EventOut)
@@ -54,9 +57,12 @@ def get_event(event_id: str, db: Db, user: CurrentUser):
 
 @router.patch("/events/{event_id}", response_model=schemas.EventOut)
 def update_event(event_id: str, payload: schemas.EventUpdate, db: Db, user: CurrentUser):
-    event = events_service.update_event(
-        db, user, event_id, **payload.model_dump(exclude_unset=True)
-    )
+    try:
+        event = events_service.update_event(
+            db, user, event_id, **payload.model_dump(exclude_unset=True)
+        )
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
     if event is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "event not found")
     return event

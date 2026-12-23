@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router-dom'
 
 import { heatmapApi, statsApi, teamsApi, videosApi } from '@/lib/api'
+import { ErrorState } from '@/components/ErrorState'
 import { HeatmapCanvas } from './HeatmapCanvas'
 
 // Tracks seen for less than this are usually fragments (a player lost and found again,
@@ -38,6 +39,10 @@ export function PlayersTab({ eventId }: { eventId: string }) {
 
   if (stats.isPending) {
     return <p className="mt-4 text-sm text-muted-foreground">{t('common.loading')}</p>
+  }
+
+  if (stats.isError && !stats.data) {
+    return <ErrorState error={stats.error} onRetry={() => void stats.refetch()} />
   }
 
   if (all.length === 0) {
@@ -114,8 +119,12 @@ export function PlayersTab({ eventId }: { eventId: string }) {
         <div>
           {selected && heatmap.data ? (
             <HeatmapCanvas heatmap={heatmap.data.heatmap} />
+          ) : selected && heatmap.isError ? (
+            <ErrorState error={heatmap.error} onRetry={() => void heatmap.refetch()} />
           ) : (
-            <p className="text-sm text-muted-foreground">{t('players.select')}</p>
+            <p className="text-sm text-muted-foreground">
+              {t(selected ? 'common.loading' : 'players.select')}
+            </p>
           )}
         </div>
       </div>

@@ -7,6 +7,7 @@ import { useParams } from 'react-router-dom'
 import { BackButton } from '@/components/BackButton'
 import { toast } from 'sonner'
 
+import { ErrorState } from '@/components/ErrorState'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -169,6 +170,10 @@ export default function TrackEditorPage() {
 
       <div className="mt-4 grid gap-4 md:grid-cols-[1fr_260px]">
         <div className="space-y-1 md:order-first">
+          {tracks.isPending && <p className="text-muted-foreground">{t('common.loading')}</p>}
+          {tracks.isError && (
+            <ErrorState error={tracks.error} onRetry={() => void tracks.refetch()} />
+          )}
           {filtered.map((track) => (
             <div
               key={track.id}

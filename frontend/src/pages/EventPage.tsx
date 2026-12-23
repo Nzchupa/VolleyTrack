@@ -7,6 +7,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom'
 import { toast } from 'sonner'
 
 import { BackButton } from '@/components/BackButton'
+import { ErrorState } from '@/components/ErrorState'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Progress } from '@/components/ui/progress'
@@ -76,6 +77,8 @@ export default function EventPage() {
           </Button>
         </div>
       </div>
+
+      {event.isError && <ErrorState error={event.error} onRetry={() => void event.refetch()} />}
 
       <div className="mt-4">
         <Tabs tabs={tabs} value={tab} onChange={setTab} />
@@ -439,13 +442,21 @@ function VideoTab({ eventId }: { eventId: string }) {
               </div>
             ))}
         </div>
+      ) : videos.isPending ? (
+        <p className="text-muted-foreground">{t('common.loading')}</p>
+      ) : videos.isError ? (
+        <ErrorState error={videos.error} onRetry={() => void videos.refetch()} />
       ) : (
         <div className="flex items-center justify-center rounded-lg border border-dashed border-border p-10 text-center">
           <p className="text-muted-foreground">{t('event.noVideos')}</p>
         </div>
       )}
 
-      {selectedVideoId && <PlayerView videoId={selectedVideoId} />}
+      {selectedVideoId && (
+        // A new player per video: time, picked player and drafts belong to one video.
+        // DE: Neuer Player je Video: Zeit, Auswahl und Entwürfe gehören zu einem Video.
+        <PlayerView key={selectedVideoId} videoId={selectedVideoId} />
+      )}
     </div>
   )
 }

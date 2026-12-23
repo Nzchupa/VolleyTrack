@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from volleytrack.core.storage import Storage
 from volleytrack.db.models import Event, User
 from volleytrack.db.repositories import events as events_repo
+from volleytrack.db.repositories import teams as teams_repo
 from volleytrack.db.repositories import videos as videos_repo
 from volleytrack.services import videos as videos_service
 
@@ -34,11 +35,19 @@ def get_event(db: Session, user: User, event_id: str) -> Event | None:
     return events_repo.get_event(db, user.id, event_id)
 
 
+def _check_teams(db: Session, user: User, fields: dict) -> None:
+    for key in ("team_a_id", "team_b_id"):
+        if fields.get(key) and teams_repo.get_team(db, user.id, fields[key]) is None:
+            raise ValueError("team not found")
+
+
 def create_event(db: Session, user: User, **fields) -> Event:
+    _check_teams(db, user, fields)
     return events_repo.create_event(db, user.id, **fields)
 
 
 def update_event(db: Session, user: User, event_id: str, **fields) -> Event | None:
+    _check_teams(db, user, fields)
     return events_repo.update_event(db, user.id, event_id, **fields)
 
 
