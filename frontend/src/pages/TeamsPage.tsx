@@ -5,6 +5,7 @@ import { Pencil, Plus, Trash2, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { EmptyState } from '@/components/EmptyState'
 import { ErrorState } from '@/components/ErrorState'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -108,7 +109,12 @@ export default function TeamsPage() {
       ) : teams.isError ? (
         <ErrorState error={teams.error} onRetry={() => void teams.refetch()} />
       ) : (
-        <EmptyState text={t('pages.teams.empty')} />
+        <EmptyState text={t('pages.teams.empty')}>
+          <Button onClick={openCreate}>
+            <Plus size={16} />
+            {t('pages.teams.action')}
+          </Button>
+        </EmptyState>
       )}
 
       <Dialog open={open} onClose={close} title={editing ? t('teams.edit') : t('teams.create')}>
@@ -257,13 +263,5 @@ function TeamCard({ team, onEdit, onDelete }: { team: Team; onEdit: () => void; 
         </form>
       </div>
     </Card>
-  )
-}
-
-function EmptyState({ text }: { text: string }) {
-  return (
-    <div className="mt-6 flex items-center justify-center rounded-lg border border-dashed border-border p-10 text-center">
-      <p className="text-muted-foreground">{text}</p>
-    </div>
   )
 }

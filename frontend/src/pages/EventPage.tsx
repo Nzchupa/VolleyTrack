@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowDown, ArrowUp, Download, Play, Trash2, Upload } from 'lucide-react'
+import { ArrowDown, ArrowUp, Download, Pencil, Play, Trash2, Upload } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { toast } from 'sonner'
 
 import { BackButton } from '@/components/BackButton'
+import { EmptyState } from '@/components/EmptyState'
 import { ErrorState } from '@/components/ErrorState'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -17,10 +18,12 @@ import { FormationTab } from '@/features/analysis/FormationTab'
 import { PlayersTab } from '@/features/analysis/PlayersTab'
 import { RalliesTab } from '@/features/analysis/RalliesTab'
 import { CloudConfirmDialog } from '@/features/cloud/CloudConfirmDialog'
+import { EventDialog } from '@/features/events/EventDialog'
+import { ReadinessCard } from '@/features/events/ReadinessCard'
 import { ProcessingRing } from '@/features/jobs/ProcessingRing'
 import { PlayerView } from '@/features/player/PlayerView'
 import { startUpload, useUpload } from '@/features/upload/uploads'
-import { downloadExport, eventsApi, jobsApi, settingsApi, videosApi, type Video } from '@/lib/api'
+import { downloadExport, eventsApi, jobsApi, settingsApi, videosApi, type Event, type Video } from '@/lib/api'
 
 export default function EventPage() {
   const { eventId } = useParams<{ eventId: string }>()
@@ -28,6 +31,8 @@ export default function EventPage() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const [tab, setTab] = useState('videos')
+  const [editOpen, setEditOpen] = useState(false)
+  const openVideos = () => setTab('videos')
 
   const event = useQuery({ queryKey: ['event', eventId], queryFn: () => eventsApi.get(eventId!) })
 
@@ -59,7 +64,11 @@ export default function EventPage() {
             {[event.data?.date, event.data?.location].filter(Boolean).join(' · ') || '—'}
           </p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          <Button variant="outline" disabled={!event.data} onClick={() => setEditOpen(true)}>
+            <Pencil size={16} />
+            {t('event.edit')}
+          </Button>
           <Button
             variant="outline"
             onClick={() => downloadExport(eventId!).catch((error) => toast.error(error.message))}
@@ -84,10 +93,22 @@ export default function EventPage() {
         <Tabs tabs={tabs} value={tab} onChange={setTab} />
       </div>
 
-      {tab === 'videos' && <VideoTab eventId={eventId!} />}
-      {tab === 'players' && <PlayersTab eventId={eventId!} />}
-      {tab === 'formation' && <FormationTab eventId={eventId!} />}
-      {tab === 'rallies' && <RalliesTab eventId={eventId!} />}
+      {tab === 'videos' && (
+        <VideoTab
+          eventId={eventId!}
+          event={event.data}
+          onEditEvent={() => setEditOpen(true)}
+        />
+      )}
+      {tab === 'players' && <PlayersTab eventId={eventId!} onOpenVideos={openVideos} />}
+      {tab === 'formation' && <FormationTab eventId={eventId!} onOpenVideos={openVideos} />}
+      {tab === 'rallies' && <RalliesTab eventId={eventId!} onOpenVideos={openVideos} />}
+
+      <EventDialog
+        open={editOpen}
+        event={event.data ?? null}
+        onClose={() => setEditOpen(false)}
+      />
     </div>
   )
 }
@@ -114,7 +135,13 @@ const DERIVED_QUERIES = [
   'event-stats',
 ]
 
-function VideoTab({ eventId }: { eventId: string }) {
+interface VideoTabProps {
+  eventId: string
+  event: Event | undefined
+  onEditEvent: () => void
+}
+
+function VideoTab({ eventId, event, onEditEvent }: VideoTabProps) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const fileRef = useRef<HTMLInputElement>(null)
@@ -275,6 +302,19 @@ function VideoTab({ eventId }: { eventId: string }) {
 
   return (
     <div className="mt-4 space-y-4">
+      {/* Without videos the empty state below already names the first step.
+          DE: Ohne Videos nennt schon der Leerzustand unten den ersten Schritt. */}
+      {event && videos.data && videos.data.length > 0 && (
+        <ReadinessCard
+          event={event}
+          videos={videos.data}
+          processing={videos.data.some((video) => isProcessing(video.id))}
+          onUpload={() => fileRef.current?.click()}
+          onEditEvent={onEditEvent}
+          onProcess={(id) => start(id, 'process')}
+          onPlay={setSelectedVideoId}
+        />
+      )}
       <div className="flex items-center gap-2">
         <Button disabled={uploading !== undefined} onClick={() => fileRef.current?.click()}>
           <Upload size={16} />
@@ -447,9 +487,12 @@ function VideoTab({ eventId }: { eventId: string }) {
       ) : videos.isError ? (
         <ErrorState error={videos.error} onRetry={() => void videos.refetch()} />
       ) : (
-        <div className="flex items-center justify-center rounded-lg border border-dashed border-border p-10 text-center">
-          <p className="text-muted-foreground">{t('event.noVideos')}</p>
-        </div>
+        <EmptyState text={t('event.noVideos')}>
+          <Button disabled={uploading !== undefined} onClick={() => fileRef.current?.click()}>
+            <Upload size={16} />
+            {t('event.upload')}
+          </Button>
+        </EmptyState>
       )}
 
       {selectedVideoId && (

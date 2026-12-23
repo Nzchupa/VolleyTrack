@@ -179,6 +179,21 @@ def test_delete_media_keeps_stats_and_cancels_open_jobs(api, sample_video) -> No
     assert _count(session, m.Track) == 1
 
 
+def test_job_list_names_event_and_video(api, sample_video, monkeypatch) -> None:
+    seed = _seed(api, sample_video)
+    listed = api.client.get("/api/jobs").json()
+    # The socket opens its own sessions, on the test database here.
+    # DE: Der Socket öffnet eigene Sitzungen, hier auf der Testdatenbank.
+    factory = sessionmaker(bind=api.session.get_bind())
+    monkeypatch.setattr("volleytrack.api.jobs.get_session_factory", lambda: factory)
+    with api.client.websocket_connect("/api/ws/jobs") as socket:
+        pushed = socket.receive_json()
+    for jobs in (listed, pushed):
+        assert {(j["event_id"], j["event_title"], j["video_name"]) for j in jobs} == {
+            (seed.event_id, "E", "s.mp4")
+        }
+
+
 def test_remove_jobs_from_queue(api, sample_video) -> None:
     client = api.client
     seed = _seed(api, sample_video)

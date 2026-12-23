@@ -123,6 +123,9 @@ export interface Job {
   progress: number
   stage: string | null
   error: string | null
+  event_id?: string | null
+  event_title?: string | null
+  video_name?: string | null
 }
 
 function uploadVideo(
