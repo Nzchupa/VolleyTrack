@@ -359,17 +359,19 @@ def resolve_player_numbers(
     anchors: list[PlayerAnchor],
     matches: dict[str, int],
     identities: dict[int, str],
+    read_numbers: dict[int, int] | None = None,
 ) -> int:
-    """Set each track's player from the edit log, else from the clicked numbers.
+    """Set each track's player from the edit log, else from the clicked or read numbers.
 
     A manual ``assign`` edit (track editor, minimap, zone grid) always wins. Otherwise a
     track gets the number clicked for its slot on the anchor frame that covers its start:
     the first anchor frame covers everything before the second, and so on (a later set
-    may have other players in a slot). Tracks with neither get no player, so an undone
+    may have other players in a slot). Without a click, the number read off the jersey
+    (``read_numbers``) counts. Tracks with none of them get no player, so an undone
     assignment or a removed click no longer shows. Returns the number of numbered tracks.
     DE: Spieler je Track aus dem Edit-Log, sonst aus den angeklickten Nummern setzen. Ein
     manuelles ``assign`` gewinnt immer; sonst gilt der Klick des Anker-Frames, der den
-    Track-Beginn abdeckt. Ohne beides kein Spieler.
+    Track-Beginn abdeckt, danach die vom Trikot gelesene Nummer. Sonst kein Spieler.
     """
     tracks = {t.track_no: t for t in db.scalars(select(Track).where(Track.video_id == video.id))}
     manual = replay(track_edits_service.non_undone_edits(db, video.id)).assigned
@@ -396,7 +398,9 @@ def resolve_player_numbers(
             if no == track_no or lo <= track.frame_from < hi:
                 clicked[no] = (anchor.team_id, int(anchor.number))
 
-    team_ids = {team for team, _ in [*manual.values(), *clicked.values()]}
+    read = _usable_readings(tracks, identities, {**clicked, **manual}, read_numbers or {})
+
+    team_ids = {team for team, _ in [*manual.values(), *clicked.values(), *read.values()]}
     existing_teams = (
         set(
             db.scalars(
@@ -429,7 +433,7 @@ def resolve_player_numbers(
 
     numbered = 0
     for no, track in tracks.items():
-        source = manual.get(no) or clicked.get(no)
+        source = manual.get(no) or clicked.get(no) or read.get(no)
         player = player_for(*source) if source else None
         if player is None:
             track.player_id = None
@@ -439,3 +443,34 @@ def resolve_player_numbers(
         track.team_confidence = 1.0
         numbered += 1
     return numbered
+
+
+def _usable_readings(
+    tracks: dict[int, Track],
+    identities: dict[int, str],
+    given: dict[int, tuple[str, int]],
+    read_numbers: dict[int, int],
+) -> dict[int, tuple[str, int]]:
+    """Read numbers that do not contradict what the owner gave (``given``).
+
+    A slot the owner numbered keeps only that number, and a number the owner gave to one
+    slot is not read into another one.
+    DE: Gelesene Nummern, die den Angaben des Besitzers nicht widersprechen: ein von ihm
+    nummerierter Slot behält nur diese Nummer, und sie erscheint in keinem anderen Slot.
+    """
+    numbered: dict[str, set[int]] = defaultdict(set)
+    owners: dict[tuple[str, int], set[str | None]] = defaultdict(set)
+    for no, (team_id, number) in given.items():
+        slot = identities.get(no)
+        if slot:
+            numbered[slot].add(number)
+        owners[(team_id, number)].add(slot)
+    usable: dict[int, tuple[str, int]] = {}
+    for no, number in read_numbers.items():
+        slot, track = identities.get(no), tracks.get(no)
+        if track is None or track.team_id is None or slot is None:
+            continue
+        key = (track.team_id, number)
+        if numbered.get(slot, {number}) == {number} and owners.get(key, {slot}) == {slot}:
+            usable[no] = key
+    return usable

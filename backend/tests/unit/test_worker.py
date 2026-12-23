@@ -1064,7 +1064,7 @@ def test_slots_find_each_other_across_a_side_switch(factory, tmp_path) -> None:
     session.commit()
     storage = LocalStorage(tmp_path / "storage")
     storage.path_for(video.storage_dir).mkdir(parents=True)
-    slots = compute_identities(
+    slots, _ = compute_identities(
         session,
         video,
         storage,
@@ -1074,3 +1074,105 @@ def test_slots_find_each_other_across_a_side_switch(factory, tmp_path) -> None:
     )
     assert slots[1] == slots[3] != slots[2] == slots[4]
     assert {slot[0] for slot in slots.values()} == {"A"}
+
+
+def test_looks_join_players_and_name_them_by_the_read_number(factory, tmp_path) -> None:
+    """Two players swap places while hidden: slots follow the looks, numbers the jerseys.
+
+    A number given by the owner stays above the read ones.
+    DE: Zwei Spieler tauschen verdeckt die Plätze: Slots folgen dem Aussehen, Nummern dem
+    Trikot. Eine Nummer des Besitzers steht über den gelesenen.
+    """
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    from volleytrack.core.storage import LocalStorage
+    from volleytrack.cv.appearance import LOOK_DIMS, Looks
+    from volleytrack.db.models import Calibration, Event, Player, Team, Track
+    from volleytrack.services import looks as looks_service
+    from volleytrack.services import track_edits as edits_service
+    from volleytrack.services.identities import load_identities
+    from volleytrack.worker.processor import LocalGPUProcessor
+
+    storage = LocalStorage(tmp_path / "storage")
+    session = factory()
+    video = session.scalar(select(Video))
+    user = session.scalar(select(User))
+    ours = Team(owner_id=user.id, name="A", color_primary="#101010")
+    theirs = Team(owner_id=user.id, name="B", color_primary="#121212")
+    session.add_all([ours, theirs])
+    session.flush()
+    event = session.get(Event, video.event_id)
+    event.team_a_id, event.team_b_id = ours.id, theirs.id
+    video.fps, video.media_deleted = 25.0, True
+    session.add(
+        Calibration(
+            video_id=video.id,
+            frame_idx=0,
+            points={},
+            homography=[[0.05, 0, 0], [0, 0.1, 0], [0, 0, 1]],
+            reprojection_error_px=0.0,
+            visible_polygon=[[0, 0], [9, 0], [9, 18], [0, 18]],
+            near_side_team_id=ours.id,
+        )
+    )
+    base = storage.path_for(video.storage_dir)
+    base.mkdir(parents=True)
+
+    def row(f: int, no: int, x: float) -> dict:
+        box = {"x1": x, "y1": 20.0, "x2": x + 20.0, "y2": 40.0}
+        return {"frame_idx": f, "t_s": f / 25.0, "track_no": no, **box, "conf": 0.9}
+
+    tracks = {1: (0, 40.0), 2: (0, 120.0), 3: (90, 40.0), 4: (90, 120.0)}
+    rows = [row(f, no, x) for no, (start, x) in tracks.items() for f in range(start, start + 75)]
+    rows.sort(key=lambda r: (r["frame_idx"], r["track_no"]))
+    pq.write_table(pa.Table.from_pylist(rows), base / "tracks_raw.parquet")
+    who = {1: 0, 2: 1, 3: 1, 4: 0}
+    seen = [r for r in rows if r["frame_idx"] % 6 == 0]
+    look = np.zeros((len(seen), LOOK_DIMS), dtype=np.float32)
+    look[np.arange(len(seen)), [who[r["track_no"]] for r in seen]] = 1.0
+    looks_service.save_looks(
+        storage,
+        video,
+        Looks(
+            frame_idx=np.array([r["frame_idx"] for r in seen]),
+            track_no=np.array([r["track_no"] for r in seen]),
+            look=look,
+            weight=np.ones(len(seen)),
+            number=np.array([(7, 17)[who[r["track_no"]]] for r in seen]),
+            chance=np.full(len(seen), 0.95),
+        ),
+    )
+
+    def process() -> dict[int, int | None]:
+        job = Job(owner_id=user.id, video_id=video.id, kind="postprocess", status="running")
+        session.add(job)
+        session.commit()
+        LocalGPUProcessor(storage).process(session, job)
+        assert session.get(Job, job.id).status == "done", session.get(Job, job.id).error
+        session.expire_all()
+        number = {p.id: p.number for p in session.scalars(select(Player))}
+        return {t.track_no: number.get(t.player_id) for t in session.scalars(select(Track))}
+
+    assert process() == {1: 7, 2: 17, 3: 17, 4: 7}
+    slots = load_identities(session, storage, video)
+    assert slots[1] == slots[4] != slots[2] == slots[3]
+
+    edits_service.assign_tracks(
+        session, user, storage, video_id=video.id, track_nos=[1, 4], team_id=ours.id, number=8
+    )
+    assert process() == {1: 8, 2: 17, 3: 17, 4: 8}
+    # 17 now belongs to the first slot, so it is not read into the second one.
+    # DE: Die 17 gehört jetzt dem ersten Slot und wird nicht mehr in den zweiten gelesen.
+    edits_service.assign_tracks(
+        session, user, storage, video_id=video.id, track_nos=[1, 4], team_id=ours.id, number=17
+    )
+    assert process() == {1: 17, 2: None, 3: None, 4: 17}
+
+    # Without looks (older videos) place decides, as before.
+    # DE: Ohne Aussehen (ältere Videos) entscheidet wie bisher der Ort.
+    looks_service.save_looks(storage, video, None)
+    process()
+    slots = load_identities(session, storage, video)
+    assert slots[1] == slots[3] != slots[2] == slots[4]
+    session.close()

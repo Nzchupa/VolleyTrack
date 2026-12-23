@@ -35,6 +35,12 @@ class Settings(BaseSettings):
     PORT: int = 8000
     LOG_LEVEL: str = "INFO"
 
+    # Recognise players by looks and jersey number after tracking (SPEC §5.5a, D52). The first
+    # run downloads two networks (105 MB) into DATA_DIR/models.
+    # DE: Spieler nach dem Tracking an Aussehen und Rückennummer erkennen; der erste Lauf
+    # lädt zwei Netze (105 MB) nach DATA_DIR/models.
+    PLAYER_LOOKS: bool = True
+
     # Ball pass (SPEC §5.4b). Empty BALL_MODEL = the bundled network; a path = own weights,
     # .npz for the same network or .pt for a YOLO model (class BALL_CLASS_ID).
     # DE: Ball-Durchlauf. Leeres BALL_MODEL = mitgeliefertes Netz; ein Pfad = eigene Gewichte,
