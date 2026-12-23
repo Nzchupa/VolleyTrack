@@ -565,6 +565,25 @@ also when several of their tracks overlap; max speed and sprints within unbroken
 - A note = moment and text (up to 500 characters) on a video. Rally of a note: as for tags (§5.9a), worked
   out on read. Notes hold no names: players are written by number (hint under the field).
 
+### 5.9d Attack and serve map, reception quality
+Worked out on read from the merged actions of §5.9a and the `ending` in `touches.json`
+(`services/shots.py`), so corrections count at once. Places are turned so that the team plays upwards.
+- **A tag keeps the place:** an owner's tag that replaces a found touch of the same team takes over its
+  place, speed and half. A tag where nothing was found has no place; it counts but is not on the map.
+- **Shot** = serve, ace, attack or tip. It starts at its touch (a serve behind the end line, an attack in
+  the own half, whatever the uncertain depth says) and ends at the next touch, or at the landing when
+  nobody touched the ball any more or a block did not keep it in play.
+- **Result:** `point` as in §5.9a; `blocked` = next touch is a block of the other team; `error` = tagged as
+  one, or the last touch of a lost rally with the ball out, in the net or on the own half; else `played`.
+  A lost rally whose last ball came down in the other half blames nobody: a touch was missed there.
+- **Zone** = zone of the other team where the ball was touched or came down in. Efficiency =
+  (points − errors − blocked) / all.
+- **Reception quality** = how far from the setter's place the next touch of the team found the ball. That
+  place is x = 6 m from the left line, 1 m off the net (between zones 2 and 3). 3 perfect: ≤ 2 m;
+  2 good: ≤ 3.5 m; 1 poor: further, or straight over the net; 0 lost: the rally ended with it. Not rated
+  when the next touch was missed (sooner than 0.4 s, later than 4 s, or a team and a half that
+  contradict each other). Average and "positive" (2 and 3) are of the rated ones.
+
 ### 5.10 Comparison
 For players of the team with `is_mine = true`, across selected events: `distance_per_min`,
 `max_speed_mps`, `sprints per rally`, zone distribution. Shown as charts (§9.6).
@@ -668,6 +687,7 @@ GET               /events/{id}/score         derived score per rally and set (§
 GET               /events/{id}/notes         notes of all videos with their rally (§5.9b)
 GET/POST          /events/{id}/reels         {rally_ids, note_ids, captions, overlay, …} (§5.12a)
 GET               /teams/{id}/numbers/{n}/profile   one player over all events (§5.10a)
+GET               /events/{id}/shots         ?set_no=&rally_id=  shots and rated receptions with their places (§5.9d)
 GET               /events/{id}/actions       ?set_no=&rally_id=  actions per player (§5.9a), `auto` = found ones
 GET               /events/{id}/export.xlsx
 GET               /events/{id}/report.pdf    (§5.11a)
@@ -797,7 +817,10 @@ Tabs:
 - **Гравці** — players grouped by team, own team first; every column sorts (best first, reversed, by
   number). A player opens a card with movement, tagged actions, zone grid and heatmap: beside the table
   from 1024 px, under the row below that.
-- **Дії** — the same table with the tagged actions per player (§5.9a); a player opens their card.
+- **Дії** — the same table with the tagged actions per player (§5.9a); a player opens their card. Two more
+  views (§5.9d): **Карта атак і подач**, lines on the court by team, player and result with the share per
+  zone, and **Якість прийому**, where the ball got to, with a table per player. A line or a row in the list
+  beside the map plays the moment. Dashed = found by the program and unsure.
 - Set buttons above "Огляд", "Гравці", "Дії" and "Розіграші" keep their choice between the tabs; "Гравці"
   and "Дії" can also show one rally.
 - **Розстановка** — court with serve-formation points per player; filter by serving team and rotation

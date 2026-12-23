@@ -36,7 +36,7 @@ export function Timeline({ videoId, fps, currentTime, durationS, switches, actio
   const teams = useQuery({ queryKey: ['teams'], queryFn: teamsApi.list })
   const teamColor = new Map((teams.data ?? []).map((team) => [team.id, team.color_primary]))
   const refresh = () => {
-    for (const key of ['rallies', 'score', 'event-stats', 'heatmap', 'notes', 'actions', 'event-actions']) {
+    for (const key of ['rallies', 'score', 'event-stats', 'heatmap', 'notes', 'actions', 'event-actions', 'event-shots']) {
       void queryClient.invalidateQueries({ queryKey: [key] })
     }
   }

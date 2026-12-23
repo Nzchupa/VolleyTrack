@@ -727,6 +727,52 @@ export const actionsApi = {
     request<EventActions>(`/events/${eventId}/actions${scopeQuery(scope, '?')}`),
 }
 
+/** Metres, turned so that the team plays from the lower half (y < 9) upwards. */
+export interface CourtPlace {
+  x_m: number
+  y_m: number
+}
+
+interface TouchMoment {
+  id: string
+  video_id: string
+  rally_id: string
+  t_s: number
+  team_id: string
+  number: number | null
+  source: 'manual' | 'auto'
+  confidence: number | null
+  /** Null: tagged by hand where the program saw no touch. */
+  from: CourtPlace | null
+  to: CourtPlace | null
+}
+
+export interface Shot extends TouchMoment {
+  kind: 'serve' | 'ace' | 'attack' | 'tip'
+  result: 'point' | 'error' | 'blocked' | 'played'
+  /** Zone of the other team where the ball was touched or came down. */
+  zone: number | null
+  speed_mps: number | null
+}
+
+export interface Reception extends TouchMoment {
+  /** 3 perfect, 2 good, 1 poor, 0 lost, null: what came next was not seen. */
+  quality: 0 | 1 | 2 | 3 | null
+}
+
+export interface EventShots {
+  event_id: string
+  shots: Shot[]
+  receptions: Reception[]
+  /** Where a perfect reception goes, and how far off is still perfect or good. */
+  target: CourtPlace & { perfect_m: number; good_m: number }
+}
+
+export const shotsApi = {
+  event: (eventId: string, scope: StatsScope = {}) =>
+    request<EventShots>(`/events/${eventId}/shots${scopeQuery(scope, '?')}`),
+}
+
 /** A comment of the owner on a moment of a video. */
 export interface Note {
   id: string

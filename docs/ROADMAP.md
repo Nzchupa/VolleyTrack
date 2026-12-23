@@ -183,6 +183,10 @@ clip and finds nearly all of its players; every rally of the clip still has its 
 - [x] Landing in, out, out off the block; winner checked with the next serve.
 - [x] Found actions shown next to the owner's tags, confirmed or corrected with one click.
 
+### I — Attack map and reception quality (added by the owner, 2026-12-23)
+- [x] Where attacks and serves started and where the ball went, per team, player and result.
+- [x] Reception quality from the place where the next touch found the ball, per player.
+
 ### M9 — Hardening and v1.0
 #### Part M9a — 2-hour run, error and empty states
 - [ ] Process a full 2-hour match end-to-end; fix memory/performance issues; record timings.

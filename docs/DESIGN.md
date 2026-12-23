@@ -86,6 +86,8 @@ Icons: **lucide-react**, 18–20 px, stroke 1.75.
   jersey numbers; selected player trail (last 3 s) in `--accent`.
 - **Zone grid**: 3 × 2 cells per half, net edge bold, cell fill = accent with opacity ∝ value, value
   centred in Roboto Condensed.
+- **Lines on a court** (attack map, receptions): SVG instead of canvas, as every line can be clicked; the
+  result is a shape as well as a colour, and a list beside the map serves the keyboard.
 - **Player tables**: units in the headings, numbers right-aligned, thin bars under the main columns. On a
   phone they stay tables with the key columns; the rest is in the player's card under the row.
 - **Two teams in a chart**: jersey colours when both show on the surface and differ, else `--chart-1` and

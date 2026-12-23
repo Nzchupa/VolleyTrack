@@ -16,7 +16,7 @@ export function useRallyUpdate() {
       queryClient.setQueryData<Rally[]>(['rallies', saved?.video_id], (list) =>
         list?.map((rally) => (rally.id === saved.id ? saved : rally)),
       )
-      for (const key of ['score', 'rallies', 'event-stats', 'heatmap', 'actions', 'event-actions']) {
+      for (const key of ['score', 'rallies', 'event-stats', 'heatmap', 'actions', 'event-actions', 'event-shots']) {
         void queryClient.invalidateQueries({ queryKey: [key] })
       }
     },

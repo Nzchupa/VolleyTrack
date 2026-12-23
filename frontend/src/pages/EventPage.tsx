@@ -177,6 +177,9 @@ export default function EventPage() {
       {tab === 'actions' && (
         <ActionsTab
           eventId={eventId!}
+          view={params.get('view') ?? ''}
+          onViewChange={(view) => changeParams({ view: view || null })}
+          onWatch={openVideo}
           part={params.get('part') ?? ''}
           onPartChange={(part) => changeParams({ part: part || null })}
           onOpenVideos={openVideos}
@@ -224,6 +227,7 @@ const DERIVED_QUERIES = [
   'notes',
   'actions',
   'event-actions',
+  'event-shots',
 ]
 
 interface VideoTabProps {

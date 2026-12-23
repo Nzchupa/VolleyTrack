@@ -736,3 +736,24 @@ person), with the nine-frame ball network and the skeletons of `yolo11s-pose`:
 - Open a processed video, press "Обробити" (or "Знайти м'яч" if the ball was found before PR 45), then play
   a rally: the panel "Дії гравців" lists the actions marked "авто"; tab "Розіграші" shows who won and why.
 - `uv run pytest tests/unit/test_touches.py tests/unit/test_plays.py`
+
+## Attack map and reception quality 2026-12-23
+
+- Tab "Дії" has two more views: "Карта атак і подач" and "Якість прийому" (SPEC §5.9d). Built on the touches of
+  the entry above; no migration, no new package, no new processing step.
+- A confirmed or corrected action now keeps the place the program found for it.
+- Chosen by Claude: the setter's place (6 m from the left line, 1 m off the net) and the limits 2 m and 3.5 m.
+
+Measured:
+
+- Drawn match: the four winning attacks land within 0.5 m of the drawn place. Attacks start within 0.2 m
+  across the court and up to 0.8 m along it.
+- Real clips (owner's hall and VCO), compared by eye with the picture: 14 receptions, 10 rated. In 9 of the 10
+  the setter could be judged by eye, 8 had the right grade. The limit of 3.5 m was set while looking at these
+  clips, so this is a first impression, not a proof.
+- Not measured: a whole match, the targets of attacks in real clips.
+
+### How to verify
+- Open a match processed after PR 48, tab "Дії", the buttons under the sets. Click a line: the video starts 2 s
+  before the touch.
+- `uv run pytest tests/unit/test_shots.py`, `uv run pytest -m e2e -k attack_map`
