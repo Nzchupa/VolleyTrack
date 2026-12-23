@@ -11,7 +11,8 @@ from __future__ import annotations
 import json
 import threading
 import time
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 from queue import Full, Queue
 from typing import Protocol
@@ -20,6 +21,8 @@ import av
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
+
+from volleytrack.cv.schedule import FrameSchedule
 
 _SCHEMA = pa.schema(
     [
@@ -78,6 +81,9 @@ class DetectionPreset:
     # Runs on a rented GPU through Modal instead of the local one (D39).
     # DE: Läuft auf einer gemieteten GPU über Modal statt lokal (D39).
     cloud: bool = False
+    # Less GPU work: one pass for players and ball, detailed only during play (cv/eco.py, D41).
+    # DE: Weniger GPU-Arbeit: ein Durchlauf für Spieler und Ball, genau nur im Spiel (D41).
+    eco: bool = False
 
 
 # YOLO11 pose models: one pass gives the person box and 17 body keypoints (D30).
@@ -86,6 +92,9 @@ PRESETS: dict[str, DetectionPreset] = {
     "fast": DetectionPreset(model="yolo11n-pose.pt", imgsz=960, stride=2),
     "balanced": DetectionPreset(model="yolo11s-pose.pt", imgsz=1280, stride=1, far_crop=True),
     "accurate": DetectionPreset(model="yolo11m-pose.pt", imgsz=1280, stride=1, far_crop=True),
+    # Same model as "accurate" on fewer frames, so a found player is found just as well.
+    # DE: Gleiches Modell wie "accurate" auf weniger Frames.
+    "eco": DetectionPreset(model="yolo11m-pose.pt", imgsz=1280, stride=2, far_crop=True, eco=True),
     # Largest pose model at full proxy width plus a stronger far-half zoom; too heavy for
     # the 6 GB laptop GPU, so it only runs in the cloud.
     # DE: Größtes Pose-Modell in voller Proxy-Breite plus stärkerer Zoom der hinteren
@@ -119,7 +128,7 @@ def far_crop_imgsz(
     return max(FAR_CROP_IMGSZ_RANGE[0], min(max_size, size))
 
 
-def _iou(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+def box_iou(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     """IoU of every box in ``a`` (N, ≥4) with every box in ``b`` (M, ≥4) → (N, M)."""
     x1 = np.maximum(a[:, None, 0], b[None, :, 0])
     y1 = np.maximum(a[:, None, 1], b[None, :, 1])
@@ -194,7 +203,7 @@ class CropDetector:
             return full
         keep_full = np.ones(len(full.boxes), dtype=bool)
         if len(full.boxes):
-            keep_full = _iou(full.boxes, boxes).max(axis=1) < self._iou
+            keep_full = box_iou(full.boxes, boxes).max(axis=1) < self._iou
         merged_boxes = np.concatenate([full.boxes[keep_full], boxes]).astype(np.float32)
         if not keep_full.any():
             merged_kps = kps  # an empty full-frame result carries no keypoint array
@@ -261,7 +270,7 @@ class UltralyticsDetector:
     def __init__(
         self,
         model_name: str = "yolo11s-pose.pt",
-        imgsz: int = 1280,
+        imgsz: int | list[int] = 1280,
         # Low on purpose: ByteTrack uses boxes between 0.1 and its activation threshold
         # to keep tracks alive; at 0.25 that second stage never got any boxes.
         # DE: Absichtlich niedrig: ByteTrack nutzt Boxen zwischen 0.1 und seiner
@@ -269,6 +278,7 @@ class UltralyticsDetector:
         conf: float = 0.1,
         device: str = "cuda:0",
         half: bool = True,
+        task: str | None = None,  # needed for .engine files, .pt files know it
     ) -> None:
         try:
             from ultralytics import YOLO
@@ -276,7 +286,7 @@ class UltralyticsDetector:
             raise RuntimeError(
                 "ultralytics is required for real detection; run `uv sync --extra gpu`"
             ) from exc
-        self._model = YOLO(model_name)
+        self._model = YOLO(model_name, task=task)
         self._imgsz = imgsz
         self._conf = conf
         self._device = device
@@ -326,6 +336,7 @@ class DetectionSummary:
     detections: int  # boxes in all parts, resumed ones included
     elapsed_s: float
     frames_resumed: int = 0  # frames already done by an earlier, interrupted run
+    paused_s: float = 0.0  # part of elapsed_s spent waiting for the GPU to cool down
 
     @property
     def frames_done(self) -> int:
@@ -334,19 +345,19 @@ class DetectionSummary:
 
     @property
     def processing_fps(self) -> float:
-        return self.frames_processed / self.elapsed_s if self.elapsed_s > 0 else 0.0
+        busy_s = self.elapsed_s - self.paused_s
+        return self.frames_processed / busy_s if busy_s > 0 else 0.0
 
 
 def _read_frames(
     container: av.container.InputContainer,
     queue: Queue,
-    stride: int,
-    start_frame: int,
+    wants: Callable[[int], bool],
     fallback_fps: float,
     stop_event: threading.Event,
     errors: list[BaseException],
 ) -> None:
-    """Decode frames in presentation order and push (frame_idx, t_s, array) into the queue.
+    """Decode in presentation order and push wanted (frame_idx, t_s, array) into the queue.
 
     A decode error is stored in ``errors`` for the main thread; the ``None`` sentinel is
     always sent (unless the consumer stopped), so the consumer never waits forever.
@@ -369,7 +380,7 @@ def _read_frames(
         for idx, frame in enumerate(container.decode(video=0)):
             if stop_event.is_set():
                 return
-            if idx < start_frame or idx % stride != 0:
+            if not wants(idx):
                 continue
             # Time from PTS, never from frame_index / nominal_fps (CLAUDE.md §5.10).
             if frame.pts is not None:
@@ -434,11 +445,245 @@ def _read_checkpoint(checkpoint_path: Path) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
+def pass_interrupted(detections_dir: Path) -> bool:
+    """Whether the detections in this folder cover only the start of the video.
+
+    False for passes of older versions, which did not note it.
+    DE: Ob die Erkennungen nur den Anfang des Videos abdecken; False bei Läufen älterer
+    Versionen, die das nicht vermerkten.
+    """
+    checkpoint = _read_checkpoint(detections_dir / "checkpoint.json")
+    return checkpoint is not None and checkpoint.get("complete") is False
+
+
 def _count_detections(detections_dir: Path) -> int:
     return sum(
         pq.ParquetFile(part).metadata.num_rows
         for part in sorted(detections_dir.glob("part-*.parquet"))
     )
+
+
+@dataclass(frozen=True)
+class DetectionStream:
+    """One detector with its own output folder and frames in a (shared) pass.
+
+    DE: Ein Detektor mit eigenem Ausgabeordner und eigenen Frames in einem Durchlauf.
+    """
+
+    detections_dir: Path
+    detector: Detector
+    schedule: FrameSchedule = field(default_factory=FrameSchedule)
+    batch_size: int = 8
+    preset: str | None = None
+    model: str | None = None
+
+
+class _StreamWriter:
+    """Batches, Parquet parts and checkpoint of one stream.
+
+    DE: Batches, Parquet-Teile und Checkpoint eines Streams.
+    """
+
+    def __init__(self, stream: DetectionStream, checkpoint_interval: int, resume: bool) -> None:
+        self.stream = stream
+        self._interval = checkpoint_interval
+        self._dir = stream.detections_dir
+        self._checkpoint_path = self._dir / "checkpoint.json"
+        self.start_frame = 0
+        self.frames_resumed = 0
+        self.frames_processed = 0
+        self._part_no = 0
+        self._rows: list[dict] = []
+        self._batch: list[tuple[int, float, np.ndarray]] = []
+
+        self._dir.mkdir(parents=True, exist_ok=True)
+        # Resume only an explicitly incomplete pass with the same config. A finished pass, a
+        # config change or an old checkpoint without the ``complete`` flag starts fresh: the
+        # old heuristic (last frame < container frame count) misfired when the container
+        # over-reported frames, and the "resumed" run then decoded nothing (0 frames).
+        # DE: Nur einen ausdrücklich unvollständigen Lauf mit gleicher Konfiguration
+        # fortsetzen; sonst frisch starten (die alte Heuristik setzte fort und decodierte
+        # 0 Frames).
+        stride = stream.schedule.stride
+        checkpoint = _read_checkpoint(self._checkpoint_path) if resume else None
+        if checkpoint is not None and (
+            checkpoint.get("complete") is False
+            and checkpoint.get("preset") == stream.preset
+            and checkpoint.get("model") == stream.model
+            and int(checkpoint.get("stride", stride)) == stride
+        ):
+            self.start_frame = int(checkpoint["last_frame_idx"]) + 1
+            self._part_no = int(checkpoint["part_no"]) + 1
+            self.frames_resumed = int(checkpoint.get("frames_done", 0))
+        else:
+            for part in self._dir.glob("part-*.parquet"):
+                part.unlink()
+            self._checkpoint_path.unlink(missing_ok=True)
+        self._last_frame_idx = self.start_frame - 1
+
+    @property
+    def frames_done(self) -> int:
+        return self.frames_resumed + self.frames_processed
+
+    def wants(self, frame_idx: int) -> bool:
+        return frame_idx >= self.start_frame and self.stream.schedule.wants(frame_idx)
+
+    def add(self, item: tuple[int, float, np.ndarray]) -> bool:
+        """Queue a frame; True when the batch is full (DE: True, wenn der Batch voll ist)."""
+        self._batch.append(item)
+        return len(self._batch) >= self.stream.batch_size
+
+    def run_batch(self) -> None:
+        batch, self._batch = self._batch, []
+        if not batch:
+            return
+        dets = self.stream.detector.detect([arr for _, _, arr in batch])
+        for (frame_idx, t_s, _arr), det in zip(batch, dets, strict=True):
+            self.frames_processed += 1
+            self._last_frame_idx = frame_idx
+            for k, (x1, y1, x2, y2, conf) in enumerate(det.boxes):
+                self._rows.append(
+                    {
+                        "frame_idx": int(frame_idx),
+                        "t_s": float(t_s),
+                        "x1": float(x1),
+                        "y1": float(y1),
+                        "x2": float(x2),
+                        "y2": float(y2),
+                        "conf": float(conf),
+                        "kp": (
+                            det.keypoints[k].reshape(-1).tolist()
+                            if det.keypoints is not None
+                            else None
+                        ),
+                    }
+                )
+            if self.frames_processed % self._interval == 0:
+                self.flush()
+
+    def flush(self, *, complete: bool = False) -> None:
+        _write_part(self._dir, self._part_no, self._rows)
+        _write_checkpoint(
+            self._checkpoint_path,
+            self._last_frame_idx,
+            self._part_no,
+            preset=self.stream.preset,
+            model=self.stream.model,
+            stride=self.stream.schedule.stride,
+            frames_done=self.frames_done,
+            complete=complete,
+        )
+        self._rows = []
+        self._part_no += 1
+
+
+def detect_streams(
+    src: Path,
+    streams: list[DetectionStream],
+    *,
+    checkpoint_interval: int = 1000,
+    resume: bool = True,
+    progress_callback: Callable[[int, int], None] | None = None,
+    between_batches: Callable[[], float] | None = None,
+    open_video: Callable[[Path], av.container.InputContainer] | None = None,
+) -> list[DetectionSummary]:
+    """Run several detectors over one video while decoding it only once.
+
+    Every stream picks its own frames and writes chunked Parquet + checkpoint into its own
+    folder; the checkpoint stores the detection config (preset/model/stride), and a resume is
+    only used when that config matches and the previous pass did not complete.
+    ``between_batches`` may wait (GPU cooling) and returns the seconds waited so far.
+    DE: Mehrere Detektoren über ein Video laufen lassen und es nur einmal decodieren. Jeder
+    Stream wählt seine Frames und schreibt in seinen Ordner. ``between_batches`` darf warten
+    (GPU-Kühlung) und liefert die bisher gewartete Zeit in Sekunden.
+    """
+    container = (open_video or _open_video)(src)
+    video_stream = container.streams.video[0]
+    fallback_fps = float(video_stream.average_rate) if video_stream.average_rate else 25.0
+    total_frames = int(video_stream.frames or 0)
+    if total_frames <= 0 and fallback_fps > 0:
+        duration_s = (
+            float(video_stream.duration * video_stream.time_base) if video_stream.duration else 0.0
+        )
+        total_frames = int(round(duration_s * fallback_fps))
+
+    writers = [_StreamWriter(stream, checkpoint_interval, resume) for stream in streams]
+    # Expected number of frames that go through the detectors (stride-aware).
+    # DE: Erwartete Anzahl Frames durch die Detektoren (mit Stride).
+    expected_frames = (
+        sum(stream.schedule.count(total_frames) for stream in streams) if total_frames > 0 else 0
+    )
+
+    queue: Queue = Queue(maxsize=max(stream.batch_size for stream in streams) * 4)
+    stop_event = threading.Event()
+    reader_errors: list[BaseException] = []
+    reader = threading.Thread(
+        target=_read_frames,
+        args=(
+            container,
+            queue,
+            lambda idx: any(writer.wants(idx) for writer in writers),
+            fallback_fps,
+            stop_event,
+            reader_errors,
+        ),
+        daemon=True,
+    )
+    reader.start()
+
+    start = time.perf_counter()
+    last_callback = start
+    paused_s = 0.0
+
+    def run(writer: _StreamWriter) -> None:
+        nonlocal last_callback, paused_s
+        writer.run_batch()
+        now = time.perf_counter()
+        if progress_callback is not None and now - last_callback >= 2.0:
+            progress_callback(sum(w.frames_done for w in writers), expected_frames)
+            last_callback = now
+        if between_batches is not None:
+            paused_s = between_batches()
+
+    try:
+        while (item := queue.get()) is not None:
+            for writer in writers:
+                if writer.wants(item[0]) and writer.add(item):
+                    run(writer)
+        if not reader_errors:
+            for writer in writers:
+                run(writer)
+    finally:
+        stop_event.set()
+        reader.join()
+        container.close()
+
+    if reader_errors:
+        # Keep the last complete chunk; a retry resumes from the checkpoint.
+        # DE: Letzten vollständigen Chunk behalten; ein Retry setzt am Checkpoint fort.
+        raise RuntimeError(f"video decoding failed: {reader_errors[0]}") from reader_errors[0]
+
+    for writer in writers:
+        writer.flush(complete=True)
+    if progress_callback is not None:
+        progress_callback(sum(w.frames_done for w in writers), expected_frames)
+
+    elapsed_s = time.perf_counter() - start
+    return [
+        DetectionSummary(
+            frames_processed=writer.frames_processed,
+            total_frames=total_frames,
+            detections=_count_detections(writer.stream.detections_dir),
+            elapsed_s=elapsed_s,
+            frames_resumed=writer.frames_resumed,
+            paused_s=paused_s,
+        )
+        for writer in writers
+    ]
+
+
+def _open_video(src: Path) -> av.container.InputContainer:
+    return av.open(str(src))
 
 
 def detect_video(
@@ -452,146 +697,24 @@ def detect_video(
     resume: bool = True,
     preset: str | None = None,
     model: str | None = None,
-    progress_callback=None,
+    progress_callback: Callable[[int, int], None] | None = None,
 ) -> DetectionSummary:
-    """Run person detection over a video, writing chunked Parquet + checkpoint.
+    """Run one detector over a video, writing chunked Parquet + checkpoint.
 
-    The checkpoint stores the detection config (preset/model/stride); a resume is only
-    used when that config matches and the previous pass did not complete.
-    DE: Personenerkennung über ein Video mit chunked Parquet + Checkpoint.
+    DE: Einen Detektor über ein Video laufen lassen, mit Parquet-Teilen + Checkpoint.
     """
-    detections_dir.mkdir(parents=True, exist_ok=True)
-    checkpoint_path = detections_dir / "checkpoint.json"
-
-    container = av.open(str(src))
-    video_stream = container.streams.video[0]
-    fallback_fps = float(video_stream.average_rate) if video_stream.average_rate else 25.0
-    total_frames = int(video_stream.frames or 0)
-    if total_frames <= 0 and fallback_fps > 0:
-        duration_s = (
-            float(video_stream.duration * video_stream.time_base) if video_stream.duration else 0.0
-        )
-        total_frames = int(round(duration_s * fallback_fps))
-
-    # Resume only an explicitly incomplete pass with the same config. A finished pass, a
-    # config change or an old checkpoint without the ``complete`` flag starts fresh: the
-    # old heuristic (last frame < container frame count) misfired when the container
-    # over-reported frames, and the "resumed" run then decoded nothing (0 frames).
-    # DE: Nur einen ausdrücklich unvollständigen Lauf mit gleicher Konfiguration fortsetzen;
-    # sonst frisch starten (die alte Heuristik setzte fort und decodierte 0 Frames).
-    start_frame = 0
-    part_no = 0
-    frames_resumed = 0
-    checkpoint = _read_checkpoint(checkpoint_path) if resume else None
-    if checkpoint is not None and (
-        checkpoint.get("complete") is False
-        and checkpoint.get("preset") == preset
-        and checkpoint.get("model") == model
-        and int(checkpoint.get("stride", stride)) == stride
-    ):
-        start_frame = int(checkpoint["last_frame_idx"]) + 1
-        part_no = int(checkpoint["part_no"]) + 1
-        frames_resumed = int(checkpoint.get("frames_done", 0))
-    else:
-        for part in detections_dir.glob("part-*.parquet"):
-            part.unlink()
-        checkpoint_path.unlink(missing_ok=True)
-
-    # Expected number of frames that go through the detector (stride-aware).
-    # DE: Erwartete Anzahl Frames durch den Detektor (mit Stride).
-    expected_frames = -(-total_frames // stride) if total_frames > 0 else 0
-
-    queue: Queue = Queue(maxsize=batch_size * 4)
-    stop_event = threading.Event()
-    reader_errors: list[BaseException] = []
-    reader = threading.Thread(
-        target=_read_frames,
-        args=(container, queue, stride, start_frame, fallback_fps, stop_event, reader_errors),
-        daemon=True,
+    stream = DetectionStream(
+        detections_dir=detections_dir,
+        detector=detector,
+        schedule=FrameSchedule(stride),
+        batch_size=batch_size,
+        preset=preset,
+        model=model,
     )
-    reader.start()
-
-    frames_processed = 0
-    last_frame_idx = start_frame - 1
-    rows: list[dict] = []
-    start = time.perf_counter()
-    last_callback = start
-
-    def flush(*, complete: bool = False) -> None:
-        nonlocal rows, part_no
-        _write_part(detections_dir, part_no, rows)
-        _write_checkpoint(
-            checkpoint_path,
-            last_frame_idx,
-            part_no,
-            preset=preset,
-            model=model,
-            stride=stride,
-            frames_done=frames_resumed + frames_processed,
-            complete=complete,
-        )
-        rows = []
-        part_no += 1
-
-    try:
-        done = False
-        while not done:
-            batch: list[tuple[int, float, np.ndarray]] = []
-            for _ in range(batch_size):
-                item = queue.get()
-                if item is None:
-                    done = True
-                    break
-                batch.append(item)
-            if not batch:
-                break
-
-            dets = detector.detect([arr for _, _, arr in batch])
-            for (frame_idx, t_s, _arr), det in zip(batch, dets, strict=True):
-                frames_processed += 1
-                last_frame_idx = frame_idx
-                for k, (x1, y1, x2, y2, conf) in enumerate(det.boxes):
-                    rows.append(
-                        {
-                            "frame_idx": int(frame_idx),
-                            "t_s": float(t_s),
-                            "x1": float(x1),
-                            "y1": float(y1),
-                            "x2": float(x2),
-                            "y2": float(y2),
-                            "conf": float(conf),
-                            "kp": (
-                                det.keypoints[k].reshape(-1).tolist()
-                                if det.keypoints is not None
-                                else None
-                            ),
-                        }
-                    )
-                if frames_processed % checkpoint_interval == 0:
-                    flush()
-                now = time.perf_counter()
-                if progress_callback is not None and now - last_callback >= 2.0:
-                    progress_callback(frames_resumed + frames_processed, expected_frames)
-                    last_callback = now
-    finally:
-        stop_event.set()
-        reader.join()
-        container.close()
-
-    if reader_errors:
-        # Keep the last complete chunk; a retry resumes from the checkpoint.
-        # DE: Letzten vollständigen Chunk behalten; ein Retry setzt am Checkpoint fort.
-        raise RuntimeError(f"video decoding failed: {reader_errors[0]}") from reader_errors[0]
-
-    flush(complete=True)
-    if progress_callback is not None:
-        progress_callback(frames_resumed + frames_processed, expected_frames)
-
-    elapsed_s = time.perf_counter() - start
-    return DetectionSummary(
-        frames_processed=frames_processed,
-        total_frames=total_frames,
-        detections=_count_detections(detections_dir),
-        elapsed_s=elapsed_s,
-        frames_resumed=frames_resumed,
-    )
+    return detect_streams(
+        src,
+        [stream],
+        checkpoint_interval=checkpoint_interval,
+        resume=resume,
+        progress_callback=progress_callback,
+    )[0]

@@ -358,3 +358,295 @@ cd ../frontend && pnpm lint && pnpm typecheck && pnpm test && pnpm build        
 - "Обробити" a long video, meanwhile save something in "Команди": it saves at once.
 - "Черга" → cancel a running "Проксі": it stops within seconds, "Повторити" works.
 - Start an upload, open "Події" and come back: the progress is still there.
+
+## Code review 2026-12-22, package E: export, screens, API
+
+- MP4 export: the picture is no longer cut where the sound track ends (missing sound is silence),
+  and an export with missing frames fails with a reason instead of ending as "Готово".
+- Bad input gives a readable refusal instead of a crash (500): duplicate jersey number, number
+  outside 1–99, bad colour, rally that ends before it starts, unknown or collinear court points,
+  frame past the end, team of another owner, required field set to null.
+- Every screen tells "could not be loaded" from "nothing here yet" and offers "Спробувати ще".
+  Error messages are Ukrainian sentences; raw JSON is never shown.
+- Calibration: a click counts only for the frame that is really on screen, the slider loads only the
+  frame it rests on and ends at the last frame, the zoom stays when the frame changes. A frame is now
+  exactly the asked one (29.97 fps videos could show the next one).
+- Another video of the event opens with a fresh player: time, picked player and lineup draft are reset.
+- Deleting a team also clears the near side in calibrations and the point winner of rallies.
+- Not done, needs the owner's OK: `foreign_keys=ON` with a one-time cleanup of orphan rows.
+
+### How to verify
+- "Команди": add number 7 twice, the second time says that the number is taken.
+- Stop the app window with the API, open "Події": an error with "Спробувати ще", not "Ще немає подій".
+- Calibration: drag the slider quickly; "Кадр завантажується…" until the picture matches the number.
+
+## Design review 2026-12-22, package 1: interface bugs
+
+Numbers are those of the design report. Б1, Б2, Б3, Б7 and Б8 were already fixed by PRs 29–32.
+
+- Б4 "Події" on a phone: the title has its own line and no longer runs under the badge and buttons.
+- Б5 Heatmap: colours of `docs/DESIGN.md`, transparent where the player hardly was, no grid of squares.
+- Б6 Minimap: 2–3 m around the court are visible, so servers and players on the lines are not cut;
+  the net is thicker than the lines.
+- Б9 Lineup panel: a long team name wraps instead of pushing "Видалити" out of the card.
+- Б10 "Порівняння": readable tooltip in both themes, "Зона 1…6" and "Макс. швидкість, км/год" instead
+  of `z1` and `speed`; series colours are tokens per theme.
+- Б11 Maps, heatmap and calibration frame redraw at once when the theme changes.
+- Б12 Timeline: the rally under the playhead has "Видалити розіграш" with a confirmation (it was a
+  10 px button shown only on mouse hover, deleting at once).
+- Б13 The play button returns to "play" when the video ends or is stopped by a media key.
+- Б14 No sideways scrolling at 375 px; "Налаштування" fits in the bottom menu.
+- Б15 The mouse wheel over the calibration frame only zooms, the page stays.
+- Д1 The open tab and the current page in the bottom menu are green.
+
+### How to verify
+- "Гравці" → click a player: heatmap only where the player was. Switch the theme: it follows at once.
+- Player: seek into a rally, "Видалити розіграш" appears under the timeline and asks first.
+- Calibration in a low window: turn the wheel over the frame, the page must not move.
+
+## Design review 2026-12-22, package 2: what to do next
+
+- З1 The event shows "Що потрібно для статистики" until all is done: videos, teams, calibration,
+  processing, numbers (n of 12), rallies. The next step has the green button that leads there.
+- З2 "Черга": one card per video with its event (link) and file name, Ukrainian step and preset names,
+  percent, time left. Finished steps are folded under "Попередні кроки". The time left is measured
+  while the page is open, so it appears after about 8 seconds.
+- З14 Empty screens say what is missing and have a button for it. A search without results is no
+  longer "Ще немає подій".
+- З15 A failed step says what failed in words, the raw message is under "Технічні подробиці"
+  (unreadable file, video card out of memory, disk full have their own texts).
+- З10 (part) "Редагувати" also in the event header.
+- API: job lists (`/jobs`, `/ws/jobs`) also carry `event_id`, `event_title` and `video_name`. No schema
+  change.
+
+### How to verify
+- Open a match with an uncalibrated video: "Калібрувати" is green; after saving, "Обробити" is.
+- Start "Обробити", open "Черга": event name, step with percent, soon "ще приблизно …".
+
+## Design review 2026-12-22, package 3: player and track editor
+
+- З3 The track editor has the video. Choosing a track (list, ↑ ↓ or a click on the player) jumps to it;
+  "Розділити" cuts at the frame on screen; a join button marks the tracks that can be merged with the
+  chosen one; "Журнал змін" lists every manual change and takes back any single one.
+- Shortcuts of `docs/DESIGN.md` §7 (A, M, S, Del, Ctrl+Z, ← →, space), independent of the keyboard layout.
+  Shift + ← → jumps 5 seconds.
+- З4 Player: time and length, previous/next rally, space and arrows.
+- З5 "Розіграші" → "Дивитися" opens the rally in its video.
+- З6 The address keeps the tab, the open video and its time: reload and "Назад" return there.
+- З8 A click on a player in the video opens the number form right under the player.
+- Д2 Boxes and numbers in the team's colour, the chosen player in green, players without a team in gray.
+- Editor: "Видалити" turns into "Відновити" for a deleted track (one button instead of two).
+
+### How to verify
+- Player: click a player, type a number, Enter. The label on the video changes.
+- Editor: choose a track, stop where it jumps to another person, press S. Then undo it in "Журнал змін".
+
+## Design review 2026-12-22, package 4: look, accessibility, comfort
+
+- З7 Calibration: every placed point has ×; unsaved changes are named and asked about before leaving
+  (Назад, links, closing the tab); the court diagram shows in green what the camera sees.
+- З9 "Розстановка" covers the rallies of all videos, can show one serving team only, steps with ‹ ›
+  and opens the rally in the player.
+- З10 Teams in the event header; the event list shows the number of videos and how many are processed.
+- З11 Several files at once or by drag and drop, sent one after another in the order of their names.
+- З12 "Нова подія" in three steps: event, teams (a new one can be added right there), videos.
+- З13 "Порівняння": choose the team and up to 8 players; a player keeps the colour.
+- Д3 Fonts bundled, Roboto Condensed for headings (D42). Д4 Dates, decimals, times and sizes through
+  `lib/format.ts`. Д5 Input borders 3:1. Д6 Green checkboxes and sliders. Д7 Targets of 44 px below
+  1024 px. Д8 Dialogs: Esc, focus kept inside and given back; own confirmation instead of the
+  browser's. Д9 Tables and track list by keyboard, names for all fields. Д10 Theme menu.
+  Д11 One main button per video, the rest in a ⋮ menu; tables become cards on a phone. Д12 1440 px.
+- API: `GET /events` also carries `video_counts` (videos per status). No schema change.
+
+### Assumptions and known issues
+- The browser's own back button does not ask about unsaved calibration points: the router in use
+  cannot hold it back.
+- The date field shows the format of the browser's language, not always dd.mm.yyyy.
+- Checked with synthetic videos only, not with a real match.
+
+### How to verify
+- "Нова подія" → fill in, add a team, choose two files: both upload in turn on the event page.
+- Calibration: remove a point with ×, press "Назад": the app asks first.
+- Turn the internet off and reload: the headings keep their font.
+
+## Accuracy 2026-12-23: calibration, positions, distance
+
+- Lens correction from 6 calibration points on (D43, `cv/lens.py`, `fit_court` in `cv/geometry.py`).
+  `CourtMap` (homography + lens) replaces the bare matrix wherever pixels become metres.
+- Calibration page: expected error in cm, deviation of each point, misplaced points by name, hint
+  to use 6 points; court lines are drawn bent when the lens bends them.
+- New smoothing (`cv/smoothing.py`, D44), new column `still` in `positions.parquet`.
+
+### Measured (yolo11s-pose with far-half crop on the 2-minute clip GX011869, 100 kept tracks)
+The clip was the exported one with overlays drawn in, calibrated by Claude, so the numbers show
+the effect of the change, not the accuracy of a real match.
+- Tracks with a jump above 9 m/s: 65 → 16; samples above 9 m/s: 1116 → 51. Most of what is left
+  is the tracker going over to another person.
+- Distance per minute over all tracks: 90.6 → 57.6 m. There is no ground truth for the clip.
+- The clip's foot jitter put on simulated walks of known length: distance 1.6× (near) and 2.1× (far)
+  too long before, 0.96× and 0.97× now.
+- Straight floor lines in this clip bend by 1.7 px over 840 px: almost no lens distortion, so the
+  lens correction changes little for it. Tested on simulated wide lenses only.
+- 4 points on the near half put the centre-line mark 20 cm off.
+
+### Assumptions and known issues
+- `positions.parquet` keeps the old numbers until a video is recomputed: save its calibration with a
+  changed point, or press "Обробити".
+- Speeds and distances are lower than before; do not compare old and new results.
+- Auto rallies use the players' speed, so their borders can move after recomputing.
+- A track that goes over to another person is still one track; only its path is split. The slot can
+  still be wrong; split the track in the editor.
+- With 4 or 5 points a wide lens is not corrected.
+
+### How to verify
+- Calibration: place 6+ points. The error appears in cm and the yellow lines lie on the painted ones
+  up to the picture edges. Move one point far away: it is named and left out.
+- Then "Обробити" and compare "Гравці": a player who mostly stands has far fewer metres than before.
+
+## Statistics 2026-12-23: sets, rallies, rotations, reliability, side switches
+
+- "Гравці": choose the whole event, a set or a rally; table and heatmap follow. Column "Надійність".
+- "Розстановка": points won and lost in each rotation. "Розіграші": button to the players of a rally.
+- Under the video: drag the borders of a rally (or arrow keys, "Почати тут", "Закінчити тут"); mark
+  where the teams change sides.
+- Excel: sheets "Сети" and "Ефективність", share of estimated time in "Гравці".
+- Migration `e6f7a8b9c0d1`: nullable column `videos.side_switches`; no existing data changes.
+- Score: "Новий сет" set by hand now also starts a set when no points are entered. The server number
+  follows a lineup entered in the middle of a set (second file).
+
+### Assumptions and known issues
+- Checked on a synthetic match only, not on a real one.
+- "Надійність" shows "—" until a video has been recomputed.
+- Serving team and ball hints of a rally are not recomputed when its borders move; the next stats run
+  does that.
+- A lineup of a later set only numbers tracks that start after it; a player tracked without a break
+  since before keeps the old number.
+- The switch at 8 points in the fifth set is not suggested; mark it by hand.
+
+### How to verify
+- Open a match with two sets in one file, press "Так, позначити" at the suggested side switch, wait for
+  the queue: the numbers and teams of set 2 are right, and each heatmap stays on one half.
+- Drag the end of a rally, then "Гравці" → that rally: time and distance change at once.
+
+## End-to-end tests 2026-12-23
+
+- `backend/tests/e2e`: a match with two sets in two files is drawn, uploaded, calibrated and processed
+  over the API and the worker loop. 14 tests compare the result with the drawing: rallies, servers,
+  points, positions, distances, sets, rotations, heatmap, Excel, comparison, corrections and undo,
+  processing again, power cut, clicked players, MP4 of a rally, deleting media and events, the
+  preset «Економний», a training.
+- Run: `uv run pytest -m e2e` (about 2–3 minutes, no GPU). `uv run pytest` stays fast; CI runs both.
+
+### Bug found and fixed
+- Seen from a high camera (stand), an attack to the far side turns the ball upwards in the picture
+  like a bounce. The app took it for the landing, 3 m behind the court, and gave the point to the
+  wrong team as "auto". Now a landing "out" followed by one "in" within 1.5 s counts as a touch in
+  the air (`_floor_bounce` in `cv/ball.py`). Existing videos: "Обробити", or any correction that
+  recomputes the statistics.
+
+### Limits
+- The figures are rectangles and the detector never misses a visible one: the tests check the
+  logic between the steps, not how well YOLO sees real players.
+- The frontend is not part of these tests.
+
+## Backup and restore 2026-12-23
+
+- "Налаштування" → "Резервні копії": make a copy, restore, download, add from a file, delete (D47,
+  SPEC §5.13). A restore saves the present state first, so it can be undone.
+- 5 end-to-end tests (`tests/e2e/test_backup.py`) and a frontend test; checked in the browser at 375,
+  768 and 1280 px in both themes.
+
+### Limits
+- A backup lies on the same disk: download important ones and keep them elsewhere.
+- Videos and raw detections are not included. On another computer the statistics are there, the
+  videos are not.
+- Files of videos added after the backup stay on disk after a restore, but the app no longer lists them.
+- Backups are made by hand; there is no automatic daily one.
+
+### How to verify
+- Make a copy, rename a team, press "Відновити": the old name is back and a second copy
+  "Автоматична, перед відновленням" is in the list.
+
+## Rallies only, tagged actions 2026-12-23
+
+- Player: "Лише розіграші" jumps over the pauses and stops after the last rally; the choice is
+  remembered in the browser. It shows how long the play itself lasts.
+- "Дії гравців" under the video: 1 serve, 2 reception, 3 attack, 4 block, 5 ace, 6 error, then a click
+  on the player (or the other way round). A running video waits for the click and goes on after it.
+- New tab "Дії" and Excel sheet "Дії": numbers per player (SPEC §5.9a).
+- Migration `f7a8b9c0d1e2`: new table `action_tags`; no existing data changes. Backups contain the tags.
+- Clicking a player who already has a number no longer puts the cursor into the number field, so the
+  keys work at once.
+
+### Assumptions and known issues
+- A tag keeps the number it was given. If a player had a wrong number and it is corrected later, tags
+  already made keep the wrong one: remove them and tag again.
+- A key pressed more than 3 s after the rally, or closer to the next one, counts for another rally.
+- Deleting a team deletes its tags, like its lineups.
+- Playback stops at the end of a file; the next file of the match has to be opened by hand.
+- Not in "Порівняння" yet.
+
+### How to verify
+- Open a processed video, tick "Лише розіграші", press play: after a rally the picture jumps to the
+  next one.
+- Press 3 during play and click a player: "Записано: Атака …" appears and the video goes on. The tab
+  "Дії" shows the attack; it becomes a point when the rally is won by that team.
+
+## Notes, video of selected moments, player profile 2026-12-23
+
+- "Нотатки" under the video: key N stops the video, Enter saves and plays on. Notes are part of a backup.
+- New tab "Нарізка": tick rallies and notes, press "Зібрати відео": one MP4 in the order of play over all
+  files of the match, with score and notes as captions.
+- Player profile: "Команди" → a number, or "Гравці" → a player → "Профіль за сезон".
+- Migration `a8b9c0d1e2f3`: new table `notes`; no existing data changes.
+- `pillow` is now a direct dependency (it was installed already).
+
+### Assumptions and known issues
+- A video of moments needs the media of the matches. It shows the notes as they were when it was made.
+- The profile leaves out distance and speed computed before the smoothing of PR 38: process those videos
+  again to see them. Seasons start in August.
+- Checked on a drawn match only.
+
+### How to verify
+- Open a match, press N, write a note, press Enter. Open "Нарізка", press "З нотатками", then "Зібрати
+  відео" and download it: the rally of the note plays with the note in the lower left corner.
+
+## PDF report 2026-12-23
+
+- Button "Звіт PDF" next to "Excel" on the event page: two pages for the coach (SPEC §5.11a). Both files are
+  now named after the event. New dependency `reportlab` (`uv sync` installs it).
+- Limits: rotations need lineups and point winners; actions only what was tagged. Seen on a drawn match only.
+
+### How to verify
+- Open a processed match, press "Звіт PDF", print it on both sides of one sheet.
+
+## Guide and demo event 2026-12-23
+
+- New page "Довідка" and the button "Відкрити демо-матч" (there and on the empty "Події"): a drawn match of
+  1.5 minutes, processed in about a minute without a GPU, with score, actions and notes (SPEC §5.14, §9.9).
+- The drawing moved from the end-to-end tests to `cv/drawn_match.py`; the tests use the same code.
+- Known: the two demo teams stay after the event is deleted. The demo shows how the app works, not how well
+  it recognises real players.
+
+### How to verify
+- Open "Довідка", press "Відкрити демо-матч", wait until "Оброблено", look at every tab.
+
+## Re-check of the night's work (PRs 29–42) 2026-12-23
+
+- Corrections after "Видалити медіа, залишити статистику" work again. Any correction (number, split, slot,
+  side switch, calibration) needed the deleted video when the results kept from it were missing or stored by
+  an older version: the job failed and the statistics stayed old. Now camera movement and jersey colours known
+  from before are used, and players keep their teams.
+- A ball search that was cancelled or stopped half way no longer replaces the full ball path at the next
+  correction (rallies after that point lost their automatic winner).
+- "Економний" searches rallies whose borders were corrected by hand in full (before: only added ones).
+- "Видалити медіа" also deletes the cached pictures of players cut out of the video.
+
+### Checked without finding a problem
+- A database and a processed match made with the version before PR 29: all rows kept, same numbers shown,
+  corrections, backup and restore work.
+- Smoothing with fewer looks per second ("Економний", "Швидкий"): distances at most about 5 % shorter in a
+  simulation, so the presets stay comparable.
+
+### How to verify
+- `uv run pytest -m e2e -k "without_the_video or cancelled_ball"`

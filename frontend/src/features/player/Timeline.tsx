@@ -1,21 +1,31 @@
-import { useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Plus, Trash2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 
+import { confirmAction } from '@/components/confirm'
+import { ErrorState } from '@/components/ErrorState'
 import { Button } from '@/components/ui/button'
-import { ralliesApi, teamsApi, type Rally } from '@/lib/api'
+import { ralliesApi, teamsApi, type ActionTag, type Rally } from '@/lib/api'
+import { formatClock } from '@/lib/format'
+
+import { RallyBounds } from './RallyBounds'
 
 interface TimelineProps {
   videoId: string
   fps: number
   currentTime: number
   durationS: number
+  /** Frames where the teams change halves. */
+  switches?: number[]
+  /** Tagged actions, drawn as short ticks. */
+  actions?: ActionTag[]
   onSeek: (time: number) => void
 }
 
-export function Timeline({ videoId, fps, currentTime, durationS, onSeek }: TimelineProps) {
+export function Timeline({ videoId, fps, currentTime, durationS, switches, actions, onSeek }: TimelineProps) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const barRef = useRef<HTMLDivElement>(null)
@@ -25,8 +35,9 @@ export function Timeline({ videoId, fps, currentTime, durationS, onSeek }: Timel
   const teams = useQuery({ queryKey: ['teams'], queryFn: teamsApi.list })
   const teamColor = new Map((teams.data ?? []).map((team) => [team.id, team.color_primary]))
   const refresh = () => {
-    void queryClient.invalidateQueries({ queryKey: ['rallies', videoId] })
-    void queryClient.invalidateQueries({ queryKey: ['score'] })
+    for (const key of ['rallies', 'score', 'event-stats', 'heatmap', 'notes']) {
+      void queryClient.invalidateQueries({ queryKey: [key] })
+    }
   }
 
   const add = useMutation({
@@ -35,11 +46,13 @@ export function Timeline({ videoId, fps, currentTime, durationS, onSeek }: Timel
       return ralliesApi.create(videoId, Math.max(0, frame - Math.round(fps)), frame + Math.round(fps))
     },
     onSuccess: refresh,
+    onError: (error) => toast.error(error.message),
   })
 
   const remove = useMutation({
     mutationFn: (id: string) => ralliesApi.remove(id),
     onSuccess: refresh,
+    onError: (error) => toast.error(error.message),
   })
 
   function seek(event: React.MouseEvent) {
@@ -50,6 +63,21 @@ export function Timeline({ videoId, fps, currentTime, durationS, onSeek }: Timel
     const ratio = (event.clientX - rect.left) / rect.width
     onSeek(Math.max(0, Math.min(durationS, ratio * durationS)))
   }
+
+  const ordered = [...(rallies.data ?? [])].sort((a, b) => a.frame_start - b.frame_start)
+  const frame = currentTime * fps
+  const under = ordered.find((rally) => rally.frame_start <= frame && frame <= rally.frame_end)
+  // The last rally stays open after its end, or its end could never be moved later.
+  // DE: Der letzte Ballwechsel bleibt nach seinem Ende offen, sonst ließe sich das Ende nie
+  // nach hinten schieben.
+  const [openId, setOpenId] = useState<string | null>(null)
+  useEffect(() => {
+    if (under) {
+      setOpenId(under.id)
+    }
+  }, [under])
+  const current = under ?? ordered.find((rally) => rally.id === openId)
+  const index = current ? ordered.indexOf(current) : -1
 
   const totalFrames = Math.max(1, Math.round(durationS * fps))
   const position = (rally: Rally) => ({
@@ -67,6 +95,9 @@ export function Timeline({ videoId, fps, currentTime, durationS, onSeek }: Timel
         </Button>
       </div>
 
+      {rallies.isError && !rallies.data && (
+        <ErrorState error={rallies.error} onRetry={() => void rallies.refetch()} />
+      )}
       <div
         ref={barRef}
         onClick={seek}
@@ -75,7 +106,7 @@ export function Timeline({ videoId, fps, currentTime, durationS, onSeek }: Timel
         {rallies.data?.map((rally) => (
           <div
             key={rally.id}
-            className="group absolute top-0 h-full"
+            className="absolute top-0 h-full"
             style={position(rally)}
             title={t('timeline.rally')}
           >
@@ -88,18 +119,24 @@ export function Timeline({ videoId, fps, currentTime, durationS, onSeek }: Timel
                 style={{ backgroundColor: teamColor.get(rally.point_team_id) }}
               />
             )}
-            <button
-              type="button"
-              onClick={(event) => {
-                event.stopPropagation()
-                remove.mutate(rally.id)
-              }}
-              className="absolute -top-2 right-0 hidden rounded-full bg-destructive p-0.5 text-destructive-foreground group-hover:block"
-              aria-label={t('common.delete')}
-            >
-              <Trash2 size={10} />
-            </button>
           </div>
+        ))}
+
+        {switches?.map((switched) => (
+          <div
+            key={switched}
+            className="absolute top-0 h-full border-l-2 border-dashed border-foreground"
+            style={{ left: `${(switched / totalFrames) * 100}%` }}
+            title={t('sides.marker')}
+          />
+        ))}
+
+        {actions?.map((action) => (
+          <div
+            key={action.id}
+            className="pointer-events-none absolute top-0 h-2 w-0.5 bg-foreground"
+            style={{ left: `${(action.frame_idx / totalFrames) * 100}%` }}
+          />
         ))}
 
         <div
@@ -107,6 +144,46 @@ export function Timeline({ videoId, fps, currentTime, durationS, onSeek }: Timel
           style={{ left: `${(currentTime / Math.max(durationS, 0.001)) * 100}%` }}
         />
       </div>
+
+      {/* Actions for the rally under the playhead: the bars are too narrow for a button and
+          touch screens have no hover.
+          DE: Aktionen für den Ballwechsel an der Abspielposition: Balken sind zu schmal für
+          einen Knopf, und Touchscreens kennen kein Hover. */}
+      {current && (
+        <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-sm">
+          <span className="tabular-nums">
+            {t('timeline.current', {
+              no: index + 1,
+              from: formatClock(current.frame_start / fps),
+              to: formatClock(current.frame_end / fps),
+            })}
+          </span>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={remove.isPending}
+            onClick={async () => {
+              if (await confirmAction(t('confirm.deleteRally'), t('common.delete'))) {
+                remove.mutate(current.id)
+              }
+            }}
+          >
+            <Trash2 size={14} />
+            {t('timeline.deleteRally')}
+          </Button>
+        </div>
+      )}
+      {current && (
+        <RallyBounds
+          key={current.id}
+          rally={current}
+          min={(ordered[index - 1]?.frame_end ?? -1) + 1}
+          max={(ordered[index + 1]?.frame_start ?? totalFrames + 1) - 1}
+          fps={fps}
+          currentTime={currentTime}
+          onSeek={onSeek}
+        />
+      )}
     </div>
   )
 }

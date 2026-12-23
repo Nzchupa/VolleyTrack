@@ -14,6 +14,7 @@ from pathlib import Path
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
+from scipy.optimize import linear_sum_assignment
 
 from volleytrack.cv.anchors import BOOST_WINDOW_S, Anchor, boost_confidences, clicks_by_frame
 from volleytrack.cv.edits import TrackTable
@@ -56,6 +57,14 @@ MINIMUM_MATCHING_THRESHOLD = 0.8
 MIN_CONFIRM_S = 0.3
 
 
+# Same person on two samples of a break: box centres at most this many box heights apart
+# (0.6 ≈ 1.1 m, a brisk walk at 3 samples per second) and heights within this ratio.
+# DE: Dieselbe Person in zwei Samples einer Pause: Boxmitten höchstens so viele Boxhöhen
+# auseinander (0,6 ≈ 1,1 m) und Höhen in diesem Verhältnis.
+BREAK_MATCH_DISTANCE = 0.6
+BREAK_MATCH_HEIGHT_RATIO = 0.7
+
+
 @dataclass
 class TrackSummary:
     tracks: int
@@ -87,6 +96,7 @@ def track_video(
     *,
     frame_rate: float,
     stride: int = 1,
+    max_sparse_frames: int = 0,
     anchors: list[Anchor] | None = None,
     progress_callback: Callable[[int, int], None] | None = None,
 ) -> TrackSummary:
@@ -97,6 +107,14 @@ def track_video(
     otherwise lost tracks would not age and Kalman predictions would skip time.
     DE: ByteTrack über die Detektions-Parts laufen lassen und ``tracks_raw.parquet``
     schreiben. Verarbeitete Frames ohne Erkennung werden als leere Frames eingespeist.
+
+    ``max_sparse_frames``: samples up to this many frames apart are a break looked at less
+    often ("eco" preset), not missed people. ByteTrack loses everyone who walks between such
+    samples, so it is given the steps in between, interpolated. They only guide the tracker
+    and are never written.
+    DE: ``max_sparse_frames``: Samples mit höchstens so vielen Frames Abstand sind eine
+    ausgedünnte Pause ("eco"). ByteTrack verliert dabei jeden Gehenden und bekommt daher
+    interpolierte Zwischenschritte. Sie lenken nur den Tracker und werden nie geschrieben.
 
     ``anchors`` (players clicked by the owner) raise the confidence of the box under each
     click for about a second, so ByteTrack starts a track there even for a weak far
@@ -125,6 +143,7 @@ def track_video(
         class_id=np.empty(0, dtype=int),
     )
     prev_frame: int | None = None
+    prev_boxes = np.empty((0, 5), dtype=np.float32)
     parts = sorted(detections_dir.glob("part-*.parquet"))
     if not parts:
         raise ValueError(f"no detection parts in {detections_dir}")
@@ -157,11 +176,26 @@ def track_video(
                 j = i + 1
                 while j < n and fidx[j] == fidx[i]:
                     j += 1
+                boxes_now = np.stack([a[i:j] for a in (x1, y1, x2, y2, conf)], axis=1)
                 if prev_frame is not None:
-                    for _ in range(prev_frame + stride, int(fidx[i]), stride):
-                        tracker.update_with_detections(empty)
+                    frame = int(fidx[i])
+                    between = range(prev_frame + stride, frame, stride)
+                    sparse = 0 < len(between) and frame - prev_frame <= max_sparse_frames
+                    pairs = _same_people(prev_boxes, boxes_now) if sparse else None
+                    for skipped in between:
+                        step = empty
+                        if pairs is not None and len(pairs[0]):
+                            share = (skipped - prev_frame) / (frame - prev_frame)
+                            mixed = (1 - share) * pairs[0] + share * pairs[1]
+                            step = SVDetections(
+                                xyxy=mixed[:, :4].astype(np.float32),
+                                confidence=mixed[:, 4].astype(np.float32),
+                                class_id=np.zeros(len(mixed), dtype=int),
+                            )
+                        tracker.update_with_detections(step)
                         frames += 1
                 prev_frame = int(fidx[i])
+                prev_boxes = boxes_now
                 xyxy = np.stack([x1[i:j], y1[i:j], x2[i:j], y2[i:j]], axis=1).astype(np.float32)
                 frame_conf = conf[i:j].astype(np.float32)
                 frame_clicks = clicks.get(int(fidx[i]))
@@ -201,6 +235,27 @@ def track_video(
                 boxes += len(nos)
 
     return TrackSummary(tracks=len(track_ids_seen), frames=frames, boxes=boxes)
+
+
+def _same_people(before: np.ndarray, after: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Rows ``[x1, y1, x2, y2, conf]`` of the same people in two samples, in pairs.
+
+    DE: Zeilen derselben Personen in zwei Samples, paarweise.
+    """
+    if not len(before) or not len(after):
+        return before[:0], after[:0]
+    height_a = (before[:, 3] - before[:, 1])[:, None]
+    height_b = (after[:, 3] - after[:, 1])[None, :]
+    larger = np.maximum(np.maximum(height_a, height_b), 1e-6)
+    centre_a = (before[:, :2] + before[:, 2:4]) / 2
+    centre_b = (after[:, :2] + after[:, 2:4]) / 2
+    distance = np.linalg.norm(centre_a[:, None] - centre_b[None], axis=2) / larger
+    possible = (distance <= BREAK_MATCH_DISTANCE) & (
+        np.minimum(height_a, height_b) / larger >= BREAK_MATCH_HEIGHT_RATIO
+    )
+    a, b = linear_sum_assignment(np.where(possible, distance, 1e3))
+    ok = possible[a, b]
+    return before[a[ok]], after[b[ok]]
 
 
 def _last_frame(parts: list[Path]) -> int:

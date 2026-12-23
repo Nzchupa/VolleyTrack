@@ -13,7 +13,7 @@ interface TabsProps {
 
 function Tabs({ tabs, value, onChange }: TabsProps) {
   return (
-    <div className="flex gap-1 border-b border-border" role="tablist">
+    <div className="flex gap-1 overflow-x-auto border-b border-border" role="tablist">
       {tabs.map((tab) => (
         <button
           key={tab.value}
@@ -22,9 +22,9 @@ function Tabs({ tabs, value, onChange }: TabsProps) {
           aria-selected={value === tab.value}
           onClick={() => onChange(tab.value)}
           className={cn(
-            'border-b-2 px-3 py-2 text-sm',
+            'min-h-11 whitespace-nowrap border-b-2 px-3 py-2 text-sm lg:min-h-0',
             value === tab.value
-              ? 'border-accent text-foreground'
+              ? 'border-primary font-medium text-foreground'
               : 'border-transparent text-muted-foreground hover:text-foreground',
           )}
         >

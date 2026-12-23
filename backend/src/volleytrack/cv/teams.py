@@ -272,6 +272,21 @@ def assign_teams_by_side(
     return result
 
 
+def near_team_of(
+    track_near: dict[str, bool], known_teams: dict[str, str], teams: tuple[str, str]
+) -> str | None:
+    """The team most tracks of the near half already belong to; None when unknown.
+
+    DE: Das Team, zu dem die meisten Tracks der vorderen Hälfte schon gehören; None, wenn
+    unbekannt.
+    """
+    votes = 0
+    for track_id, near in track_near.items():
+        if known_teams.get(track_id) in teams:
+            votes += 1 if (known_teams[track_id] == teams[0]) == near else -1
+    return None if votes == 0 else teams[0] if votes > 0 else teams[1]
+
+
 def _torso_lab(frame: np.ndarray, row: dict) -> tuple[float, float, float] | None:
     # Prefer the area between shoulders and hips from the pose keypoints: a fixed share
     # of the box hits the floor or a neighbour when the player bends or dives.

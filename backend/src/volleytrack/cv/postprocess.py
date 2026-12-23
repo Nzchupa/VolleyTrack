@@ -19,12 +19,12 @@ import cv2
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
-from scipy.signal import savgol_filter
 
 from volleytrack.cv.edits import replay
-from volleytrack.cv.geometry import project_points
-from volleytrack.cv.keypoints import foot_point, foot_points_px, seated_votes
+from volleytrack.cv.geometry import Court, CourtMap
+from volleytrack.cv.keypoints import ankles_seen, foot_point, foot_points_px, seated_votes
 from volleytrack.cv.rows import Rows, write_parquet
+from volleytrack.cv.smoothing import floor_information, jumps, path_sigma_m, smooth_path, standing
 
 # Play area = court + 1 m at the sides and 4 m behind each end line (SPEC §5.6). The
 # sides are tight because benches and spectators sit along the side walls; servers
@@ -39,8 +39,6 @@ SEATED_SHARE = 0.6
 
 SPEED_CAP_MPS = 9.0
 INTERPOLATE_GAP_S = 0.5
-SMOOTH_WINDOW_S = 0.5
-SMOOTH_POLYORDER = 2
 
 POSITIONS_SCHEMA = pa.schema(
     [
@@ -57,6 +55,9 @@ POSITIONS_SCHEMA = pa.schema(
         # DE: Über eine längere Lücke überbrückt (Spieler verdeckt/außerhalb): eine
         # Schätzung, zählt nicht für Höchstgeschwindigkeit und Sprints.
         ("estimated", pa.bool_()),
+        # Standing on the spot: jitter there is not a walk (SPEC §5.9, distance).
+        # DE: Steht auf der Stelle: Zittern dort ist kein Weg (SPEC §5.9, Distanz).
+        ("still", pa.bool_()),
     ]
 )
 
@@ -71,7 +72,7 @@ ESTIMATE_VELOCITY_WINDOW_S = 0.4
 ESTIMATE_MAX_SPEED_MPS = 6.0
 
 
-def foot_points(rows: Rows | list[dict], homography: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def foot_points(rows: Rows | list[dict], homography: Court) -> tuple[np.ndarray, np.ndarray]:
     """Project each player's ground point (mid-ankles, else box bottom) to metres (x_m, y_m).
 
     DE: Bodenpunkt jedes Spielers (Knöchelmitte, sonst Box-Unterkante) in Meter projizieren.
@@ -79,7 +80,7 @@ def foot_points(rows: Rows | list[dict], homography: np.ndarray) -> tuple[np.nda
     rows = Rows.of(rows)
     boxes = np.column_stack([rows.column(name) for name in ("x1", "y1", "x2", "y2")])
     kp = rows.column("kp") if "kp" in rows else None
-    projected = project_points(homography, foot_points_px(boxes.astype(np.float64), kp))
+    projected = CourtMap.of(homography).to_court(foot_points_px(boxes.astype(np.float64), kp))
     return projected[:, 0], projected[:, 1]
 
 
@@ -97,7 +98,7 @@ class FilterResult:
 def filter_tracks(
     rows: Rows | list[dict],
     *,
-    homography: np.ndarray,
+    homography: Court,
     fps: float,
     min_duration_s: float = 1.0,
     min_in_play_ratio: float = 0.7,
@@ -192,16 +193,6 @@ def _visible_in_polygon(x_m: float, y_m: float, polygon: np.ndarray) -> bool:
     return cv2.pointPolygonTest(polygon.astype(np.float32), (float(x_m), float(y_m)), False) >= 0
 
 
-def _smooth_window(fps: float, n_samples: int) -> int:
-    window = int(round(SMOOTH_WINDOW_S * fps))
-    if window % 2 == 0:
-        window += 1
-    window = max(SMOOTH_POLYORDER + 1, min(window, n_samples))
-    if window % 2 == 0:
-        window -= 1
-    return max(SMOOTH_POLYORDER + 1, window)
-
-
 def _visible_points(xs: np.ndarray, ys: np.ndarray, polygon: np.ndarray) -> np.ndarray:
     """``_visible_in_polygon`` for many points (DE: für viele Punkte)."""
     if len(polygon) < 3:
@@ -215,15 +206,15 @@ def _visible_points(xs: np.ndarray, ys: np.ndarray, polygon: np.ndarray) -> np.n
 def compute_positions(
     rows: Rows | list[dict],
     *,
-    homography: np.ndarray,
+    homography: Court,
     visible_polygon: np.ndarray,
     fps: float,
     camera_motion_segments: list | None = None,
     progress_callback: Callable[[int, int], None] | None = None,
 ) -> Rows:
-    """Full position pass (SPEC §5.7): project → interpolate → smooth → speed → visible.
+    """Full position pass (SPEC §5.7): project → smooth and fill → speed → standing → visible.
 
-    ``rows`` must already carry a ``track_id``. Gaps ≤ 0.5 s are filled linearly and marked
+    ``rows`` must already carry a ``track_id``. Gaps ≤ 0.5 s are filled by the smoother and marked
     ``interpolated``; longer gaps stay missing. Speed above the cap is kept but marked via
     ``speed_mps`` (stats exclude it).
     DE: Voller Positionslauf (SPEC §5.7).
@@ -237,19 +228,35 @@ def compute_positions(
             progress_callback(done, len(tracks))
         track_rows = track_rows.sorted_by("frame_idx")
         frames = track_rows.column("frame_idx").astype(np.int64)
-        xs, ys = foot_points(track_rows, homography)
+        measured = np.column_stack(foot_points(track_rows, homography))
+        information = floor_information(
+            homography,
+            measured,
+            track_rows.column("y2").astype(np.float64) - track_rows.column("y1"),
+            ankles_seen(track_rows.column("kp") if "kp" in track_rows else None, len(frames)),
+            fps=fps,
+        )
+        stretches: list[np.ndarray] = []
         breaks = np.flatnonzero(np.diff(frames) > max_gap_frames) + 1
         for seen in np.split(np.arange(len(frames)), breaks):
-            # Interpolate missing frames within each unbroken stretch.
-            # DE: Fehlende Frames innerhalb jedes lückenlosen Abschnitts interpolieren.
-            full = np.arange(frames[seen[0]], frames[seen[-1]] + 1)
-            x_m = np.interp(full, frames[seen], xs[seen])
-            y_m = np.interp(full, frames[seen], ys[seen])
-            if len(full) >= SMOOTH_POLYORDER + 1:
-                window = _smooth_window(fps, len(full))
-                x_m = savgol_filter(x_m, window, SMOOTH_POLYORDER)
-                y_m = savgol_filter(y_m, window, SMOOTH_POLYORDER)
-            speed = np.append(np.hypot(np.diff(x_m), np.diff(y_m)) * fps, 0.0)
+            for part in np.split(seen, jumps(measured[seen], fps=fps)):
+                stretches.append(part)
+        paths = []
+        for part in stretches:
+            full = np.arange(frames[part[0]], frames[part[-1]] + 1)
+            path = smooth_path(
+                frames[part] - full[0], measured[part], information[part], len(full), fps=fps
+            )
+            paths.append((part, full, path))
+        for i, (part, full, path) in enumerate(paths):
+            speed = np.append(np.hypot(*np.diff(path, axis=0).T) * fps, 0.0)
+            if i + 1 < len(paths) and paths[i + 1][1][0] == full[-1] + 1:
+                # A jump to another person: far above the speed cap, so no stats use it.
+                # DE: Sprung zu einer anderen Person: weit über der Höchstgeschwindigkeit,
+                # die Statistik lässt ihn aus.
+                speed[-1] = float(np.hypot(*(paths[i + 1][2][0] - path[-1]))) * fps
+            sigma_m = np.interp(full, frames[part], path_sigma_m(information[part], fps=fps))
+            x_m, y_m = path[:, 0], path[:, 1]
             visible = _visible_points(x_m, y_m, visible_polygon)
             for segment in camera_motion_segments or []:
                 visible &= ~((full >= segment.frame_start) & (full <= segment.frame_end))
@@ -263,8 +270,9 @@ def compute_positions(
                         "y_m": y_m,
                         "speed_mps": speed,
                         "visible": visible,
-                        "interpolated": ~np.isin(full, frames[seen]),
+                        "interpolated": ~np.isin(full, frames[part]),
                         "estimated": np.zeros(len(full), dtype=bool),
+                        "still": standing(path, sigma_m, fps=fps),
                     }
                 )
             )
@@ -372,13 +380,14 @@ def fill_identity_gaps(
                         "visible": _visible_in_polygon(float(p[0]), float(p[1]), visible_polygon),
                         "interpolated": True,
                         "estimated": True,
+                        "still": False,
                     }
                 )
     return out
 
 
 def estimated_boxes(
-    estimates: list[dict], rows: Rows | list[dict], homography: np.ndarray
+    estimates: list[dict], rows: Rows | list[dict], homography: Court
 ) -> list[dict]:
     """Pixel boxes for estimated positions: the last seen box and pose, moved along.
 
@@ -391,7 +400,7 @@ def estimated_boxes(
     """
     if not estimates:
         return []
-    inverse = np.linalg.inv(homography)
+    court = CourtMap.of(homography)
     by_track = {
         track_id: track_rows.sorted_by("frame_idx")
         for track_id, track_rows in Rows.of(rows).groups("track_id").items()
@@ -399,7 +408,7 @@ def estimated_boxes(
     frames_of = {tid: track_rows.column("frame_idx") for tid, track_rows in by_track.items()}
 
     def metre_px(x_m: float, y_m: float) -> float:
-        pts = project_points(inverse, [[x_m - 0.5, y_m], [x_m + 0.5, y_m]])
+        pts = court.to_image([[x_m - 0.5, y_m], [x_m + 0.5, y_m]])
         return float(np.hypot(*(pts[1] - pts[0])))
 
     out: list[dict] = []
@@ -410,8 +419,8 @@ def estimated_boxes(
         idx = int(np.searchsorted(frames_of[est["track_id"]], int(est["frame_idx"]))) - 1
         base = track_rows[max(idx, 0)]
         bx, by = foot_point(base)
-        base_m = project_points(homography, [[bx, by]])[0]
-        tx, ty = project_points(inverse, [[est["x_m"], est["y_m"]]])[0]
+        base_m = court.to_court([[bx, by]])[0]
+        tx, ty = court.to_image([[est["x_m"], est["y_m"]]])[0]
         ref = metre_px(float(base_m[0]), float(base_m[1]))
         scale = metre_px(float(est["x_m"]), float(est["y_m"])) / ref if ref > 0 else 1.0
         scale = min(max(scale, 0.5), 2.0)
@@ -497,7 +506,8 @@ def write_positions(positions: Rows | list[dict], path) -> None:
     if len(rows):
         rows = rows.sorted_by("frame_idx")
         columns = {name: rows.column(name) for name in POSITIONS_SCHEMA.names if name in rows}
-        columns.setdefault("estimated", np.zeros(len(rows), dtype=bool))
+        for name in ("estimated", "still"):
+            columns.setdefault(name, np.zeros(len(rows), dtype=bool))
     table = pa.table(
         {
             field.name: pa.array(columns.get(field.name, []), field.type, from_pandas=True)

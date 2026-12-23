@@ -12,29 +12,84 @@ from sqlalchemy.orm import Session
 from volleytrack.core.storage import Storage
 from volleytrack.cv.geometry import (
     COURT_POINTS,
-    estimate_homography,
+    MIN_LENS_POINTS,
+    CourtFit,
+    CourtMap,
+    fit_court,
     project_court_lines,
-    reprojection_error_px,
     visible_polygon,
 )
 from volleytrack.db.models import Calibration, User, Video
+from volleytrack.db.repositories import teams as teams_repo
 from volleytrack.db.repositories import videos as videos_repo
 from volleytrack.services import track_edits as track_edits_service
 
 MAX_ASPECT_DIFFERENCE = 0.02
 
 
+def _fit(points: dict, *, width: int | None, height: int | None) -> CourtFit:
+    # float32 as before, so calibrations with 4 points come out the same to the last digit.
+    # DE: float32 wie bisher: Kalibrierungen mit 4 Punkten bleiben exakt gleich.
+    image = np.float32([points[name] for name in points])
+    court = np.float32([COURT_POINTS[name] for name in points])
+    return fit_court(image, court, width=width, height=height)
+
+
+def court_map(calibration: Calibration, video: Video) -> CourtMap:
+    """The picture ↔ floor mapping of a stored calibration, lens included.
+
+    Fitted again from the clicked points, which are what the owner entered: a calibration
+    saved before the lens correction gets it too, and nothing extra has to be stored. Use
+    this instead of ``calibration.homography``, which is only valid together with its lens.
+    DE: Abbildung Bild ↔ Boden einer gespeicherten Kalibrierung samt Linse, neu aus den
+    geklickten Punkten berechnet: auch ältere Kalibrierungen bekommen die Linsenkorrektur,
+    und nichts Zusätzliches wird gespeichert. ``calibration.homography`` allein genügt nicht.
+    """
+    if len(calibration.points) < MIN_LENS_POINTS:
+        return CourtMap(np.array(calibration.homography))
+    return _fit(calibration.points, width=video.width, height=video.height).court
+
+
+def quality(points: dict, *, width: int | None, height: int | None) -> dict:
+    """Mapping and errors of the points, as the API returns them.
+
+    DE: Abbildung und Fehler der Punkte, wie die API sie liefert.
+    """
+    fit = _fit(points, width=width, height=height)
+    lens = fit.court.lens
+    return {
+        "homography": fit.court.homography.tolist(),
+        "lens": {"strength": lens.strength, "width": lens.width, "height": lens.height}
+        if lens
+        else None,
+        "reprojection_error_px": fit.error_px,
+        "error_cm": None if fit.error_m is None else 100.0 * fit.error_m,
+        "point_errors": {
+            name: {"error_cm": 100.0 * point.error_m, "used": point.used}
+            for name, point in zip(points, fit.points, strict=True)
+        },
+    }
+
+
 def preview(points: dict, *, width: int, height: int) -> dict:
     """Compute homography/error/polygon/lines from named points (no persistence)."""
-    names = list(points)
-    image = np.float32([points[name] for name in names])
-    court = np.float32([COURT_POINTS[name] for name in names])
-    homography = estimate_homography(image, court)
+    court = _fit(points, width=width, height=height).court
     return {
-        "homography": homography.tolist(),
-        "reprojection_error_px": reprojection_error_px(homography, image, court),
-        "visible_polygon": visible_polygon(homography, width, height).tolist(),
-        "lines": project_court_lines(homography),
+        **quality(points, width=width, height=height),
+        "visible_polygon": visible_polygon(court, width, height).tolist(),
+        "lines": project_court_lines(court),
+    }
+
+
+def describe(calibration: Calibration, video: Video) -> dict:
+    """A stored calibration for the API (DE: gespeicherte Kalibrierung für die API)."""
+    return {
+        **quality(calibration.points, width=video.width, height=video.height),
+        "video_id": calibration.video_id,
+        "frame_idx": calibration.frame_idx,
+        "points": calibration.points,
+        "visible_polygon": calibration.visible_polygon,
+        "near_side_team_id": calibration.near_side_team_id,
     }
 
 
@@ -61,7 +116,9 @@ def _store(
     DE: Kalibrierung speichern; ein verarbeitetes Video behält seinen Status und wird
     damit neu berechnet.
     """
-    result = preview(points, width=width, height=height)
+    # The proxy's size, as in ``court_map``, so both fit the same lens.
+    # DE: Die Proxy-Größe wie in ``court_map``, damit beide dieselbe Linse schätzen.
+    result = preview(points, width=video.width or width, height=video.height or height)
     calibration = db.scalar(select(Calibration).where(Calibration.video_id == video.id))
     changed = calibration is None or (
         calibration.frame_idx,
@@ -105,6 +162,8 @@ def save_calibration(
     video = videos_repo.get_video(db, user.id, video_id)
     if video is None:
         return None
+    if near_side_team_id and teams_repo.get_team(db, user.id, near_side_team_id) is None:
+        raise ValueError("team not found")
     return _store(
         db,
         user,

@@ -129,3 +129,10 @@ def test_zone_one_number_rotates_clockwise() -> None:
     assert zone_one_number(zones, 5) == 5
     assert zone_one_number(zones, 6) == 7
     assert zone_one_number({}, 0) is None
+
+
+def test_set_can_be_marked_without_any_points() -> None:
+    marked = compute_score(_rallies("---", **{"2": {"set_start": True}}), A, B)
+    assert [r.set_no for r in marked.rallies] == [1, 1, 2]
+    warm_up = compute_score(_rallies("--A", **{"2": {"lineup_set_start": True}}), A, B)
+    assert [r.set_no for r in warm_up.rallies] == [1, 1, 1]

@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 
 import { useTheme } from '@/app/theme'
+import { cssVar } from '@/lib/canvas'
 import { COURT_LINES, COURT_POINTS, courtToCanvas } from '@/lib/court'
 
 export interface CourtPlayer {
@@ -15,13 +16,11 @@ interface CourtDiagramProps {
   selectedName: string | null
   // Players clicked on the frame, projected onto the court (players mode).
   players?: CourtPlayer[]
+  /** Part of the floor the camera sees, in court metres. */
+  visible?: number[][]
 }
 
-function cssVar(name: string): string {
-  return getComputedStyle(document.documentElement).getPropertyValue(name).trim()
-}
-
-export function CourtDiagram({ placedNames, selectedName, players }: CourtDiagramProps) {
+export function CourtDiagram({ placedNames, selectedName, players, visible }: CourtDiagramProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const { resolvedTheme } = useTheme()
 
@@ -51,6 +50,21 @@ export function CourtDiagram({ placedNames, selectedName, players }: CourtDiagra
     const bottomRight = courtToCanvas(9, 0, width, height)
     ctx.fillStyle = cssVar('--court-floor')
     ctx.fillRect(topLeft.x, topLeft.y, bottomRight.x - topLeft.x, bottomRight.y - topLeft.y)
+
+    // What the camera does not see gets no statistics, so it is worth knowing beforehand.
+    // DE: Was die Kamera nicht sieht, bekommt keine Statistik; gut, das vorher zu wissen.
+    if (visible && visible.length > 2) {
+      ctx.save()
+      ctx.globalAlpha = 0.25
+      ctx.fillStyle = cssVar('--accent')
+      ctx.beginPath()
+      for (const [x_m, y_m] of visible) {
+        const { x, y } = courtToCanvas(x_m, y_m, width, height)
+        ctx.lineTo(x, y)
+      }
+      ctx.fill()
+      ctx.restore()
+    }
 
     // Lines.
     ctx.strokeStyle = cssVar('--court-line')
@@ -108,7 +122,7 @@ export function CourtDiagram({ placedNames, selectedName, players }: CourtDiagra
       ctx.textAlign = 'start'
       ctx.textBaseline = 'alphabetic'
     }
-  }, [placedNames, selectedName, players, resolvedTheme])
+  }, [placedNames, selectedName, players, visible, resolvedTheme])
 
   return <canvas ref={canvasRef} className="aspect-[9/18] w-full" />
 }

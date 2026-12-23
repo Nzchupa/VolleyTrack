@@ -24,7 +24,7 @@ from scipy.optimize import linear_sum_assignment
 from scipy.signal import savgol_filter
 
 from volleytrack.cv.detect import Detections
-from volleytrack.cv.geometry import COURT_LENGTH_M, COURT_WIDTH_M, NET_Y_M, project_points
+from volleytrack.cv.geometry import COURT_LENGTH_M, COURT_WIDTH_M, NET_Y_M, Court, CourtMap
 from volleytrack.cv.rows import Rows, write_parquet
 
 # COCO class id of "sports ball" in the stock YOLO weights.
@@ -46,6 +46,9 @@ BALL_PRESETS: dict[str, BallPreset] = {
     "fast": BallPreset(model="yolo11n.pt", imgsz=1280),
     "balanced": BallPreset(model="yolo11s.pt", imgsz=1920),
     "accurate": BallPreset(model="yolo11m.pt", imgsz=1920),
+    # Same as "accurate"; the pass looks at fewer frames (cv/eco.py, D41).
+    # DE: Wie "accurate"; der Lauf sieht weniger Frames an (D41).
+    "eco": BallPreset(model="yolo11m.pt", imgsz=1920),
     # Cloud only (D39): the largest detector; the proxy is at most 1920 px wide.
     # DE: Nur Cloud (D39): der größte Detektor; der Proxy ist höchstens 1920 px breit.
     "cloud": BallPreset(model="yolo11x.pt", imgsz=1920),
@@ -75,7 +78,7 @@ class UltralyticsBallDetector:
     def __init__(
         self,
         model_name: str = "yolo11s.pt",
-        imgsz: int = 1920,
+        imgsz: int | list[int] = 1920,
         class_id: int | None = COCO_SPORTS_BALL,
         conf: float = 0.05,
         # Spare balls in a cart or on the bench can fill the slots; keep room for the
@@ -91,7 +94,7 @@ class UltralyticsBallDetector:
             raise RuntimeError(
                 "ultralytics is required for ball detection; run `uv sync --extra gpu`"
             ) from exc
-        self._model = YOLO(model_name)
+        self._model = YOLO(model_name, task="detect")
         self._imgsz = imgsz
         self._class_id = class_id
         self._conf = conf
@@ -223,6 +226,28 @@ def _candidate_arrays(
             continue
         by_frame[int(row["frame_idx"])].append([cx, cy, float(row["conf"])])
     return {frame: np.asarray(cands, dtype=np.float64) for frame, cands in by_frame.items()}
+
+
+def candidate_points(
+    rows: Rows,
+    *,
+    fps: float,
+    width_px: float,
+    frame_step: int = 1,
+    roi: np.ndarray | None = None,
+    params: BallTrackParams | None = None,
+) -> dict[int, np.ndarray]:
+    """Frame → plausible ball candidates ``[cx, cy, conf]``, without spots that stay put.
+
+    ``fps`` is the rate of looked-at frames, ``frame_step`` the distance between them.
+    DE: Frame → plausible Ballkandidaten ohne ortsfeste Stellen. ``fps`` ist die Rate der
+    angesehenen Frames, ``frame_step`` ihr Abstand.
+    """
+    params = params or BallTrackParams()
+    cands = _candidate_arrays(rows, width_px, params, roi)
+    by_sample = {frame // frame_step: found for frame, found in cands.items()}
+    moving = _drop_static(by_sample, fps, width_px, params)
+    return {sample * frame_step: found for sample, found in moving.items()}
 
 
 def _inside_any(boxes: np.ndarray | None, x: float, y: float, grow: float = 0.15) -> bool:
@@ -631,6 +656,9 @@ class RallyHintParams:
     min_coverage: float = 0.3  # below this share of frames the ball says nothing
     in_margin_m: float = 0.2  # landing within this of a line counts as "in"
     out_margin_m: float = 0.5  # landing beyond this outside counts as "out"
+    # A bounce "out" followed by one "in" within this time was a touch in the air.
+    # DE: Ein Aufprall „aus“ mit einem „im Feld“ so kurz danach war ein Kontakt in der Luft.
+    air_touch_s: float = 1.5
 
 
 def find_bounces(points: list[dict], fps: float) -> list[dict]:
@@ -698,7 +726,7 @@ def rally_hint(
     ball: list[dict],
     *,
     fps: float,
-    homography: np.ndarray | None,
+    homography: Court | None,
     sides: dict[str, int] | None = None,
     params: RallyHintParams | None = None,
     landing_frame: int | None = None,
@@ -727,7 +755,7 @@ def rally_hint(
     bounces = [b for b in find_bounces(window, fps) if int(b["frame_idx"]) >= search_from]
     if landing_frame is not None:
         bounces = [b for b in window if int(b["frame_idx"]) == landing_frame]
-    bounce = bounces[0] if bounces else None
+    bounce = _floor_bounce(bounces, homography, fps, params)
     landing = bounce or window[-1]
     hint: dict = {
         "start_frame": int(window[0]["frame_idx"]),
@@ -761,7 +789,37 @@ def rally_hint(
     return hint
 
 
-def _floor_contact(homography: np.ndarray, x_px: float, y_px: float) -> tuple[float, float]:
+def _floor_bounce(
+    bounces: list[dict], homography: Court | None, fps: float, params: RallyHintParams
+) -> dict | None:
+    """The first bounce that can be on the floor.
+
+    From a high camera an attack towards the far side turns the falling set upwards in the
+    picture, exactly like a bounce. The ball is 3 m up then and projects metres behind its
+    real place, usually off the court, while a ball that is out does not land in right after.
+    DE: Der erste Aufprall, der am Boden sein kann. Von hoher Kamera dreht ein Angriff zur
+    fernen Seite den fallenden Ball im Bild nach oben, genau wie ein Aufprall. Er ist dann 3 m
+    hoch und liegt projiziert Meter zu weit hinten, meist im Aus; ein Ball im Aus kommt aber
+    nicht gleich danach im Feld auf.
+    """
+    if homography is None or len(bounces) < 2:
+        return bounces[0] if bounces else None
+    status = [
+        _court_status(*_floor_contact(homography, float(b["x_px"]), float(b["y_px"])), params)
+        for b in bounces
+    ]
+    reach = round(params.air_touch_s * fps)
+    for k, bounce in enumerate(bounces):
+        soon_in = any(
+            later == "in" and int(b["frame_idx"]) - int(bounce["frame_idx"]) <= reach
+            for b, later in zip(bounces[k + 1 :], status[k + 1 :], strict=True)
+        )
+        if status[k] != "out" or not soon_in:
+            return bounce
+    return bounces[-1]
+
+
+def _floor_contact(homography: Court, x_px: float, y_px: float) -> tuple[float, float]:
     """Court position where a ball lying at this picture point touches the floor.
 
     The tracked point is the ball's centre, a radius above the floor. Seen from a low
@@ -769,17 +827,17 @@ def _floor_contact(homography: np.ndarray, x_px: float, y_px: float) -> tuple[fl
     DE: Feldposition, an der ein Ball an diesem Bildpunkt den Boden berührt. Verfolgt wird
     der Mittelpunkt, einen Radius über dem Boden; bei flacher Kamera läge er zu weit hinten.
     """
-    x_m, y_m = project_points(homography, [[x_px, y_px]])[0]
+    court = CourtMap.of(homography)
+    x_m, y_m = court.to_court([[x_px, y_px]])[0]
     # Pixels per metre across and along the view: their ratio is the sine of the camera's
     # downward angle, 1 straight from above, where the centre hides the contact point.
     # DE: Pixel je Meter quer und längs zur Sicht: ihr Verhältnis ist der Sinus des Winkels.
-    to_image = np.linalg.inv(homography)
-    here = project_points(to_image, [[x_m, y_m], [x_m + 0.1, y_m], [x_m, y_m + 0.1]])
+    here = court.to_image([[x_m, y_m], [x_m + 0.1, y_m], [x_m, y_m + 0.1]])
     across, along = np.linalg.svd((here[1:] - here[0]) / 0.1, compute_uv=False)
     if not np.isfinite(across) or across <= 0:
         return float(x_m), float(y_m)
     drop_px = BALL_RADIUS_M * across * float(np.sqrt(max(0.0, 1.0 - (along / across) ** 2)))
-    x_m, y_m = project_points(homography, [[x_px, y_px + drop_px]])[0]
+    x_m, y_m = court.to_court([[x_px, y_px + drop_px]])[0]
     return float(x_m), float(y_m)
 
 

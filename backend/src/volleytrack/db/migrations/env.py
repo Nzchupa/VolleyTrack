@@ -17,8 +17,11 @@ config = context.config
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
-# Use the application's database URL (env/.env aware) rather than alembic.ini.
-config.set_main_option("sqlalchemy.url", get_settings().DATABASE_URL)
+# Use the application's database URL (env/.env aware) rather than alembic.ini. Restoring a
+# backup passes the URL of its copy instead.
+# DE: Beim Wiederherstellen einer Sicherung wird stattdessen die URL ihrer Kopie übergeben.
+url = config.attributes.get("database_url") or get_settings().DATABASE_URL
+config.set_main_option("sqlalchemy.url", url.replace("%", "%%"))
 
 target_metadata = Base.metadata
 

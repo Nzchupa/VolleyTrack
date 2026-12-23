@@ -2,6 +2,7 @@ import { useTranslation } from 'react-i18next'
 import { NavLink, Outlet } from 'react-router-dom'
 import {
   CalendarDays,
+  CircleHelp,
   GitCompare,
   ListTodo,
   Settings,
@@ -10,6 +11,7 @@ import {
 } from 'lucide-react'
 
 import { ThemeToggle } from '@/app/theme'
+import { buttonVariants } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 
 interface NavItem {
@@ -26,13 +28,29 @@ const NAV: NavItem[] = [
   { to: '/settings', key: 'nav.settings', icon: Settings },
 ]
 
+/** Outside the main navigation: the bottom bar of a phone has no room for a sixth item. */
+function HelpLink() {
+  const { t } = useTranslation()
+  return (
+    <NavLink
+      to="/help"
+      className={({ isActive }) =>
+        cn(buttonVariants({ variant: 'ghost', size: 'sm' }), isActive && 'text-accent-text')
+      }
+    >
+      <CircleHelp size={18} strokeWidth={1.75} aria-hidden />
+      {t('nav.help')}
+    </NavLink>
+  )
+}
+
 export function Layout() {
   const { t } = useTranslation()
   return (
     <div className="flex min-h-screen">
       {/* Desktop sidebar */}
       <aside className="sticky top-0 hidden h-screen w-60 flex-col border-r border-border p-4 lg:flex">
-        <div className="px-2 py-3 text-xl font-bold">{t('app.name')}</div>
+        <div className="px-2 py-3 font-display text-2xl font-bold">{t('app.name')}</div>
         <nav className="flex flex-1 flex-col gap-1 py-2">
           {NAV.map(({ to, key, icon: Icon }) => (
             <NavLink
@@ -53,8 +71,9 @@ export function Layout() {
             </NavLink>
           ))}
         </nav>
-        <div className="border-t border-border pt-2">
-          <ThemeToggle />
+        <div className="flex flex-col items-start gap-1 border-t border-border pt-2">
+          <HelpLink />
+          <ThemeToggle side="top" />
         </div>
       </aside>
 
@@ -62,10 +81,13 @@ export function Layout() {
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Mobile header */}
         <header className="flex items-center justify-between border-b border-border px-4 py-3 lg:hidden">
-          <span className="text-lg font-bold">{t('app.name')}</span>
-          <ThemeToggle />
+          <span className="font-display text-xl font-bold">{t('app.name')}</span>
+          <div className="flex items-center gap-1">
+            <HelpLink />
+            <ThemeToggle />
+          </div>
         </header>
-        <main className="flex-1 px-4 py-6 pb-24 md:px-6 lg:pb-6">
+        <main className="mx-auto w-full max-w-[1440px] flex-1 px-4 py-6 pb-24 md:px-6 lg:pb-6">
           <Outlet />
         </main>
       </div>
@@ -79,7 +101,7 @@ export function Layout() {
             end={to === '/'}
             className={({ isActive }) =>
               cn(
-                'flex flex-1 flex-col items-center gap-1 py-2 text-xs',
+                'flex flex-auto flex-col items-center gap-1 px-1 py-2 text-xs',
                 isActive ? 'text-accent-text' : 'text-muted-foreground',
               )
             }

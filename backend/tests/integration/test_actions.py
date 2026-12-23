@@ -1,0 +1,133 @@
+"""Actions tagged by the owner: CRUD, owner scoping, counting rules (SPEC §5.9a).
+
+DE: Vom Besitzer markierte Aktionen: CRUD, Besitzertrennung, Zählregeln.
+"""
+
+from __future__ import annotations
+
+import pytest
+from sqlalchemy import select
+
+from volleytrack.db.models import ActionTag, User, Video
+
+FPS = 25.0
+
+
+@pytest.fixture
+def match(api, sample_video):
+    """Two teams, rallies at frames 100–200 and 400–500; the second starts set 2."""
+    client = api.client
+    ours, theirs = (client.post("/api/teams", json={"name": n}).json()["id"] for n in ("Ми", "Ви"))
+    event_id = client.post(
+        "/api/events", json={"title": "E", "team_a_id": ours, "team_b_id": theirs}
+    ).json()["id"]
+    video_id = client.post(
+        f"/api/events/{event_id}/videos",
+        files={"file": ("s.mp4", sample_video.read_bytes(), "video/mp4")},
+    ).json()["id"]
+    video = api.session.get(Video, video_id)
+    video.fps, video.duration_s = FPS, 40.0
+    api.session.commit()
+    rallies = [
+        client.post(
+            f"/api/videos/{video_id}/rallies", json={"frame_start": f, "frame_end": f + 100}
+        ).json()["id"]
+        for f in (100, 400)
+    ]
+    client.patch(f"/api/rallies/{rallies[1]}", json={"set_start": True})
+    return event_id, video_id, ours, theirs, rallies
+
+
+def _tag(client, video_id, frame_idx, kind, team_id, number=7, status=201):
+    response = client.post(
+        f"/api/videos/{video_id}/actions",
+        json={"frame_idx": frame_idx, "kind": kind, "team_id": team_id, "number": number},
+    )
+    assert response.status_code == status, response.text
+    return response.json()
+
+
+def _rows(client, event_id, **scope):
+    data = client.get(f"/api/events/{event_id}/actions", params=scope).json()
+    return {(p["team_id"], p["number"]): p for p in data["players"]}, data["unknown_points"]
+
+
+def test_who_won_the_point(api, match) -> None:
+    client = api.client
+    event_id, video_id, ours, theirs, rallies = match
+    _tag(client, video_id, 100, "serve", theirs, 3)
+    _tag(client, video_id, 130, "reception", ours)
+    _tag(client, video_id, 150, "attack", ours)
+    _tag(client, video_id, 160, "attack", theirs, 3)
+    last = _tag(client, video_id, 200, "attack", ours)
+
+    # Nobody entered the winner yet.
+    rows, unknown = _rows(client, event_id)
+    assert (rows[(ours, 7)]["attacks"], rows[(ours, 7)]["points"], unknown) == (2, 0, 1)
+    client.patch(f"/api/rallies/{rallies[0]}", json={"point_team_id": ours})
+    rows, unknown = _rows(client, event_id)
+    assert (rows[(ours, 7)]["attack_points"], rows[(ours, 7)]["points"], unknown) == (1, 1, 0)
+    # The other team won: the last attack was no point.
+    client.patch(f"/api/rallies/{rallies[0]}", json={"point_team_id": theirs})
+    rows, _ = _rows(client, event_id)
+    assert rows[(ours, 7)]["points"] == rows[(theirs, 3)]["points"] == 0
+
+    # Ended by a mistake: the attack before it did not win the point.
+    client.patch(f"/api/rallies/{rallies[0]}", json={"point_team_id": ours})
+    error = _tag(client, video_id, 205, "error", theirs, None)
+    rows, _ = _rows(client, event_id)
+    assert rows[(ours, 7)]["points"] == 0
+    assert rows[(theirs, None)]["errors"] == 1
+    # The unnamed player comes last in the team, team A before team B.
+    assert list(rows) == [(ours, 7), (theirs, 3), (theirs, None)]
+
+    for tag in (error, last):
+        assert client.delete(f"/api/actions/{tag['id']}").status_code == 204
+    assert client.delete(f"/api/actions/{last['id']}").status_code == 404
+    assert len(client.get(f"/api/videos/{video_id}/actions").json()) == 4
+
+
+def test_ace_is_a_serve_and_tags_near_a_rally_belong_to_it(api, match) -> None:
+    client = api.client
+    event_id, video_id, ours, _, rallies = match
+    _tag(client, video_id, 200 + int(2.9 * FPS), "ace", ours)  # late key, still rally 1
+    _tag(client, video_id, 300, "block", ours)  # 4 s from both rallies: a break
+    _tag(client, video_id, 390, "serve", ours)  # just before rally 2
+    rows, unknown = _rows(client, event_id)
+    row = rows[(ours, 7)]
+    assert (row["serves"], row["aces"], row["points"], row["blocks"], unknown) == (2, 1, 1, 1, 0)
+    first = _rows(client, event_id, set_no=1)[0][(ours, 7)]
+    assert (first["serves"], first["aces"], first["blocks"]) == (1, 1, 0)
+    second = _rows(client, event_id, rally_id=rallies[1])[0][(ours, 7)]
+    assert (second["serves"], second["aces"]) == (1, 0)
+    assert _rows(client, event_id, set_no=9) == ({}, 0)
+
+
+def test_bad_input_and_other_owners(api, match) -> None:
+    client, session = api.client, api.session
+    event_id, video_id, ours, theirs, _ = match
+    _tag(client, video_id, 100, "dance", ours, status=422)
+    _tag(client, video_id, 100, "serve", ours, 0, status=422)
+    _tag(client, video_id, -1, "serve", ours, status=422)
+    _tag(client, video_id, 5000, "serve", ours, status=422)
+    _tag(client, video_id, 100, "serve", "nope", status=404)
+    _tag(client, "nope", 100, "serve", ours, status=404)
+    assert client.get("/api/videos/nope/actions").status_code == 404
+    assert client.get("/api/events/nope/actions").status_code == 404
+
+    other = session.scalar(select(User).where(User.username == "other"))
+    session.add(
+        ActionTag(
+            id="x", owner_id=other.id, video_id=video_id, frame_idx=1, kind="serve", team_id=ours
+        )
+    )
+    session.commit()
+    assert client.get(f"/api/videos/{video_id}/actions").json() == []
+    assert client.delete("/api/actions/x").status_code == 404
+
+    # A deleted team takes its tags along, like its lineups.
+    # DE: Ein gelöschtes Team nimmt seine Markierungen mit, wie seine Aufstellungen.
+    _tag(client, video_id, 100, "serve", ours)
+    _tag(client, video_id, 100, "attack", theirs)
+    client.delete(f"/api/teams/{ours}")
+    assert [t["kind"] for t in client.get(f"/api/videos/{video_id}/actions").json()] == ["attack"]

@@ -1,24 +1,27 @@
 /** Typed API client for the VolleyTrack backend. */
 
+import type { Lens } from '@/lib/court'
+
+import { ApiError, apiError, notReady } from './apiError'
+
 const BASE = '/api'
 
-export class ApiError extends Error {
-  constructor(
-    public status: number,
-    message: string,
-  ) {
-    super(message)
-  }
+export { ApiError, notReady }
+
+/** fetch that turns "no answer at all" into a readable error. */
+function send(path: string, options?: RequestInit): Promise<Response> {
+  return fetch(`${BASE}${path}`, options).catch(() => {
+    throw apiError(0)
+  })
 }
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
-  const response = await fetch(`${BASE}${path}`, {
+  const response = await send(path, {
     ...options,
     headers: { 'Content-Type': 'application/json', ...options.headers },
   })
   if (!response.ok) {
-    const body = await response.text()
-    throw new ApiError(response.status, body || response.statusText)
+    throw apiError(response.status, await response.text())
   }
   if (response.status === 204) {
     return undefined as T
@@ -49,6 +52,8 @@ export interface Event {
   team_a_id: string | null
   team_b_id: string | null
   notes: string | null
+  /** Videos per status; only in the event list. */
+  video_counts?: Record<string, number> | null
 }
 
 export interface TeamInput {
@@ -96,6 +101,8 @@ export const eventsApi = {
   update: (id: string, data: Partial<EventInput>) =>
     request<Event>(`/events/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
   remove: (id: string) => request<void>(`/events/${id}`, { method: 'DELETE' }),
+  /** The demo event, made on the first call. */
+  demo: () => request<Event>('/demo', { method: 'POST' }),
 }
 
 export interface Video {
@@ -111,6 +118,8 @@ export interface Video {
   codec: string | null
   size_bytes: number | null
   media_deleted: boolean
+  /** Frames from which the teams stand on swapped halves. */
+  side_switches?: number[] | null
 }
 
 export interface Job {
@@ -122,6 +131,9 @@ export interface Job {
   progress: number
   stage: string | null
   error: string | null
+  event_id?: string | null
+  event_title?: string | null
+  video_name?: string | null
 }
 
 function uploadVideo(
@@ -142,10 +154,10 @@ function uploadVideo(
       if (xhr.status >= 200 && xhr.status < 300) {
         resolve(JSON.parse(xhr.responseText) as Video)
       } else {
-        reject(new ApiError(xhr.status, xhr.responseText))
+        reject(apiError(xhr.status, xhr.responseText))
       }
     }
-    xhr.onerror = () => reject(new ApiError(0, 'upload failed'))
+    xhr.onerror = () => reject(apiError(0))
     xhr.onabort = () => reject(new ApiError(0, 'upload cancelled'))
     signal?.addEventListener('abort', () => xhr.abort())
     const form = new FormData()
@@ -179,6 +191,11 @@ export const videosApi = {
   get: (id: string) => request<Video>(`/videos/${id}`),
   update: (id: string, order_index: number) =>
     request<Video>(`/videos/${id}`, { method: 'PATCH', body: JSON.stringify({ order_index }) }),
+  setSideSwitches: (id: string, frames: number[]) =>
+    request<Video>(`/videos/${id}/side-switches`, {
+      method: 'PUT',
+      body: JSON.stringify({ frames }),
+    }),
   remove: (id: string) => request<void>(`/videos/${id}`, { method: 'DELETE' }),
   deleteMedia: (id: string) => request<Video>(`/videos/${id}/media`, { method: 'DELETE' }),
   process: (id: string, preset: string) =>
@@ -196,16 +213,22 @@ export const videosApi = {
   upload: uploadVideo,
 }
 
-export async function downloadExport(eventId: string): Promise<void> {
-  const response = await fetch(`${BASE}/events/${eventId}/export.xlsx`)
+const EXPORT_PATHS = { xlsx: 'export.xlsx', pdf: 'report.pdf' }
+
+/** Save the event as an Excel workbook or as the PDF report, named after the event. */
+export async function downloadExport(
+  event: Pick<Event, 'id' | 'title'>,
+  format: keyof typeof EXPORT_PATHS,
+): Promise<void> {
+  const response = await send(`/events/${event.id}/${EXPORT_PATHS[format]}`)
   if (!response.ok) {
-    throw new ApiError(response.status, response.statusText)
+    throw apiError(response.status, await response.text())
   }
   const blob = await response.blob()
   const url = URL.createObjectURL(blob)
   const anchor = document.createElement('a')
   anchor.href = url
-  anchor.download = `event-${eventId}.xlsx`
+  anchor.download = `${event.title}.${format}`
   anchor.click()
   URL.revokeObjectURL(url)
 }
@@ -275,19 +298,55 @@ export const settingsApi = {
     request<Record<string, unknown>>('/settings', { method: 'PUT', body: JSON.stringify(values) }),
 }
 
-export interface Calibration {
+export interface Backup {
+  id: string
+  created_at: string
+  /** `before_restore`: saved by the app itself just before a restore. */
+  reason: 'manual' | 'before_restore'
+  events: number
+  videos: number
+  teams: number
+  size_bytes: number
+}
+
+export const backupsApi = {
+  list: () => request<Backup[]>('/backups'),
+  create: () => request<Backup>('/backups', { method: 'POST' }),
+  upload: async (file: File): Promise<Backup> => {
+    const form = new FormData()
+    form.append('file', file)
+    // Without `request`: the browser itself must set the multipart header.
+    const response = await send('/backups/upload', { method: 'POST', body: form })
+    if (!response.ok) {
+      throw apiError(response.status, await response.text())
+    }
+    return response.json() as Promise<Backup>
+  },
+  restore: (id: string) =>
+    request<{ saved_as: string }>(`/backups/${id}/restore`, { method: 'POST' }),
+  remove: (id: string) => request<void>(`/backups/${id}`, { method: 'DELETE' }),
+  downloadUrl: (id: string) => `${BASE}/backups/${id}/download`,
+}
+
+export interface CalibrationQuality {
+  // Valid for straightened pixels: use projectPoint() with the lens.
+  homography: number[][]
+  lens: Lens | null
+  reprojection_error_px: number
+  // Expected position error on the floor; null with 4 points (nothing to check against).
+  error_cm: number | null
+  point_errors: Record<string, { error_cm: number; used: boolean }>
+}
+
+export interface Calibration extends CalibrationQuality {
   video_id: string
   frame_idx: number
   points: Record<string, [number, number]>
-  homography: number[][]
-  reprojection_error_px: number
   visible_polygon: number[][]
   near_side_team_id: string | null
 }
 
-export interface CalibrationPreview {
-  homography: number[][]
-  reprojection_error_px: number
+export interface CalibrationPreview extends CalibrationQuality {
   visible_polygon: number[][]
   lines: number[][][]
 }
@@ -376,6 +435,27 @@ export interface RallyScore {
   ball?: BallHint | null
 }
 
+/** Points of a team in one of its six rotations. */
+export interface RotationRow {
+  /** Rotations since the set started; missing in the total over sets. */
+  rotation?: number
+  /** Jersey number per zone "1"–"6"; null without a lineup. */
+  zones: Record<string, number | null> | null
+  won: number
+  lost: number
+  serve_won: number
+  serve_lost: number
+  receive_won: number
+  receive_lost: number
+}
+
+export interface TeamRotations {
+  team_id: string
+  sets: { set_no: number; missing_points: number; unknown_serve: boolean; rows: RotationRow[] }[]
+  /** Sets added up by the player in zone 1; null unless every set has its lineup. */
+  total: RotationRow[] | null
+}
+
 export interface EventScore {
   event_id: string
   team_a_id: string | null
@@ -384,6 +464,7 @@ export interface EventScore {
   rallies: RallyScore[]
   sets: { set_no: number; points: [number, number]; winner_team_id: string | null; finished: boolean }[]
   sets_won: [number, number]
+  rotations?: TeamRotations[]
 }
 
 export const scoreApi = {
@@ -427,6 +508,8 @@ export interface PlayerStats {
   number: number | null
   sources: { video_id: string; track_ids: string[] }[]
   visible_s: number
+  /** Part of visible_s that is a guess; null in results from before it was kept. */
+  estimated_s?: number | null
   distance_m: number
   distance_per_min: number
   avg_speed_mps: number
@@ -436,10 +519,24 @@ export interface PlayerStats {
   videos?: number
 }
 
+/** One set or one rally of an event; empty = everything. */
+export interface StatsScope {
+  set_no?: number
+  rally_id?: string
+}
+
+function scopeQuery(scope: StatsScope, start: '?' | '&'): string {
+  const query = new URLSearchParams()
+  if (scope.set_no) query.set('set_no', String(scope.set_no))
+  if (scope.rally_id) query.set('rally_id', scope.rally_id)
+  const text = query.toString()
+  return text && start + text
+}
+
 export const statsApi = {
-  event: (eventId: string) =>
+  event: (eventId: string, scope: StatsScope = {}) =>
     request<{ event_id: string; videos: number; players: Record<string, PlayerStats> }>(
-      `/events/${eventId}/stats`,
+      `/events/${eventId}/stats${scopeQuery(scope, '?')}`,
     ),
 }
 
@@ -468,6 +565,7 @@ export const tracksApi = {
   edits: (videoId: string) => request<TrackEdit[]>(`/videos/${videoId}/track-edits`),
   undoLast: (videoId: string) =>
     request<TrackEdit>(`/videos/${videoId}/track-edits/undo-last`, { method: 'POST' }),
+  undo: (editId: string) => request<TrackEdit>(`/track-edits/${editId}/undo`, { method: 'POST' }),
   list: (videoId: string) => request<TrackInfo[]>(`/videos/${videoId}/tracks`),
   assign: (videoId: string, trackNo: number, teamId: string, number: number) =>
     request<{ op: string; track_no: number; player_id: string }>(`/videos/${videoId}/track-edits`, {
@@ -514,6 +612,7 @@ export interface ComparePlayer {
   key: string
   label: string
   number: number | null
+  team_id: string | null
   avg_distance_per_min: number
   max_speed_mps: number
   sprints: number
@@ -530,9 +629,9 @@ export const compareApi = {
 
 export const heatmapApi = {
   // One player of the event stats, over all videos of the event.
-  get: (eventId: string, key: string) =>
+  get: (eventId: string, key: string, scope: StatsScope = {}) =>
     request<{ heatmap: number[][] }>(
-      `/events/${eventId}/heatmap?key=${encodeURIComponent(key)}`,
+      `/events/${eventId}/heatmap?key=${encodeURIComponent(key)}${scopeQuery(scope, '&')}`,
     ),
 }
 
@@ -546,6 +645,140 @@ export const ralliesApi = {
   update: (rallyId: string, data: RallyUpdate) =>
     request<Rally>(`/rallies/${rallyId}`, { method: 'PATCH', body: JSON.stringify(data) }),
   remove: (rallyId: string) => request<void>(`/rallies/${rallyId}`, { method: 'DELETE' }),
+}
+
+export const ACTION_KINDS = ['serve', 'reception', 'attack', 'block', 'ace', 'error'] as const
+export type ActionKind = (typeof ACTION_KINDS)[number]
+
+/** What a player did at a moment of the video, tagged by hand. */
+export interface ActionTag {
+  id: string
+  video_id: string
+  frame_idx: number
+  kind: ActionKind
+  team_id: string
+  /** Null: only the team is known. */
+  number: number | null
+}
+
+export interface PlayerActions {
+  team_id: string
+  number: number | null
+  /** Aces included. */
+  serves: number
+  aces: number
+  receptions: number
+  attacks: number
+  attack_points: number
+  blocks: number
+  block_points: number
+  errors: number
+  points: number
+}
+
+export interface EventActions {
+  event_id: string
+  players: PlayerActions[]
+  /** Rallies that end with an attack or block but have no winner entered. */
+  unknown_points: number
+}
+
+export const actionsApi = {
+  list: (videoId: string) => request<ActionTag[]>(`/videos/${videoId}/actions`),
+  create: (videoId: string, data: Omit<ActionTag, 'id' | 'video_id'>) =>
+    request<ActionTag>(`/videos/${videoId}/actions`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  remove: (id: string) => request<void>(`/actions/${id}`, { method: 'DELETE' }),
+  event: (eventId: string, scope: StatsScope = {}) =>
+    request<EventActions>(`/events/${eventId}/actions${scopeQuery(scope, '?')}`),
+}
+
+/** A comment of the owner on a moment of a video. */
+export interface Note {
+  id: string
+  video_id: string
+  video: string
+  fps: number
+  frame_idx: number
+  text: string
+  /** The rally it belongs to; null = between rallies. */
+  rally_id: string | null
+  rally_no: number | null
+}
+
+export const notesApi = {
+  event: (eventId: string) => request<Note[]>(`/events/${eventId}/notes`),
+  create: (videoId: string, frame_idx: number, text: string) =>
+    request<{ id: string }>(`/videos/${videoId}/notes`, {
+      method: 'POST',
+      body: JSON.stringify({ frame_idx, text }),
+    }),
+  update: (id: string, text: string) =>
+    request<{ id: string }>(`/notes/${id}`, { method: 'PATCH', body: JSON.stringify({ text }) }),
+  remove: (id: string) => request<void>(`/notes/${id}`, { method: 'DELETE' }),
+}
+
+export interface ReelRequest {
+  rally_ids: string[]
+  note_ids: string[]
+  captions: boolean
+  overlay: ExportOverlay
+  labels: boolean
+  minimap: boolean
+  ball: boolean
+  resolution: ExportResolution
+}
+
+/** One MP4 of selected rallies and moments; downloaded and removed like an export. */
+export interface Reel {
+  id: string
+  status: string
+  progress: number
+  stage: string | null
+  error: string | null
+  created_at: string
+  clips: number
+  duration_s: number
+  size_bytes: number | null
+}
+
+export const reelsApi = {
+  list: (eventId: string) => request<Reel[]>(`/events/${eventId}/reels`),
+  create: (eventId: string, body: ReelRequest) =>
+    request<Reel>(`/events/${eventId}/reels`, { method: 'POST', body: JSON.stringify(body) }),
+}
+
+export interface ProfileEvent {
+  event_id: string
+  title: string
+  date: string | null
+  kind: string
+  opponent: string | null
+  /** Null: only tagged, never recognised in the video. */
+  stats: Pick<
+    PlayerStats,
+    | 'visible_s'
+    | 'estimated_s'
+    | 'distance_m'
+    | 'distance_per_min'
+    | 'avg_speed_mps'
+    | 'max_speed_mps'
+    | 'sprints'
+    | 'zones_pct'
+  > | null
+  /** Computed by an older version: its distance and speed cannot be compared. */
+  outdated: boolean
+  /** Null: nobody's actions were tagged in this event. */
+  actions: Omit<PlayerActions, 'team_id' | 'number'> | null
+}
+
+export const profileApi = {
+  get: (teamId: string, number: number) =>
+    request<{ team_id: string; team: string; number: number; events: ProfileEvent[] }>(
+      `/teams/${teamId}/numbers/${number}/profile`,
+    ),
 }
 
 export const calibrationApi = {

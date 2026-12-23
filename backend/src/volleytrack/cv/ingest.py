@@ -61,6 +61,17 @@ def _parse_rotation(video: dict) -> int:
     return 0
 
 
+def has_audio(path: Path) -> bool:
+    """True if the file has a sound track (DE: True, wenn die Datei eine Tonspur hat)."""
+    proc = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream=index",
+         "-of", "csv=p=0", str(path)],
+        capture_output=True,
+        text=True,
+    )  # fmt: skip
+    return bool(proc.stdout.strip())
+
+
 def ffprobe(path: Path) -> VideoMetadata:
     """Read video metadata with ffprobe.
 
@@ -197,11 +208,22 @@ def extract_frame(src: Path, dst: Path, *, frame_idx: int, fps: float) -> None:
     """Extract a single JPEG frame by proxy frame index (constant-fps proxy).
 
     DE: Ein einzelnes JPEG per Proxy-Frame-Index extrahieren (CFR-Proxy).
+
+    A frame past the end leaves no file and raises ``IndexError``.
+    DE: Hinter dem Ende entsteht keine Datei: ``IndexError``.
     """
-    t = frame_idx / fps if fps > 0 else 0.0
+    # Half a frame early: rounding ``idx / fps`` up would skip to the next frame.
+    # DE: Ein halbes Bild früher: Aufrunden würde sonst das nächste Bild liefern.
+    t = max(0.0, (frame_idx - 0.5) / fps) if fps > 0 else 0.0
     dst.parent.mkdir(parents=True, exist_ok=True)
-    subprocess.run(
-        ["ffmpeg", "-y", "-ss", str(t), "-i", str(src), "-frames:v", "1", "-q:v", "2", str(dst)],
-        check=True,
+    dst.unlink(missing_ok=True)
+    result = subprocess.run(
+        ["ffmpeg", "-y", "-ss", f"{t:.6f}", "-i", str(src), "-frames:v", "1", "-q:v", "2"]
+        + [str(dst)],
         capture_output=True,
     )
+    if not dst.exists() or dst.stat().st_size == 0:
+        # Newer ffmpeg versions report the empty output as an error, older ones do not.
+        # DE: Neuere ffmpeg-Versionen melden die leere Ausgabe als Fehler, ältere nicht.
+        raise IndexError(f"no frame {frame_idx} in {src.name}")
+    result.check_returncode()

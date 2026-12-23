@@ -30,8 +30,11 @@ describe('QueuePage', () => {
           preset: null,
           status: 'running',
           progress: 0.5,
-          stage: 'detecting',
+          stage: 'detecting 10/20',
           error: null,
+          event_id: 'e1',
+          event_title: 'Півфінал',
+          video_name: 'set1.mp4',
         },
       ],
     } as unknown as Response)
@@ -44,10 +47,13 @@ describe('QueuePage', () => {
       </Providers>,
     )
 
-    expect(await screen.findByText('Детекція')).toBeInTheDocument()
+    expect(await screen.findByText('Пошук гравців')).toBeInTheDocument()
     // Status badge is translated, not the raw API value.
     expect(screen.getAllByText('Виконується').length).toBeGreaterThan(0)
     expect(screen.queryByText('running')).not.toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Півфінал' })).toHaveAttribute('href', '/events/e1')
+    expect(screen.getByText('set1.mp4')).toBeInTheDocument()
+    expect(screen.getByText(/кадр 10 з 20/)).toBeInTheDocument()
   })
 
   it('removes a finished job but not an active one', async () => {
@@ -65,7 +71,6 @@ describe('QueuePage', () => {
       }) as unknown as Response,
     )
 
-    // Earlier tests' renders stay in the document; query only this one.
     const { container } = render(
       <Providers>
         <MemoryRouter>
@@ -74,10 +79,10 @@ describe('QueuePage', () => {
       </Providers>,
     )
 
-    await waitFor(() => expect(within(container).getAllByRole('button', { name: 'Прибрати з черги' })).toHaveLength(2))
-    const [removeDone, removeRunning] = within(container).getAllByRole('button', { name: 'Прибрати з черги' })
-    expect(removeRunning).toBeDisabled() // a running job must be cancelled first
-    fireEvent.click(removeDone)
+    // Only the finished job can be removed; the running one must be cancelled first.
+    const button = await within(container).findByRole('button', { name: 'Прибрати з черги' })
+    expect(within(container).getByRole('button', { name: 'Скасувати' })).toBeInTheDocument()
+    fireEvent.click(button)
     await waitFor(() =>
       expect(fetchMock).toHaveBeenCalledWith('/api/jobs/done1', expect.objectContaining({ method: 'DELETE' })),
     )

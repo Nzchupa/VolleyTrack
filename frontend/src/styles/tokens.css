@@ -6,6 +6,7 @@
   --surface: #111814;
   --surface-2: #17211b;
   --border: #24332a;
+  --control-border: #647d6d; /* inputs and outline buttons, 3:1 on every surface */
   --text: #ffffff;
   --text-muted: #a3b3a8;
   --accent: #22c55e;
@@ -16,6 +17,7 @@
   --warning: #f59e0b;
   --info: #38bdf8;
   --ball: #facc15; /* ball marker on video (both themes: drawn over the picture) */
+  --box-unknown: #e5e7eb; /* box of a player without a team (both themes: over the picture) */
   --focus: #22c55e;
 
   --court-floor: #0f1a14;
@@ -23,6 +25,22 @@
   --court-line: #ffffff;
   --court-net: #ffffff;
   --court-invisible: rgba(255, 255, 255, 0.06);
+
+  /* Heatmap scale, transparent at zero */
+  --heat-1: #14532d;
+  --heat-2: #22c55e;
+  --heat-3: #fde047;
+  --heat-4: #f97316;
+
+  /* Chart series; neighbours stay apart for colour-blind readers */
+  --chart-1: #0aac23;
+  --chart-2: #e24d8b;
+  --chart-3: #338ced;
+  --chart-4: #e76624;
+  --chart-5: #00a888;
+  --chart-6: #d28e05;
+  --chart-7: #9887ef;
+  --chart-8: #eb6263;
 }
 
 :root[data-theme='light'] {
@@ -31,6 +49,7 @@
   --surface: #f4f7f5;
   --surface-2: #e9f0eb;
   --border: #d5e0d8;
+  --control-border: #748679;
   --text: #0a0f0c;
   --text-muted: #4b5b51;
   --accent: #22c55e;
@@ -41,6 +60,7 @@
   --warning: #b45309;
   --info: #0369a1;
   --ball: #facc15;
+  --box-unknown: #e5e7eb;
   --focus: #15803d;
 
   --court-floor: #e3ede6;
@@ -48,4 +68,14 @@
   --court-line: #0a0f0c;
   --court-net: #0a0f0c;
   --court-invisible: rgba(0, 0, 0, 0.06);
+
+  /* Chart series; neighbours stay apart for colour-blind readers */
+  --chart-1: #008a17;
+  --chart-2: #ee7fac;
+  --chart-3: #257de0;
+  --chart-4: #f47230;
+  --chart-5: #00b894;
+  --chart-6: #f2a600;
+  --chart-7: #6a4ce2;
+  --chart-8: #ec4647;
 }

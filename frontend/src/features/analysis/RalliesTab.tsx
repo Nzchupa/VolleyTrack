@@ -1,16 +1,16 @@
 import { useState } from 'react'
 
 import { useQuery } from '@tanstack/react-query'
+import { Play } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
+import { EmptyState } from '@/components/EmptyState'
+import { ErrorState } from '@/components/ErrorState'
+import { Button } from '@/components/ui/button'
 import { Minimap } from '@/features/player/Minimap'
 import { PointButtons } from '@/features/score/PointButtons'
 import { scoreApi, teamsApi, type BallHint } from '@/lib/api'
-
-function mmss(seconds: number): string {
-  const s = Math.round(seconds)
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
-}
+import { formatClock, formatNumber } from '@/lib/format'
 
 function BallCell({
   hint,
@@ -33,7 +33,17 @@ function BallCell({
   )
 }
 
-export function RalliesTab({ eventId }: { eventId: string }) {
+interface RalliesTabProps {
+  eventId: string
+  /** Opens the videos of the event, where the missing step is done. */
+  onOpenVideos: () => void
+  /** Opens a video in the player at a time in seconds. */
+  onWatch: (videoId: string, time: number) => void
+  /** Opens the players' numbers for one rally. */
+  onShowPlayers: (rallyId: string) => void
+}
+
+export function RalliesTab({ eventId, onOpenVideos, onWatch, onShowPlayers }: RalliesTabProps) {
   const { t } = useTranslation()
   const [selected, setSelected] = useState<string | null>(null)
 
@@ -48,11 +58,18 @@ export function RalliesTab({ eventId }: { eventId: string }) {
   const hasTeams = !score.data?.needs_teams && pair.every(Boolean)
   const selectedRally = rallies.find((rally) => rally.id === selected)
 
-  if (score.isSuccess && rallies.length === 0) {
+  if (score.isPending) {
+    return <p className="mt-4 text-sm text-muted-foreground">{t('common.loading')}</p>
+  }
+  if (score.isError && !score.data) {
+    return <ErrorState error={score.error} onRetry={() => void score.refetch()} />
+  }
+
+  if (rallies.length === 0) {
     return (
-      <div className="mt-4 rounded-lg border border-dashed border-border p-6 text-sm text-muted-foreground">
-        {t('rallies.empty')}
-      </div>
+      <EmptyState text={t('rallies.empty')}>
+        <Button onClick={onOpenVideos}>{t('event.toVideos')}</Button>
+      </EmptyState>
     )
   }
 
@@ -70,10 +87,13 @@ export function RalliesTab({ eventId }: { eventId: string }) {
           </p>
         )}
         {!hasTeams && <p className="text-sm text-muted-foreground">{t('score.needsTeams')}</p>}
-        <table className="w-full text-sm">
+        <table className="table-cards w-full text-sm">
           <thead>
             <tr className="border-b border-border text-left text-muted-foreground">
               <th className="p-2">{t('rallies.no')}</th>
+              <th className="p-2">
+                <span className="sr-only">{t('rallies.watch')}</span>
+              </th>
               <th className="p-2">{t('rallies.start')}</th>
               <th className="p-2">{t('rallies.duration')}</th>
               <th className="p-2">{t('rallies.serving')}</th>
@@ -98,22 +118,52 @@ export function RalliesTab({ eventId }: { eventId: string }) {
                     : 'cursor-pointer border-b border-border hover:bg-accent'
                 }
               >
-                <td className="p-2">{index + 1}</td>
-                <td className="p-2 tabular-nums">{mmss(rally.frame_start / rally.fps)}</td>
-                <td className="p-2 tabular-nums">
-                  {((rally.frame_end - rally.frame_start) / rally.fps).toFixed(1)} с
+                <td className="p-2" data-label={t('rallies.no')}>
+                  <button
+                    type="button"
+                    aria-pressed={selected === rally.id}
+                    aria-label={t('rallies.showOnMap', { no: index + 1 })}
+                    className="rounded text-left font-medium underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    {index + 1}
+                  </button>
                 </td>
-                <td className="p-2">{teamName(rally.serving_team_id)}</td>
                 <td className="p-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      onWatch(rally.video_id, rally.frame_start / rally.fps)
+                    }}
+                  >
+                    <Play size={14} />
+                    {t('rallies.watch')}
+                  </Button>
+                </td>
+                <td className="p-2 tabular-nums" data-label={t('rallies.start')}>
+                  {formatClock(rally.frame_start / rally.fps)}
+                </td>
+                <td className="p-2 tabular-nums" data-label={t('rallies.duration')}>
+                  {t('format.seconds', {
+                    value: formatNumber((rally.frame_end - rally.frame_start) / rally.fps, 1),
+                  })}
+                </td>
+                <td className="p-2" data-label={t('rallies.serving')}>
+                  {teamName(rally.serving_team_id)}
+                </td>
+                <td className="p-2" data-label={t('rallies.point')}>
                   <BallCell hint={rally.ball} teamName={teamName} />
                 </td>
                 {hasTeams && (
                   <>
-                    <td className="p-2 tabular-nums">{rally.set_no}</td>
-                    <td className="p-2 tabular-nums">
+                    <td className="p-2 tabular-nums" data-label={t('rallies.set')}>
+                      {rally.set_no}
+                    </td>
+                    <td className="p-2 tabular-nums" data-label={t('rallies.score')}>
                       {rally.points_after ? `${rally.points_after[0]}:${rally.points_after[1]}` : ''}
                     </td>
-                    <td className="min-w-40 p-2">
+                    <td className="p-2 sm:min-w-40" data-label={t('rallies.pointWon')}>
                       <PointButtons
                         rallyId={rally.id}
                         pointTeamId={rally.point_team_id}
@@ -132,13 +182,23 @@ export function RalliesTab({ eventId }: { eventId: string }) {
         </table>
       </div>
 
-      <div>
+      <div className="mx-auto w-full max-w-sm">
         {selectedRally ? (
-          <Minimap
-            videoId={selectedRally.video_id}
-            fps={selectedRally.fps}
-            currentTime={selectedRally.frame_start / selectedRally.fps}
-          />
+          <div className="space-y-3">
+            <Minimap
+              videoId={selectedRally.video_id}
+              fps={selectedRally.fps}
+              currentTime={selectedRally.frame_start / selectedRally.fps}
+            />
+            <Button
+              size="sm"
+              variant="outline"
+              className="w-full"
+              onClick={() => onShowPlayers(selectedRally.id)}
+            >
+              {t('rallies.players')}
+            </Button>
+          </div>
         ) : (
           <p className="text-sm text-muted-foreground">{t('rallies.select')}</p>
         )}

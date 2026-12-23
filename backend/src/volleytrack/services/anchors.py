@@ -13,14 +13,15 @@ from __future__ import annotations
 
 from collections import defaultdict
 
-import numpy as np
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from volleytrack.core.storage import Storage
 from volleytrack.cv.anchors import court_xy, lineup_zones, side_of
 from volleytrack.cv.edits import replay
+from volleytrack.cv.geometry import Court
 from volleytrack.cv.lineup import match_slots_to_zones
+from volleytrack.cv.sides import swapped_at
 from volleytrack.db.models import (
     Calibration,
     Event,
@@ -35,6 +36,7 @@ from volleytrack.db.models import (
 from volleytrack.db.repositories import teams as teams_repo
 from volleytrack.db.repositories import videos as videos_repo
 from volleytrack.services import track_edits as track_edits_service
+from volleytrack.services.calibration import court_map
 
 MAX_ANCHORS_PER_FRAME = 16
 
@@ -50,10 +52,15 @@ def _event_teams(db: Session, video: Video) -> tuple[str | None, str | None]:
     return event.team_a_id, event.team_b_id
 
 
-def side_teams(db: Session, video: Video) -> dict[str, str | None]:
-    """Team on each side of the net: the calibration's near-side team and the other one.
+def side_teams(
+    db: Session, video: Video, frame_idx: int, switches: list[int] | None = None
+) -> dict[str, str | None]:
+    """Team on each side of the net at a frame.
 
-    DE: Team je Netzseite: das Team der nahen Seite aus der Kalibrierung und das andere.
+    The calibration's near-side team and the other one, swapped after each side switch
+    (``switches``, default: those of the video).
+    DE: Team je Netzseite bei einem Frame: das Team der nahen Seite aus der Kalibrierung und
+    das andere, nach jedem Seitenwechsel getauscht.
     """
     calibration = _calibration(db, video.id)
     team_a, team_b = _event_teams(db, video)
@@ -62,7 +69,68 @@ def side_teams(db: Session, video: Video) -> dict[str, str | None]:
     if near is None or near not in teams:
         return {"near": None, "far": None}
     others = [t for t in teams if t != near]
-    return {"near": near, "far": others[0] if others else None}
+    far = others[0] if others else None
+    marked = video.side_switches if switches is None else switches
+    if swapped_at(frame_idx, marked or []):
+        near, far = far, near
+    return {"near": near, "far": far}
+
+
+def set_side_switches(
+    db: Session, user: User, storage: Storage, video_id: str, frames: list[int]
+) -> Video | None:
+    """Store the frames where the teams change halves and refresh a processed video.
+
+    DE: Frames der Seitenwechsel speichern und ein verarbeitetes Video neu berechnen.
+    """
+    video = videos_repo.get_video(db, user.id, video_id)
+    if video is None:
+        return None
+    new = sorted(set(frames))
+    last = round((video.duration_s or 0.0) * (video.fps or 25.0))
+    if new and last and new[-1] > last:
+        raise ValueError("the side switch is after the end of the video")
+    old = list(video.side_switches or [])
+    if new == old:
+        return video
+    _move_anchors(db, video, old, new)
+    video.side_switches = new or None
+    if storage.exists(f"{video.storage_dir}/tracks_raw.parquet"):
+        track_edits_service.enqueue_refresh(db, user, video_id=video_id)
+    db.commit()
+    db.refresh(video)
+    return video
+
+
+def _move_anchors(db: Session, video: Video, old: list[int], new: list[int]) -> None:
+    """Give clicked players the team that stands on their side after the change.
+
+    Only clicks that had the team of their side; another team was the owner's own choice.
+    The lineup made from the clicks of a frame moves with them.
+    DE: Angeklickten Spielern das Team geben, das nun auf ihrer Seite steht. Nur Klicks mit
+    dem Team ihrer Seite; ein anderes hat der Besitzer selbst gewählt. Die aus den Klicks
+    eines Frames erzeugte Aufstellung zieht mit um.
+    """
+    by_frame: dict[int, list[PlayerAnchor]] = defaultdict(list)
+    for anchor in video_anchors(db, video):
+        by_frame[anchor.frame_idx].append(anchor)
+    for frame_idx, anchors in by_frame.items():
+        before = side_teams(db, video, frame_idx, old)
+        after = side_teams(db, video, frame_idx, new)
+        if before == after or None in after.values():
+            continue
+        moved = [a for a in anchors if a.team_id == before[a.side]]
+        if not moved:
+            continue
+        for anchor in moved:
+            anchor.team_id = after[anchor.side]
+        if len(moved) < len(anchors):
+            continue
+        swap = {before["near"]: after["near"], before["far"]: after["far"]}
+        for lineup in db.scalars(
+            select(Lineup).where(Lineup.video_id == video.id, Lineup.from_frame == frame_idx)
+        ):
+            lineup.team_id = swap.get(lineup.team_id, lineup.team_id)
 
 
 def list_anchors(db: Session, user: User, video_id: str) -> list[dict] | None:
@@ -70,7 +138,7 @@ def list_anchors(db: Session, user: User, video_id: str) -> list[dict] | None:
     if video is None:
         return None
     calibration = _calibration(db, video_id)
-    homography = np.array(calibration.homography) if calibration else None
+    homography = court_map(calibration, video) if calibration else None
     anchors = db.scalars(
         select(PlayerAnchor)
         .where(PlayerAnchor.video_id == video_id, PlayerAnchor.owner_id == user.id)
@@ -86,7 +154,7 @@ def list_anchors(db: Session, user: User, video_id: str) -> list[dict] | None:
     return [{**_out(anchor, homography), "zone": zones.get(anchor.id)} for anchor in anchors]
 
 
-def _out(anchor: PlayerAnchor, homography: np.ndarray | None) -> dict:
+def _out(anchor: PlayerAnchor, homography: Court | None) -> dict:
     x_m = y_m = None
     if homography is not None:
         x_m, y_m = court_xy(homography, anchor.x_px, anchor.y_px)
@@ -130,8 +198,8 @@ def save_anchors(
         raise ValueError("calibrate the court first")
     if len(anchors) > MAX_ANCHORS_PER_FRAME:
         raise ValueError(f"at most {MAX_ANCHORS_PER_FRAME} players per frame")
-    homography = np.array(calibration.homography)
-    by_side = side_teams(db, video)
+    homography = court_map(calibration, video)
+    by_side = side_teams(db, video, frame_idx)
     event_teams = {t for t in _event_teams(db, video) if t}
 
     resolved: list[PlayerAnchor] = []
@@ -208,7 +276,7 @@ def delete_anchors(db: Session, user: User, storage: Storage, video_id: str, fra
     return result.rowcount
 
 
-def anchor_zones(anchors: list[PlayerAnchor], homography: np.ndarray) -> dict[str, int]:
+def anchor_zones(anchors: list[PlayerAnchor], homography: Court) -> dict[str, int]:
     """Anchor id → zone 1–6 for the non-libero anchors of each team/side.
 
     DE: Anker-ID → Zone 1–6 für die Nicht-Libero-Anker je Team/Seite.
@@ -232,7 +300,7 @@ def _derive_lineups(
     video: Video,
     frame_idx: int,
     anchors: list[PlayerAnchor],
-    homography: np.ndarray,
+    homography: Court,
 ) -> None:
     """Write the starting lineup of each team from its numbered clicks (zones by position).
 

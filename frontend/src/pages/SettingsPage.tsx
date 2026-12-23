@@ -2,10 +2,13 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { ErrorState } from '@/components/ErrorState'
 import { useTheme } from '@/app/theme'
 import { Label } from '@/components/ui/label'
 import { Select } from '@/components/ui/select'
+import { BackupsPanel } from '@/features/backups/BackupsPanel'
 import { settingsApi, storageApi } from '@/lib/api'
+import { formatBytes } from '@/lib/format'
 
 export default function SettingsPage() {
   const { t } = useTranslation()
@@ -32,8 +35,9 @@ export default function SettingsPage() {
       <h1 className="text-2xl font-bold md:text-3xl">{t('pages.settings.title')}</h1>
       <div className="mt-6 max-w-sm space-y-6">
         <div className="space-y-2">
-          <Label>{t('settings.theme')}</Label>
+          <Label htmlFor="settings-theme">{t('settings.theme')}</Label>
           <Select
+            id="settings-theme"
             value={theme}
             onChange={(event) => setTheme(event.target.value as 'dark' | 'light' | 'system')}
           >
@@ -44,24 +48,37 @@ export default function SettingsPage() {
         </div>
 
         <div className="space-y-2">
-          <Label>{t('settings.defaultPreset')}</Label>
+          <Label htmlFor="settings-preset">{t('settings.defaultPreset')}</Label>
           <Select
+            id="settings-preset"
             value={defaultPreset}
+            disabled={!settings.data}
             onChange={(event) => save.mutate({ default_preset: { value: event.target.value } })}
           >
             <option value="fast">{t('preset.fast')}</option>
             <option value="balanced">{t('preset.balanced')}</option>
             <option value="accurate">{t('preset.accurate')}</option>
+            <option value="eco">{t('preset.eco')}</option>
             <option value="cloud">{t('preset.cloud')}</option>
           </Select>
+          {settings.isError && (
+            <ErrorState error={settings.error} onRetry={() => void settings.refetch()} />
+          )}
         </div>
       </div>
 
+      <BackupsPanel />
+
       <div className="mt-8">
         <h2 className="text-lg font-semibold">{t('settings.storage')}</h2>
-        <p className="mt-2 text-sm text-muted-foreground">
-          {t('settings.totalStorage', { size: formatBytes(storage.data?.total_bytes ?? 0) })}
-        </p>
+        {storage.isError && (
+          <ErrorState error={storage.error} onRetry={() => void storage.refetch()} />
+        )}
+        {storage.data && (
+          <p className="mt-2 text-sm text-muted-foreground">
+            {t('settings.totalStorage', { size: formatBytes(storage.data.total_bytes) })}
+          </p>
+        )}
         <div className="mt-3 space-y-2">
           {storage.data?.events.map((event) => (
             <div
@@ -78,14 +95,4 @@ export default function SettingsPage() {
       </div>
     </div>
   )
-}
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) {
-    return `${bytes} Б`
-  }
-  if (bytes < 1024 * 1024) {
-    return `${(bytes / 1024).toFixed(1)} КБ`
-  }
-  return `${(bytes / 1024 / 1024).toFixed(1)} МБ`
 }

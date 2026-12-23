@@ -14,9 +14,13 @@ dependencies = [
     "alembic>=1.13",
     "numpy>=1.26",
     "openpyxl>=3.1",
+    # The PDF report of a match (D50).
+    "reportlab>=4.2",
     "pyarrow>=16.0",
     "av>=12.0",
     "opencv-python>=4.8",
+    # Text in exported videos; already installed as a dependency of supervision.
+    "pillow>=10.0",
     "supervision>=0.24,<0.25",
     "scipy>=1.11",
     "typer>=0.12",
@@ -79,7 +83,8 @@ select = ["E", "F", "I", "B", "UP"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-m 'not gpu'"
+addopts = "-m 'not gpu and not e2e'"
 markers = [
     "gpu: tests that need a GPU or a real model (skipped by default)",
+    "e2e: the whole path on a drawn match, about 2 minutes (`uv run pytest -m e2e`)",
 ]

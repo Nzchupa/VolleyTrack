@@ -1,5 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
 
+import { useTranslation } from 'react-i18next'
+
+import { useTheme } from '@/app/theme'
+import { ErrorState } from '@/components/ErrorState'
+import { cssVar } from '@/lib/canvas'
+
+// While the slider moves, only the frame it rests on is fetched.
+// DE: Während der Regler läuft, wird nur das Bild geladen, auf dem er stehen bleibt.
+const LOAD_DELAY_MS = 150
+
 interface PlacedPoint {
   x_px: number
   y_px: number
@@ -31,10 +41,6 @@ interface Transform {
   oy: number
 }
 
-function cssVar(name: string): string {
-  return getComputedStyle(document.documentElement).getPropertyValue(name).trim()
-}
-
 export function FrameCanvas({
   src,
   placedPoints,
@@ -45,18 +51,42 @@ export function FrameCanvas({
   onPlace,
 }: FrameCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
-  const [image, setImage] = useState<HTMLImageElement | null>(null)
+  const { t } = useTranslation()
+  const { resolvedTheme } = useTheme()
+  const [loaded, setLoaded] = useState<{ src: string; image: HTMLImageElement } | null>(null)
+  const [failedSrc, setFailedSrc] = useState<string | null>(null)
+  const [attempt, setAttempt] = useState(0)
+  const image = loaded?.image ?? null
+  // Until the new frame is there the old one stays visible, but a click on it would be
+  // saved for a frame the user has not seen.
+  // DE: Bis das neue Bild da ist, bleibt das alte sichtbar; ein Klick darauf würde aber für
+  // ein nie gesehenes Bild gespeichert.
+  const ready = loaded?.src === src
+  const failed = failedSrc === src
   const [transform, setTransform] = useState<Transform>({ scale: 1, ox: 0, oy: 0 })
+  const firstRef = useRef(true)
   const dragRef = useRef<{ x: number; y: number; moved: boolean } | null>(null)
 
   useEffect(() => {
     const img = new Image()
-    img.onload = () => setImage(img)
-    img.src = src
+    img.onload = () => setLoaded({ src, image: img })
+    img.onerror = () => setFailedSrc(src)
+    const timer = setTimeout(
+      () => {
+        img.src = src
+      },
+      firstRef.current ? 0 : LOAD_DELAY_MS,
+    )
+    firstRef.current = false
     return () => {
+      clearTimeout(timer)
       img.onload = null
+      img.onerror = null
+      // Cancels the request of a frame that is no longer wanted.
+      // DE: Bricht die Anfrage eines nicht mehr benötigten Bildes ab.
+      img.src = ''
     }
-  }, [src])
+  }, [src, attempt])
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -99,12 +129,12 @@ export function FrameCanvas({
       ctx.stroke()
     }
     for (const line of lines ?? []) {
-      const [a, b] = line
       ctx.strokeStyle = cssVar('--warning')
       ctx.lineWidth = 2 / transform.scale
       ctx.beginPath()
-      ctx.moveTo(a[0], a[1])
-      ctx.lineTo(b[0], b[1])
+      // More than two points when the lens bends the line.
+      // DE: Mehr als zwei Punkte, wenn die Linse die Linie krümmt.
+      line.forEach(([x, y], index) => (index ? ctx.lineTo(x, y) : ctx.moveTo(x, y)))
       ctx.stroke()
     }
     for (const marker of markers ?? []) {
@@ -127,36 +157,52 @@ export function FrameCanvas({
       ctx.textAlign = 'start'
     }
     ctx.restore()
-  }, [image, transform, placedPoints, lines, markers])
+  }, [image, transform, placedPoints, lines, markers, resolvedTheme])
 
+  // Fit once per image size: another frame of the same video keeps the zoom.
+  // DE: Einmal je Bildgröße einpassen: ein anderes Bild desselben Videos behält den Zoom.
+  const naturalWidth = image?.naturalWidth
+  const naturalHeight = image?.naturalHeight
   useEffect(() => {
     const canvas = canvasRef.current
-    if (!canvas || !image) {
+    if (!canvas || !naturalWidth || !naturalHeight) {
       return
     }
     const fit = Math.min(
-      canvas.clientWidth / image.naturalWidth,
-      canvas.clientHeight / image.naturalHeight,
+      canvas.clientWidth / naturalWidth,
+      canvas.clientHeight / naturalHeight,
     )
     setTransform({
       scale: fit,
-      ox: (canvas.clientWidth - image.naturalWidth * fit) / 2,
-      oy: (canvas.clientHeight - image.naturalHeight * fit) / 2,
+      ox: (canvas.clientWidth - naturalWidth * fit) / 2,
+      oy: (canvas.clientHeight - naturalHeight * fit) / 2,
     })
-  }, [image])
+  }, [naturalWidth, naturalHeight])
 
-  function onWheel(event: React.WheelEvent) {
-    event.preventDefault()
-    const rect = canvasRef.current!.getBoundingClientRect()
-    const mx = event.clientX - rect.left
-    const my = event.clientY - rect.top
-    const factor = event.deltaY < 0 ? 1.1 : 1 / 1.1
-    setTransform((prev) => {
-      const scale = Math.min(8, Math.max(0.05, prev.scale * factor))
-      const k = scale / prev.scale
-      return { scale, ox: mx - (mx - prev.ox) * k, oy: my - (my - prev.oy) * k }
-    })
-  }
+  // React listens to wheel passively, so preventDefault() there is ignored and the page
+  // scrolled away while zooming.
+  // DE: React hört passiv auf wheel; preventDefault() wirkt dort nicht und die Seite
+  // scrollte beim Zoomen mit.
+  useEffect(() => {
+    const canvas = canvasRef.current
+    if (!canvas) {
+      return
+    }
+    const onWheel = (event: WheelEvent) => {
+      event.preventDefault()
+      const rect = canvas.getBoundingClientRect()
+      const mx = event.clientX - rect.left
+      const my = event.clientY - rect.top
+      const factor = event.deltaY < 0 ? 1.1 : 1 / 1.1
+      setTransform((prev) => {
+        const scale = Math.min(8, Math.max(0.05, prev.scale * factor))
+        const k = scale / prev.scale
+        return { scale, ox: mx - (mx - prev.ox) * k, oy: my - (my - prev.oy) * k }
+      })
+    }
+    canvas.addEventListener('wheel', onWheel, { passive: false })
+    return () => canvas.removeEventListener('wheel', onWheel)
+  }, [])
 
   function onMouseDown(event: React.MouseEvent) {
     dragRef.current = { x: event.clientX, y: event.clientY, moved: false }
@@ -181,7 +227,7 @@ export function FrameCanvas({
     if (!dragRef.current) {
       return
     }
-    if (!dragRef.current.moved && (selectedName || clickable)) {
+    if (ready && !dragRef.current.moved && (selectedName || clickable)) {
       const rect = canvasRef.current!.getBoundingClientRect()
       const mx = event.clientX - rect.left
       const my = event.clientY - rect.top
@@ -191,16 +237,37 @@ export function FrameCanvas({
   }
 
   return (
-    <canvas
-      ref={canvasRef}
-      className="aspect-video w-full cursor-crosshair rounded-lg"
-      onWheel={onWheel}
-      onMouseDown={onMouseDown}
-      onMouseMove={onMouseMove}
-      onMouseUp={onMouseUp}
-      onMouseLeave={() => {
-        dragRef.current = null
-      }}
-    />
+    <div>
+      <div className="relative">
+        <canvas
+          ref={canvasRef}
+          aria-busy={!ready && !failed}
+          className={`aspect-video w-full rounded-lg ${ready ? 'cursor-crosshair' : 'cursor-wait opacity-60'}`}
+          onMouseDown={onMouseDown}
+          onMouseMove={onMouseMove}
+          onMouseUp={onMouseUp}
+          onMouseLeave={() => {
+            dragRef.current = null
+          }}
+        />
+        {!ready && !failed && (
+          <span
+            role="status"
+            className="pointer-events-none absolute top-2 left-2 rounded-md bg-card px-2 py-1 text-xs"
+          >
+            {t('calibration.frameLoading')}
+          </span>
+        )}
+      </div>
+      {failed && (
+        <ErrorState
+          error={new Error(t('calibration.frameFailed'))}
+          onRetry={() => {
+            setFailedSrc(null)
+            setAttempt((n) => n + 1)
+          }}
+        />
+      )}
+    </div>
   )
 }

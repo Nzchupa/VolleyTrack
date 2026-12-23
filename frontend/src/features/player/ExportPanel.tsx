@@ -1,14 +1,13 @@
 import { useState } from 'react'
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Download, Film, Trash2, X } from 'lucide-react'
+import { Film } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
-import { Button, buttonVariants } from '@/components/ui/button'
+import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
-import { Progress } from '@/components/ui/progress'
 import { Select } from '@/components/ui/select'
 import {
   ApiError,
@@ -17,10 +16,11 @@ import {
   ralliesApi,
   type ExportOverlay,
   type ExportResolution,
-  type VideoExport,
 } from '@/lib/api'
+import { formatClock } from '@/lib/format'
 
-import { buildExportRequest, formatClock, formatMegabytes, type RangeKind } from './exportRequest'
+import { ExportRow } from './ExportRow'
+import { buildExportRequest, type RangeKind } from './exportRequest'
 
 interface ExportPanelProps {
   videoId: string
@@ -121,6 +121,7 @@ export function ExportPanel({ videoId, fps, currentTime, durationS }: ExportPane
             <ExportRow
               key={item.id}
               item={item}
+              title={`${item.overlay ? t(`export.overlays.${item.overlay}`) : 'MP4'} · ${formatClock(item.from_s)}–${item.to_s != null ? formatClock(item.to_s) : '…'}`}
               onCancel={() => cancel.mutate(item.id)}
               onRemove={() => remove.mutate(item.id)}
             />
@@ -245,56 +246,5 @@ export function ExportPanel({ videoId, fps, currentTime, durationS }: ExportPane
         </div>
       </Dialog>
     </div>
-  )
-}
-
-function ExportRow({
-  item,
-  onCancel,
-  onRemove,
-}: {
-  item: VideoExport
-  onCancel: () => void
-  onRemove: () => void
-}) {
-  const { t } = useTranslation()
-  const active = item.status === 'queued' || item.status === 'running'
-  const range = `${formatClock(item.from_s)}–${item.to_s != null ? formatClock(item.to_s) : '…'}`
-  return (
-    <li className="rounded-md border border-border p-2 text-sm">
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="font-medium">
-          {item.overlay ? t(`export.overlays.${item.overlay}`) : 'MP4'} · {range}
-        </span>
-        <span className="text-muted-foreground">{t(`job.status.${item.status}`, item.status)}</span>
-        <div className="ml-auto flex gap-1">
-          {item.status === 'done' && (
-            <a
-              href={exportsApi.downloadUrl(item.id)}
-              download
-              className={buttonVariants({ variant: 'outline', size: 'sm' })}
-            >
-              <Download size={16} className="mr-1" />
-              {t('export.download')}
-              {item.size_bytes != null &&
-                ` (${t('export.size', { size: formatMegabytes(item.size_bytes) })})`}
-            </a>
-          )}
-          {active ? (
-            <Button variant="outline" size="sm" onClick={onCancel} aria-label={t('job.cancel')}>
-              <X size={16} />
-            </Button>
-          ) : (
-            <Button variant="outline" size="sm" onClick={onRemove} aria-label={t('export.remove')}>
-              <Trash2 size={16} />
-            </Button>
-          )}
-        </div>
-      </div>
-      {active && <Progress value={item.progress * 100} className="mt-2" />}
-      {item.status === 'failed' && item.error && (
-        <p className="mt-1 text-destructive">{item.error}</p>
-      )}
-    </li>
   )
 }

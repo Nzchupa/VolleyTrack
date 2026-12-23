@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import subprocess
 
+import cv2
+import numpy as np
 import pytest
 
 from volleytrack.cv.ingest import extract_frame, extract_thumb, ffprobe, transcode_proxy
@@ -110,3 +112,26 @@ def test_transcode_failure_says_why(tmp_path) -> None:
     with pytest.raises(Exception, match="."):
         transcode_proxy(broken, tmp_path / "proxy.mp4")
     assert not (tmp_path / "proxy.mp4").exists()
+
+
+def test_extract_frame_returns_exactly_the_asked_frame(tmp_path) -> None:
+    fps = 30000 / 1001
+    src = tmp_path / "ntsc.mp4"
+    subprocess.run(
+        ["ffmpeg", "-y", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=30000/1001"]
+        + ["-frames:v", "60", "-pix_fmt", "yuv420p", str(src)],
+        check=True,
+        capture_output=True,
+    )
+    capture = cv2.VideoCapture(str(src))
+    frames = [capture.read()[1].astype(int) for _ in range(60)]
+    capture.release()
+    out = tmp_path / "frame.jpg"
+    for idx in (0, 1, 7, 29, 31, 58, 59):
+        extract_frame(src, out, frame_idx=idx, fps=fps)
+        got = cv2.imread(str(out)).astype(int)
+        errors = [np.abs(got - frame).mean() for frame in frames]
+        assert int(np.argmin(errors)) == idx
+    with pytest.raises(IndexError):
+        extract_frame(src, out, frame_idx=60, fps=fps)
+    assert not out.exists()

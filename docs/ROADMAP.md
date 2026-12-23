@@ -154,6 +154,28 @@ ends get a landing side.
 local run, more far-side players found, and the cost shown before the start matches Modal's bill
 within ~±50 %.
 
+### D — Preset «Економний» (added by the owner, 2026-12-23, D41)
+- [x] Play search, thinned breaks, one pass for players and ball, tracking through thinned breaks.
+- [x] Optional TensorRT engines with fallback, NVDEC, pauses when the GPU is hot.
+- [x] Preset in the UI; benchmark command.
+- [ ] Owner: run the benchmark on the RTX 4050 and record time, temperature and energy here.
+**Accept:** on the owner's laptop `eco` needs clearly less time and energy than `accurate` on the same
+clip and finds nearly all of its players; every rally of the clip still has its ball.
+
+### E — End-to-end tests and backup (added by the owner, 2026-12-23, D46, D47)
+- [x] End-to-end tests of the whole path on a drawn match (`uv run pytest -m e2e`, own CI job).
+- [x] Backup and restore from the settings; a restore saves the present state first (SPEC §5.13).
+
+### F — Rallies only and tagged actions (added by the owner, 2026-12-23, D48)
+- [x] Player skips the pauses between rallies.
+- [x] Tag actions with keys 1–6 and a click; numbers per player for the event, a set or a rally; Excel.
+
+### G — For the team: notes, video of moments, profile, report, guide (added by the owner, 2026-12-23)
+- [x] Notes on moments; selected rallies and notes as one MP4 (D49).
+- [x] Player profile over a season (SPEC §5.10a).
+- [x] PDF report of a match for the coach (D50).
+- [x] Guide in Ukrainian and a demo event for the first start (D51).
+
 ### M9 — Hardening and v1.0
 #### Part M9a — 2-hour run, error and empty states
 - [ ] Process a full 2-hour match end-to-end; fix memory/performance issues; record timings.

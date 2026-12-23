@@ -9,7 +9,7 @@ import tempfile
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, status
 from fastapi.responses import FileResponse, Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -21,6 +21,7 @@ from volleytrack.cv.detect import PRESETS
 from volleytrack.cv.ingest import extract_frame
 from volleytrack.db.models import Calibration, User
 from volleytrack.db.session import get_db
+from volleytrack.services import anchors as anchors_service
 from volleytrack.services import cloud as cloud_service
 from volleytrack.services import jobs as jobs_service
 from volleytrack.services import videos as videos_service
@@ -83,6 +84,20 @@ def update_video(video_id: str, payload: schemas.VideoUpdate, db: Db, user: Curr
     return video
 
 
+@router.put("/videos/{video_id}/side-switches", response_model=schemas.VideoOut)
+def set_side_switches(
+    video_id: str, payload: schemas.SideSwitches, db: Db, user: CurrentUser, storage: StorageDep
+):
+    """Frames where the teams change halves; a processed video is recomputed."""
+    try:
+        video = anchors_service.set_side_switches(db, user, storage, video_id, payload.frames)
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
+    if video is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "video not found")
+    return video
+
+
 @router.delete("/videos/{video_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_video(video_id: str, db: Db, user: CurrentUser, storage: StorageDep) -> None:
     if not videos_service.delete_video(db, user, storage, video_id):
@@ -116,7 +131,13 @@ def thumb(video_id: str, db: Db, user: CurrentUser, storage: StorageDep):
 
 
 @router.get("/videos/{video_id}/frame")
-def frame(video_id: str, idx: int, db: Db, user: CurrentUser, storage: StorageDep):
+def frame(
+    video_id: str,
+    idx: Annotated[int, Query(ge=0)],
+    db: Db,
+    user: CurrentUser,
+    storage: StorageDep,
+):
     video = _get_video_or_404(db, user, video_id)
     proxy = storage.path_for(videos_service.proxy_key(video))
     if not proxy.exists():
@@ -126,7 +147,10 @@ def frame(video_id: str, idx: int, db: Db, user: CurrentUser, storage: StorageDe
     # DE: Temporäre Datei pro Anfrage; eine gemeinsame Datei führte zu Wettläufen.
     with tempfile.TemporaryDirectory(prefix="vt-frame-") as tmp:
         out = Path(tmp) / "frame.jpg"
-        extract_frame(proxy, out, frame_idx=idx, fps=video.fps or 25.0)
+        try:
+            extract_frame(proxy, out, frame_idx=idx, fps=video.fps or 25.0)
+        except IndexError as exc:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "frame not found") from exc
         content = out.read_bytes()
     return Response(content=content, media_type="image/jpeg")
 

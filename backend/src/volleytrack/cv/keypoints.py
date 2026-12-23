@@ -70,6 +70,17 @@ def foot_points_px(boxes: np.ndarray, kp: np.ndarray | None) -> np.ndarray:
     return out
 
 
+def ankles_seen(kp: np.ndarray | None, n: int) -> np.ndarray:
+    """Mask of the ``n`` rows whose foot point comes from an ankle, not from the box.
+
+    DE: Maske der Zeilen, deren Fußpunkt vom Knöchel stammt, nicht von der Box.
+    """
+    if kp is None or not len(kp):
+        return np.zeros(n, dtype=bool)
+    ankles = kp.reshape(-1, NUM_KEYPOINTS, 3)[:, [L_ANKLE, R_ANKLE], 2]
+    return (ankles >= KP_MIN_CONF).any(axis=1)
+
+
 def torso_center(row: dict) -> tuple[float, float] | None:
     """Centre of the shoulders and hips (the player's anchor point), if visible."""
     arr = as_array(row.get("kp"))

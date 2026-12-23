@@ -14,10 +14,12 @@ from sqlalchemy.orm import Session
 from volleytrack.core.storage import Storage
 from volleytrack.cv.ingest import ffprobe
 from volleytrack.db.models import (
+    ActionTag,
     Calibration,
     CameraMotion,
     Job,
     Lineup,
+    Note,
     PlayerAnchor,
     Rally,
     Track,
@@ -126,7 +128,9 @@ VIDEO_CHILD_MODELS = (
     Calibration,
     CameraMotion,
     Lineup,
+    Note,
     PlayerAnchor,
+    ActionTag,
 )
 
 
@@ -178,6 +182,8 @@ def delete_media(db: Session, user: User, storage: Storage, video_id: str) -> Vi
         thumb_key(video),
         f"{video.storage_dir}/calib_frame.jpg",
         f"{video.storage_dir}/exports",
+        # Pictures of players cut out of the video (DE: Spielerbilder aus dem Video).
+        f"{video.storage_dir}/thumbs",
     ):
         if storage.exists(key):
             storage.delete_tree(key)

@@ -1,6 +1,10 @@
 import '@testing-library/jest-dom/vitest'
 
-import { vi } from 'vitest'
+import { cleanup } from '@testing-library/react'
+import { afterEach, vi } from 'vitest'
+
+// Without test globals the automatic unmount is off and old pages would stay on screen.
+afterEach(cleanup)
 
 // jsdom does not implement fetch; stub it so TanStack Query calls resolve to empty data.
 vi.stubGlobal(

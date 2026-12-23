@@ -978,3 +978,99 @@ def test_new_tracking_run_keeps_numbers_on_the_same_people(factory, tmp_path, mo
         True,
     ]
     session.close()
+
+
+def test_teams_follow_a_side_switch(factory, tmp_path, sample_video) -> None:
+    """The same half is the other team after the marked frame; a track across it keeps its team.
+
+    DE: Dieselbe Hälfte gehört nach dem markierten Frame dem anderen Team; ein Track über
+    den Wechsel hinweg behält sein Team.
+    """
+    import shutil
+
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    from volleytrack.core.storage import LocalStorage
+    from volleytrack.db.models import Calibration, Event, Team, Track
+    from volleytrack.worker.processor import LocalGPUProcessor
+
+    storage = LocalStorage(tmp_path / "storage")
+    session = factory()
+    video = session.scalar(select(Video))
+    user = session.scalar(select(User))
+    ours = Team(owner_id=user.id, name="A", color_primary="#101010")
+    theirs = Team(owner_id=user.id, name="B", color_primary="#121212")
+    session.add_all([ours, theirs])
+    session.flush()
+    event = session.get(Event, video.event_id)
+    event.team_a_id, event.team_b_id = ours.id, theirs.id
+    video.fps, video.side_switches = 25.0, [50]
+    session.add(
+        Calibration(
+            video_id=video.id,
+            frame_idx=0,
+            points={},
+            homography=[[0.05, 0, 0], [0, 0.1, 0], [0, 0, 1]],
+            reprojection_error_px=0.0,
+            visible_polygon=[[0, 0], [9, 0], [9, 18], [0, 18]],
+            near_side_team_id=ours.id,
+        )
+    )
+    job = Job(owner_id=user.id, video_id=video.id, kind="postprocess", status="running")
+    session.add(job)
+    session.commit()
+    base = storage.path_for(video.storage_dir)
+    base.mkdir(parents=True)
+    shutil.copy(sample_video, base / "proxy.mp4")
+
+    def row(f: int, no: int, x: float, feet: float) -> dict:
+        box = {"x1": x, "y1": feet - 20.0, "x2": x + 20.0, "y2": feet}
+        return {"frame_idx": f, "t_s": f / 25.0, "track_no": no, **box, "conf": 0.9}
+
+    rows = [row(f, 1, 20.0, 40.0) for f in range(45)]  # near half before the switch
+    rows += [row(f, 2, 60.0, 40.0) for f in range(55, 130)]  # near half after it
+    rows += [row(f, 3, 120.0, 140.0 if f < 50 else 40.0) for f in range(130)]  # far, then near
+    rows.sort(key=lambda r: (r["frame_idx"], r["track_no"]))
+    pq.write_table(pa.Table.from_pylist(rows), base / "tracks_raw.parquet")
+
+    LocalGPUProcessor(storage).process(session, job)
+    assert session.get(Job, job.id).status == "done", session.get(Job, job.id).error
+    session.expire_all()
+    found = {t.track_no: t.team_id for t in session.scalars(select(Track))}
+    assert found == {1: ours.id, 2: theirs.id, 3: theirs.id}
+
+
+def test_slots_find_each_other_across_a_side_switch(factory, tmp_path) -> None:
+    from volleytrack.core.storage import LocalStorage
+    from volleytrack.cv.rows import Rows
+    from volleytrack.db.models import Track
+    from volleytrack.services.identities import compute_identities
+
+    session = factory()
+    video = session.scalar(select(Video))
+    # Two players of one side, left and right; after frame 100 both stand on the other half,
+    # turned by 180° (x and y mirrored). Event without teams: groups by side.
+    feet = {1: (2.0, 4.0), 2: (7.0, 4.0), 3: (7.0, 14.0), 4: (2.0, 14.0)}
+    rows = [
+        {"frame_idx": f, "t_s": f / 25.0, "track_no": no}
+        | {"x1": x, "x2": x, "y1": y - 1, "y2": y, "conf": 0.9}
+        for no, (x, y) in feet.items()
+        for f in (range(0, 80) if no < 3 else range(180, 260))
+    ]
+    session.add_all(
+        Track(video_id=video.id, track_no=no, frame_from=0, frame_to=260) for no in feet
+    )
+    session.commit()
+    storage = LocalStorage(tmp_path / "storage")
+    storage.path_for(video.storage_dir).mkdir(parents=True)
+    slots = compute_identities(
+        session,
+        video,
+        storage,
+        Rows.of(rows),
+        np.eye(3),
+        side_switches=[100],
+    )
+    assert slots[1] == slots[3] != slots[2] == slots[4]
+    assert {slot[0] for slot in slots.values()} == {"A"}

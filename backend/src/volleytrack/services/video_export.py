@@ -30,7 +30,7 @@ from volleytrack.cv.export_video import (
 )
 from volleytrack.cv.keypoints import compact as compact_keypoints
 from volleytrack.cv.postprocess import fill_box_gaps, merge_estimated, read_estimated_boxes
-from volleytrack.db.models import Job, Rally, Team, User, Video
+from volleytrack.db.models import Event, Job, Rally, Team, User, Video
 from volleytrack.db.repositories import videos as videos_repo
 from volleytrack.services import identities as identities_service
 from volleytrack.services import track_edits as track_edits_service
@@ -135,12 +135,16 @@ def load_options(storage: Storage, video: Video, job_id: str) -> dict:
     return json.loads(storage.path_for(key).read_text())
 
 
+def options_or_empty(storage: Storage, video: Video, job_id: str) -> dict:
+    try:
+        return load_options(storage, video, job_id)
+    except ValueError:
+        return {}
+
+
 def export_info(storage: Storage, video: Video, job: Job) -> dict:
     """Job fields plus the export options and output size, for the UI list."""
-    try:
-        options = load_options(storage, video, job.id)
-    except ValueError:
-        options = {}
+    options = options_or_empty(storage, video, job.id)
     path = storage.path_for(output_key(video, job.id))
     fps = video.fps or 25.0
     frame_end = options.get("frame_end")
@@ -174,7 +178,13 @@ def list_exports(db: Session, user: User, storage: Storage, video_id: str) -> li
         .where(Job.owner_id == user.id, Job.video_id == video.id, Job.kind == EXPORT_KIND)
         .order_by(Job.created_at.desc())
     ).all()
-    return [export_info(storage, video, job) for job in jobs]
+    # Reels are listed with the event (services/reels.py).
+    # DE: Zusammenschnitte stehen beim Event (services/reels.py).
+    return [
+        export_info(storage, video, job)
+        for job in jobs
+        if "clips" not in options_or_empty(storage, video, job.id)
+    ]
 
 
 def export_file(db: Session, user: User, storage: Storage, job_id: str) -> tuple[Path, str] | None:
@@ -190,6 +200,10 @@ def export_file(db: Session, user: User, storage: Storage, job_id: str) -> tuple
     path = storage.path_for(output_key(video, job.id))
     if not path.exists():
         return None
+    if "clips" in options_or_empty(storage, video, job.id):
+        event = db.get(Event, video.event_id)
+        title = "".join(c if c.isalnum() or c in " -_.," else " " for c in event.title).strip()
+        return path, f"{title or 'VolleyTrack'} - нарізка.mp4"
     return path, f"{Path(video.original_filename).stem}-overlay.mp4"
 
 

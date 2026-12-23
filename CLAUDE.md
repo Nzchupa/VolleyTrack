@@ -89,6 +89,7 @@ uv run python -m volleytrack.worker       # worker
 uv run vt --help                          # CV CLI
 uv run ruff check . && uv run ruff format --check .
 uv run pytest                             # fast tests (no GPU)
+uv run pytest -m e2e                      # whole path on a drawn match (2-3 min, no GPU)
 uv run pytest -m gpu                      # GPU/real-model tests, run manually
 uv run modal deploy -m volleytrack.cloud.modal_app   # cloud preset (docs/CLOUD.md)
 ```

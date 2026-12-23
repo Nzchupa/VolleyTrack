@@ -4,21 +4,52 @@ DE: Pydantic-Request/Response-Schemata für die API.
 """
 
 import datetime
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
+
+from volleytrack.cv.geometry import COURT_POINTS
+
+HexColor = Annotated[str, Field(pattern=r"^#[0-9A-Fa-f]{6}$")]
+JerseyNumber = Annotated[int, Field(ge=1, le=99)]
+
+
+def _known_points(points: dict[str, tuple[float, float]]) -> dict[str, tuple[float, float]]:
+    unknown = sorted(set(points) - set(COURT_POINTS))
+    if unknown:
+        raise ValueError(f"unknown court points: {', '.join(unknown)}")
+    return points
+
+
+CourtPoints = Annotated[dict[str, tuple[float, float]], AfterValidator(_known_points)]
+
+
+class PatchModel(BaseModel):
+    """Partial update: a field may be left out, but a required column cannot become null.
+
+    DE: Teil-Update: Felder dürfen fehlen, Pflichtspalten aber nicht null werden.
+    """
+
+    @model_validator(mode="after")
+    def _no_null_in_required_columns(self):
+        nullable = {"color_libero", "date", "location", "team_a_id", "team_b_id", "notes"}
+        for name in self.model_fields_set - nullable:
+            if getattr(self, name) is None:
+                raise ValueError(f"{name} must not be null")
+        return self
 
 
 class TeamCreate(BaseModel):
     name: str
-    color_primary: str = "#22C55E"
-    color_libero: str | None = None
+    color_primary: HexColor = "#22C55E"
+    color_libero: HexColor | None = None
     is_mine: bool = False
 
 
-class TeamUpdate(BaseModel):
+class TeamUpdate(PatchModel):
     name: str | None = None
-    color_primary: str | None = None
-    color_libero: str | None = None
+    color_primary: HexColor | None = None
+    color_libero: HexColor | None = None
     is_mine: bool | None = None
 
 
@@ -33,7 +64,7 @@ class TeamOut(BaseModel):
 
 
 class PlayerCreate(BaseModel):
-    number: int
+    number: JerseyNumber
 
 
 class PlayerOut(BaseModel):
@@ -45,7 +76,7 @@ class PlayerOut(BaseModel):
 
 
 class EventCreate(BaseModel):
-    kind: str = "match"
+    kind: Literal["match", "training"] = "match"
     title: str
     date: datetime.date | None = None
     location: str | None = None
@@ -54,8 +85,8 @@ class EventCreate(BaseModel):
     notes: str | None = None
 
 
-class EventUpdate(BaseModel):
-    kind: str | None = None
+class EventUpdate(PatchModel):
+    kind: Literal["match", "training"] | None = None
     title: str | None = None
     date: datetime.date | None = None
     location: str | None = None
@@ -75,9 +106,12 @@ class EventOut(BaseModel):
     team_a_id: str | None
     team_b_id: str | None
     notes: str | None
+    # Only in the event list: number of videos per status.
+    # DE: Nur in der Event-Liste: Anzahl der Videos je Status.
+    video_counts: dict[str, int] | None = None
 
 
-class VideoUpdate(BaseModel):
+class VideoUpdate(PatchModel):
     order_index: int | None = None
 
 
@@ -96,37 +130,61 @@ class VideoOut(BaseModel):
     codec: str | None
     size_bytes: int | None
     media_deleted: bool
+    side_switches: list[int] | None = None
+
+
+class SideSwitches(BaseModel):
+    frames: list[Annotated[int, Field(ge=0)]] = Field(max_length=20)
 
 
 class CalibrationPreviewRequest(BaseModel):
-    points: dict[str, tuple[float, float]]
-    width: int
-    height: int
+    points: CourtPoints
+    width: int = Field(gt=0)
+    height: int = Field(gt=0)
 
 
-class CalibrationPreviewResponse(BaseModel):
+class LensOut(BaseModel):
+    strength: float
+    width: float
+    height: float
+
+
+class PointErrorOut(BaseModel):
+    error_cm: float
+    # False: the click is far from where the other points put it and was left out.
+    # DE: False: der Klick passt nicht zu den anderen Punkten und wurde weggelassen.
+    used: bool
+
+
+class CalibrationQuality(BaseModel):
+    # Valid for straightened pixels: apply ``lens`` first.
+    # DE: Gilt für entzerrte Pixel: zuerst ``lens`` anwenden.
     homography: list[list[float]]
+    lens: LensOut | None
     reprojection_error_px: float
+    # Expected position error on the floor; None with 4 points (nothing to check against).
+    # DE: Erwarteter Positionsfehler am Boden; None bei 4 Punkten.
+    error_cm: float | None
+    point_errors: dict[str, PointErrorOut]
+
+
+class CalibrationPreviewResponse(CalibrationQuality):
     visible_polygon: list[list[float]]
     lines: list[list[list[float]]]
 
 
 class CalibrationSaveRequest(BaseModel):
-    frame_idx: int
-    points: dict[str, tuple[float, float]]
-    width: int
-    height: int
+    frame_idx: int = Field(ge=0)
+    points: CourtPoints
+    width: int = Field(gt=0)
+    height: int = Field(gt=0)
     near_side_team_id: str | None = None
 
 
-class CalibrationOut(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
+class CalibrationOut(CalibrationQuality):
     video_id: str
     frame_idx: int
     points: dict
-    homography: list
-    reprojection_error_px: float
     visible_polygon: list
     near_side_team_id: str | None
 
@@ -146,3 +204,8 @@ class JobOut(BaseModel):
     progress: float
     stage: str | None
     error: str | None
+    # Where the job belongs, for the queue; only set in job lists.
+    # DE: Wozu der Job gehört, für die Warteschlange; nur in Job-Listen gesetzt.
+    event_id: str | None = None
+    event_title: str | None = None
+    video_name: str | None = None

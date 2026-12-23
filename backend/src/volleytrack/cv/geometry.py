@@ -8,8 +8,12 @@ Reprojektionsfehler, sichtbares Polygon und projizierte Spielfeldlinien.
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
+
 import cv2
 import numpy as np
+
+from volleytrack.cv.lens import Lens
 
 # Court model: 9 m across (x), 18 m along (y), net at y = 9.
 COURT_WIDTH_M = 9.0
@@ -77,8 +81,7 @@ def estimate_homography(image_points, court_points) -> np.ndarray:
     if image.shape[0] == 4:
         homography, _ = cv2.findHomography(image, court, method=0)
     else:
-        threshold_px = max(3.0, OUTLIER_SHARE * float(np.hypot(*np.ptp(image, axis=0))))
-        to_image, _ = cv2.findHomography(court, image, cv2.RANSAC, threshold_px)
+        to_image, _ = cv2.findHomography(court, image, cv2.RANSAC, _outlier_px(image))
         homography = _inverse(to_image)
     if homography is None:
         raise ValueError("homography estimation failed")
@@ -93,11 +96,246 @@ def project_points(homography: np.ndarray, points) -> np.ndarray:
     return projected[:, :2] / projected[:, 2:3]
 
 
-def reprojection_error_px(homography: np.ndarray, image_points, court_points) -> float:
-    """Mean reprojection error in pixels (court points projected back into the image)."""
+@dataclass(frozen=True)
+class CourtMap:
+    """Picture ↔ floor: an optional lens correction, then a homography (pixels → metres).
+
+    DE: Bild ↔ Boden: optionale Linsenkorrektur, dann eine Homographie (Pixel → Meter).
+    """
+
+    homography: np.ndarray
+    lens: Lens | None = None
+    inverse: np.ndarray = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        matrix = np.asarray(self.homography, dtype=np.float64)
+        object.__setattr__(self, "homography", matrix)
+        object.__setattr__(self, "inverse", np.linalg.inv(matrix))
+
+    @classmethod
+    def of(cls, court: Court) -> CourtMap:
+        return court if isinstance(court, cls) else cls(np.asarray(court))
+
+    def straighten(self, points_px) -> np.ndarray:
+        """Picture pixels → pixels of a lens without distortion (where H is valid)."""
+        points = np.asarray(points_px, dtype=np.float64).reshape(-1, 2)
+        return self.lens.undistort(points) if self.lens else points
+
+    def bend(self, points) -> np.ndarray:
+        """The inverse of ``straighten`` (DE: die Umkehrung von ``straighten``)."""
+        return self.lens.distort(points) if self.lens else points
+
+    def to_court(self, points_px) -> np.ndarray:
+        return project_points(self.homography, self.straighten(points_px))
+
+    def to_image(self, points_m) -> np.ndarray:
+        return self.bend(project_points(self.inverse, points_m))
+
+    def key(self) -> list:
+        """What a cached result depends on; unchanged from before for a map without lens.
+
+        DE: Wovon ein zwischengespeichertes Ergebnis abhängt; ohne Linse wie bisher.
+        """
+        matrix = self.homography.tolist()
+        return [matrix, self.lens.strength] if self.lens else matrix
+
+
+# Everything below takes a plain homography as well: a map without a lens.
+# DE: Alles Weitere nimmt auch eine reine Homographie: eine Abbildung ohne Linse.
+Court = np.ndarray | CourtMap
+
+# A straight line bent by the lens is drawn with this many points.
+# DE: So viele Punkte hat eine von der Linse gekrümmte Linie.
+LINE_POINTS = 24
+
+# The lens is fitted from this many points on: 5 leave a single number to check it with.
+# DE: Ab so vielen Punkten wird die Linse geschätzt; bei 5 bliebe eine Zahl zur Kontrolle.
+MIN_LENS_POINTS = 6
+# Expected click error, and how far from "no distortion" a lens may go before the points
+# must insist. Chosen on simulated cameras: a straight lens stays straight, a GoPro "Wide"
+# is still found from 6 points.
+# DE: Erwarteter Klickfehler und wie weit die Linse ohne klaren Beleg von „keine
+# Verzeichnung“ abweichen darf; an simulierten Kameras gewählt.
+CLICK_SIGMA_SHARE = 1.5 / 1920
+LENS_PRIOR = 0.15
+# The usual click error counts like this many further measurements in the shown error.
+# DE: Der übliche Klickfehler zählt im gezeigten Fehler wie so viele weitere Messungen.
+USUAL_CLICK_WEIGHT = 4
+LENS_RANGE = (-0.5, 0.15)
+
+
+@dataclass(frozen=True)
+class PointError:
+    """How far a clicked point is from where the fitted court puts it."""
+
+    error_px: float
+    error_m: float
+    used: bool  # False: left out as a misplaced click
+
+
+@dataclass(frozen=True)
+class CourtFit:
+    court: CourtMap
+    points: list[PointError]
+    # Expected position error on the floor; None with 4 points, which always fit exactly.
+    # DE: Erwarteter Positionsfehler am Boden; None bei 4 Punkten, die immer exakt passen.
+    error_m: float | None
+
+    @property
+    def error_px(self) -> float:
+        return float(np.mean([point.error_px for point in self.points]))
+
+
+def _outlier_px(image: np.ndarray) -> float:
+    return max(3.0, OUTLIER_SHARE * float(np.hypot(*np.ptp(image, axis=0))))
+
+
+def fit_court(
+    image_points, court_points, *, width: float | None = None, height: float | None = None
+) -> CourtFit:
+    """Fit the court to clicked points: homography, plus the lens from 6 points on.
+
+    The lens strength is searched on a grid and refined; for every value the homography is
+    fitted anew. The cost is the squared pixel error (a misplaced click counts at most the
+    outlier threshold) plus a mild pull towards no distortion. Without the picture size
+    there is no lens centre, so no lens.
+    DE: Feld an geklickte Punkte anpassen: Homographie, ab 6 Punkten auch die Linse. Die
+    Linsenstärke wird auf einem Raster gesucht und verfeinert. Kosten: quadrierter
+    Pixelfehler (ein Fehlklick zählt höchstens die Schwelle) plus leichter Zug zu „keine
+    Verzeichnung“. Ohne Bildgröße kein Linsenzentrum, also keine Linse.
+    """
     image = np.asarray(image_points, dtype=np.float64)
     court = np.asarray(court_points, dtype=np.float64)
-    projected = project_points(np.linalg.inv(homography), court)
+    best = CourtMap(estimate_homography(image, court))
+    limit_px = _outlier_px(image)
+
+    def errors_px(candidate: CourtMap) -> np.ndarray:
+        return np.linalg.norm(candidate.to_image(court) - image, axis=1)
+
+    if len(image) >= MIN_LENS_POINTS and width and height:
+        sigma_px = CLICK_SIGMA_SHARE * width
+
+        def attempt(strength: float) -> tuple[float, float, CourtMap | None]:
+            lens = Lens(strength, width, height)
+            try:
+                candidate = CourtMap(estimate_homography(lens.undistort(image), court), lens)
+            except (ValueError, np.linalg.LinAlgError):
+                return np.inf, strength, None
+            capped = np.minimum(errors_px(candidate), limit_px) / sigma_px
+            return float(capped @ capped) + (strength / LENS_PRIOR) ** 2, strength, candidate
+
+        step = 0.025
+        found = min(
+            (attempt(x) for x in np.arange(LENS_RANGE[0], LENS_RANGE[1] + step / 2, step)),
+            key=lambda result: result[0],
+        )
+        while step > 0.002:
+            step /= 2
+            near = [attempt(found[1] - step), found, attempt(found[1] + step)]
+            found = min(near, key=lambda result: result[0])
+        if found[2] is not None:
+            best = found[2]
+
+    error_px = errors_px(best)
+    error_m = np.linalg.norm(best.to_court(image) - court, axis=1)
+    used = error_px <= limit_px if len(image) > 4 else np.ones(len(image), dtype=bool)
+    return CourtFit(
+        court=best,
+        points=[
+            PointError(float(px), float(m), bool(ok))
+            for px, m, ok in zip(error_px, error_m, used, strict=True)
+        ],
+        error_m=_expected_error_m(best, image[used], court[used], width, height),
+    )
+
+
+def _expected_error_m(
+    court: CourtMap,
+    image: np.ndarray,
+    floor: np.ndarray,
+    width: float | None,
+    height: float | None,
+) -> float | None:
+    """Typical position error on the visible court, from how well the clicks agree.
+
+    The misfit of the clicks (mixed with the usual click error, since few points say little
+    about it) is carried through the fit to a grid on the floor. The misfit in metres at the
+    clicks themselves would mislead: a far corner is worth 20 cm per click, but ten points
+    together place players much better than that.
+    DE: Typischer Positionsfehler auf dem sichtbaren Feld: die Abweichung der Klicks (gemischt
+    mit dem üblichen Klickfehler) wird durch die Anpassung auf ein Bodenraster übertragen. Die
+    Abweichung an den Klicks selbst wäre irreführend, denn viele Punkte zusammen sind genauer.
+    """
+    lens = court.lens
+    unknowns = 9 if lens else 8
+    free = 2 * len(image) - unknowns
+    if free <= 0:
+        return None
+    matrix = court.inverse / court.inverse[2, 2]
+    start = np.append(matrix.ravel()[:8], lens.strength if lens else 0.0)
+
+    def show(params: np.ndarray, points: np.ndarray) -> np.ndarray:
+        seen = project_points(np.append(params[:8], 1.0).reshape(3, 3), points)
+        return Lens(params[8], lens.width, lens.height).distort(seen) if lens else seen
+
+    def slopes(points: np.ndarray) -> np.ndarray:
+        """Change of each picture point per parameter → (N, 2, unknowns)."""
+        columns = []
+        for k in range(unknowns):
+            step = np.zeros(9)
+            step[k] = 1e-6 * max(abs(start[k]), 1e-3)
+            columns.append(
+                (show(start + step, points) - show(start - step, points)) / (2 * step[k])
+            )
+        return np.stack(columns, axis=2)
+
+    # Scaled columns: the parameters differ by many orders of magnitude.
+    # DE: Skalierte Spalten: die Parameter unterscheiden sich um Größenordnungen.
+    at_clicks = slopes(floor).reshape(-1, unknowns)
+    scale = np.linalg.norm(at_clicks, axis=0)
+    information = (at_clicks / scale).T @ (at_clicks / scale)
+    usual_px = CLICK_SIGMA_SHARE * (width or 1920)
+    misfit = float(((show(start, floor) - image) ** 2).sum())
+    variance_px = (misfit + USUAL_CLICK_WEIGHT * usual_px**2) / (free + USUAL_CLICK_WEIGHT)
+    if lens:
+        information[8, 8] += variance_px / (LENS_PRIOR * scale[8]) ** 2
+    try:
+        covariance = variance_px * np.linalg.inv(information)
+    except np.linalg.LinAlgError:
+        return None
+
+    grid = np.array(
+        [
+            (x, y)
+            for x in np.linspace(0, COURT_WIDTH_M, 7)
+            for y in np.linspace(0, COURT_LENGTH_M, 13)
+        ]
+    )
+    front = _in_front(court, grid)
+    grid = grid[front]
+    seen = court.to_image(grid)
+    if width and height:
+        grid = grid[(seen >= 0).all(axis=1) & (seen <= (width, height)).all(axis=1)]
+    if not len(grid):
+        return None
+    moved = slopes(grid) / scale
+    step_m = 1e-4
+    px_per_m = np.stack(
+        [
+            (court.to_image(grid + axis) - court.to_image(grid - axis)) / (2 * step_m)
+            for axis in (np.array([step_m, 0.0]), np.array([0.0, step_m]))
+        ],
+        axis=2,
+    )
+    on_floor = np.linalg.solve(px_per_m, moved)
+    variances = np.einsum("nik,kl,nil->n", on_floor, covariance, on_floor)
+    return float(np.mean(np.sqrt(np.maximum(variances, 0.0))))
+
+
+def reprojection_error_px(court: Court, image_points, court_points) -> float:
+    """Mean reprojection error in pixels (court points projected back into the image)."""
+    image = np.asarray(image_points, dtype=np.float64)
+    projected = CourtMap.of(court).to_image(court_points)
     return float(np.mean(np.linalg.norm(projected - image, axis=1)))
 
 
@@ -131,7 +369,7 @@ def _clip_below_horizon(homography: np.ndarray, polygon: np.ndarray) -> np.ndarr
 
 
 def visible_polygon(
-    homography: np.ndarray, image_width: int, image_height: int, margin: float = 0.02
+    homography: Court, image_width: int, image_height: int, margin: float = 0.02
 ) -> np.ndarray:
     """Visible area in court metres: the image rectangle (shrunk by ``margin``) projected
     through H⁻¹ and clipped to the extended court. Returns an (N, 2) polygon.
@@ -146,10 +384,17 @@ def visible_polygon(
     # corners gave a garbage hull and every position ended up "not visible".
     # DE: Sieht die Kamera Wand oder Decke, liegt der Boden-Horizont im Bild. Pixel darüber
     # haben keinen Bodenpunkt (w wechselt das Vorzeichen); rohe Ecken ergaben Unsinn.
-    corners = _clip_below_horizon(homography, corners)
+    court = CourtMap.of(homography)
+    if court.lens:
+        # The straightened picture has bent edges: follow them.
+        # DE: Das entzerrte Bild hat gebogene Ränder: ihnen folgen.
+        share = np.linspace(0.0, 1.0, LINE_POINTS, endpoint=False)[:, None]
+        edges = [a + share * (b - a) for a, b in zip(corners, np.roll(corners, -1, 0), strict=True)]
+        corners = court.straighten(np.concatenate(edges))
+    corners = _clip_below_horizon(court.homography, corners)
     if len(corners) < 3:
         return np.empty((0, 2), dtype=np.float32)
-    court_corners = project_points(homography, corners).astype(np.float32)
+    court_corners = project_points(court.homography, corners).astype(np.float32)
     court_corners = cv2.convexHull(court_corners).reshape(-1, 2)
 
     rect = np.array(
@@ -167,44 +412,43 @@ def visible_polygon(
     return np.asarray(intersection, dtype=np.float32).reshape(-1, 2)
 
 
-def project_court_lines(homography: np.ndarray) -> list[list[list[float]]]:
-    """Project the court line segments to image pixels.
+def project_court_lines(homography: Court) -> list[list[list[float]]]:
+    """Project the court lines to image pixels, one ``[[x, y], …]`` polyline per line.
 
-    Returns ``[[[x1, y1], [x2, y2]], …]`` for the calibration preview.
-    DE: Die Spielfeldlinien-Segmente in Bildpixel projizieren.
+    A lens bends them, so then a line has many points instead of two.
+    DE: Die Spielfeldlinien in Bildpixel projizieren, ein Linienzug je Linie; mit Linse
+    gebogen, daher viele Punkte statt zwei.
     """
-    inv = np.linalg.inv(homography)
-    lines: list[list[list[float]]] = []
-    for (x1, y1), (x2, y2) in COURT_LINES:
-        p1 = project_points(inv, [(x1, y1)])[0]
-        p2 = project_points(inv, [(x2, y2)])[0]
-        lines.append([[float(p1[0]), float(p1[1])], [float(p2[0]), float(p2[1])]])
-    return lines
+    court = CourtMap.of(homography)
+    share = np.linspace(0.0, 1.0, LINE_POINTS if court.lens else 2)[:, None]
+    return [
+        court.to_image(np.array(start) + share * (np.array(end) - np.array(start))).tolist()
+        for start, end in COURT_LINES
+    ]
 
 
 def render_court_lines(
-    homography: np.ndarray, image_width: int, image_height: int, thickness: int = 2
+    homography: Court, image_width: int, image_height: int, thickness: int = 2
 ) -> np.ndarray:
     """Draw the court lines projected onto the image; returns a single-channel (H, W) uint8 image.
 
     DE: Die projizierten Spielfeldlinien in ein Bild zeichnen.
     """
     image = np.zeros((image_height, image_width), dtype=np.uint8)
-    inv = np.linalg.inv(homography)
-    for (x1, y1), (x2, y2) in COURT_LINES:
-        p1 = project_points(inv, [(x1, y1)])[0]
-        p2 = project_points(inv, [(x2, y2)])[0]
-        cv2.line(
-            image,
-            (int(round(p1[0])), int(round(p1[1]))),
-            (int(round(p2[0])), int(round(p2[1]))),
-            255,
-            thickness,
-        )
+    for line in project_court_lines(homography):
+        points = np.round(np.array(line)).astype(np.int32).reshape(-1, 1, 2)
+        cv2.polylines(image, [points], False, 255, thickness)
     return image
 
 
-def _project_floor_in_front(inv: np.ndarray, floor: np.ndarray) -> np.ndarray | None:
+def _in_front(court: CourtMap, floor: np.ndarray) -> np.ndarray:
+    """Mask of court points in front of the camera (DE: Maske der Feldpunkte vor der Kamera)."""
+    w = np.column_stack([floor, np.ones(len(floor))]) @ court.inverse[2]
+    centre_w = court.inverse[2] @ np.array([COURT_WIDTH_M / 2, NET_Y_M, 1.0])
+    return w * np.sign(centre_w) > 0
+
+
+def _project_floor_in_front(court: CourtMap, floor: np.ndarray) -> np.ndarray | None:
     """Project court points (metres) into the image; None if any lies behind the camera.
 
     A homography is defined only up to scale, so its sign is arbitrary: "in front" means
@@ -213,15 +457,11 @@ def _project_floor_in_front(inv: np.ndarray, floor: np.ndarray) -> np.ndarray | 
     Vorzeichen einer Homographie ist beliebig: „vorn“ = gleiches w-Vorzeichen wie die
     Feldmitte.
     """
-    homogeneous = np.column_stack([floor, np.ones(len(floor))]) @ inv.T
-    centre_w = (inv @ np.array([COURT_WIDTH_M / 2, NET_Y_M, 1.0]))[2]
-    if centre_w == 0 or np.any(homogeneous[:, 2] * np.sign(centre_w) <= 0):
-        return None
-    return homogeneous[:, :2] / homogeneous[:, 2:3]
+    return court.to_image(floor) if _in_front(court, floor).all() else None
 
 
 def far_court_crop(
-    homography: np.ndarray,
+    homography: Court,
     image_width: int,
     image_height: int,
     *,
@@ -242,16 +482,16 @@ def far_court_crop(
     ``person_m`` angehoben (horizontaler Meter-Maßstab als vertikaler). None, wenn die
     Hälfte nicht vor der Kamera liegt, zu klein ist oder zu viel vom Bild einnimmt.
     """
-    inv = np.linalg.inv(homography)
+    court = CourtMap.of(homography)
     xs = np.linspace(-side_m, COURT_WIDTH_M + side_m, 5)
     ys = np.linspace(NET_Y_M, COURT_LENGTH_M + behind_m, 5)
     floor = np.array([(x, y) for x in xs for y in ys], dtype=np.float64)
-    feet = _project_floor_in_front(inv, floor)
+    feet = _project_floor_in_front(court, floor)
     if feet is None:
         return None  # part of the far half lies behind the camera
     # Pixels per metre at each point, from a 1 m step along the court width.
     # DE: Pixel pro Meter je Punkt, aus einem 1-m-Schritt entlang der Feldbreite.
-    step = project_points(inv, floor + np.array([1.0, 0.0])) - feet
+    step = court.to_image(floor + np.array([1.0, 0.0])) - feet
     scale = np.linalg.norm(step, axis=1)
     heads_y = feet[:, 1] - person_m * scale
     x1 = max(0, int(np.floor(feet[:, 0].min())) - margin_px)
@@ -266,7 +506,7 @@ def far_court_crop(
 
 
 def court_volume_polygon(
-    homography: np.ndarray,
+    homography: Court,
     image_width: int,
     image_height: int,
     *,
@@ -283,14 +523,14 @@ def court_volume_polygon(
     + ``margin_m`` projiziert, jeder Bodenpunkt zusätzlich um ``height_m`` angehoben;
     konvexe Hülle, auf das Bild beschnitten.
     """
-    inv = np.linalg.inv(homography)
+    court = CourtMap.of(homography)
     xs = np.linspace(-margin_m, COURT_WIDTH_M + margin_m, 7)
     ys = np.linspace(-margin_m, COURT_LENGTH_M + margin_m, 9)
     floor = np.array([(x, y) for x in xs for y in ys], dtype=np.float64)
-    feet = _project_floor_in_front(inv, floor)
+    feet = _project_floor_in_front(court, floor)
     if feet is None:
         return None
-    scale = np.linalg.norm(project_points(inv, floor + np.array([1.0, 0.0])) - feet, axis=1)
+    scale = np.linalg.norm(court.to_image(floor + np.array([1.0, 0.0])) - feet, axis=1)
     raised = feet - np.column_stack([np.zeros(len(feet)), height_m * scale])
     hull = cv2.convexHull(np.vstack([feet, raised]).astype(np.float32)).reshape(-1, 2)
     frame = np.array(

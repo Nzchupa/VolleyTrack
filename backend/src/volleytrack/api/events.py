@@ -34,14 +34,24 @@ def list_events(
     from_date: Annotated[date | None, Query(alias="from")] = None,
     to_date: Annotated[date | None, Query(alias="to")] = None,
 ) -> list:
-    return events_service.list_events(
+    events = events_service.list_events(
         db, user, kind=kind, query=q, from_date=from_date, to_date=to_date
     )
+    counts = events_service.video_counts(db, user)
+    return [
+        schemas.EventOut.model_validate(event).model_copy(
+            update={"video_counts": counts.get(event.id, {})}
+        )
+        for event in events
+    ]
 
 
 @router.post("/events", response_model=schemas.EventOut, status_code=status.HTTP_201_CREATED)
 def create_event(payload: schemas.EventCreate, db: Db, user: CurrentUser):
-    return events_service.create_event(db, user, **payload.model_dump())
+    try:
+        return events_service.create_event(db, user, **payload.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
 
 
 @router.get("/events/{event_id}", response_model=schemas.EventOut)
@@ -54,9 +64,12 @@ def get_event(event_id: str, db: Db, user: CurrentUser):
 
 @router.patch("/events/{event_id}", response_model=schemas.EventOut)
 def update_event(event_id: str, payload: schemas.EventUpdate, db: Db, user: CurrentUser):
-    event = events_service.update_event(
-        db, user, event_id, **payload.model_dump(exclude_unset=True)
-    )
+    try:
+        event = events_service.update_event(
+            db, user, event_id, **payload.model_dump(exclude_unset=True)
+        )
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
     if event is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "event not found")
     return event

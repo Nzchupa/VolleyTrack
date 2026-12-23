@@ -108,6 +108,8 @@ def assign_tracks(
     DE: Tracks einem (Team, Nummer)-Spieler zuordnen. Edits mit gleichem ``batch`` werden
     gemeinsam rückgängig gemacht.
     """
+    if not 1 <= number <= 99:
+        raise ValueError("jersey numbers are 1-99")
     video = videos_repo.get_video(db, user.id, video_id)
     # The team must belong to the same owner, or a foreign team id could be attached.
     # DE: Das Team muss demselben Besitzer gehören.

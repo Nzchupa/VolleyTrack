@@ -15,6 +15,8 @@ from volleytrack.core.storage import Storage, get_storage
 from volleytrack.db.models import User
 from volleytrack.db.session import get_db
 from volleytrack.services import export as export_service
+from volleytrack.services import profile as profile_service
+from volleytrack.services import report as report_service
 from volleytrack.services import score as score_service
 from volleytrack.services import stats as stats_service
 
@@ -27,18 +29,46 @@ StorageDep = Annotated[Storage, Depends(get_storage)]
 
 @router.get("/events/{event_id}/stats")
 def event_stats(
-    event_id: str, db: Db, user: CurrentUser, storage: StorageDep, include_unreliable: bool = False
+    event_id: str,
+    db: Db,
+    user: CurrentUser,
+    storage: StorageDep,
+    include_unreliable: bool = False,
+    set_no: int | None = None,
+    rally_id: str | None = None,
 ):
-    data = stats_service.event_stats(db, user, storage, event_id)
+    """Numbers of the players: whole event, or only one set or rally.
+
+    DE: Werte der Spieler: ganzes Event oder nur ein Satz oder Ballwechsel.
+    """
+    try:
+        data = stats_service.event_stats(
+            db, user, storage, event_id, set_no=set_no, rally_id=rally_id
+        )
+    except stats_service.UnknownScopeError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
     if data is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "event not found")
     return data
 
 
 @router.get("/events/{event_id}/heatmap")
-def player_heatmap(event_id: str, key: str, db: Db, user: CurrentUser, storage: StorageDep):
+def player_heatmap(
+    event_id: str,
+    key: str,
+    db: Db,
+    user: CurrentUser,
+    storage: StorageDep,
+    set_no: int | None = None,
+    rally_id: str | None = None,
+):
     """Heatmap of the player ``key`` of the event stats, over all videos of the event."""
-    data = stats_service.player_heatmap(db, user, storage, event_id, key)
+    try:
+        data = stats_service.player_heatmap(
+            db, user, storage, event_id, key, set_no=set_no, rally_id=rally_id
+        )
+    except stats_service.UnknownScopeError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
     if data is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "no positions for this player")
     return {"heatmap": data}
@@ -67,6 +97,15 @@ def player_stats(
     return stats_service.player_stats(db, user, storage, player_id, event_ids)
 
 
+@router.get("/teams/{team_id}/numbers/{number}/profile")
+def player_profile(team_id: str, number: int, db: Db, user: CurrentUser, storage: StorageDep):
+    """One player from event to event (DE: ein Spieler von Event zu Event)."""
+    data = profile_service.player_profile(db, user, storage, team_id, number)
+    if data is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "team not found")
+    return data
+
+
 @router.get("/compare")
 def compare(
     db: Db,
@@ -87,4 +126,17 @@ def export_xlsx(event_id: str, db: Db, user: CurrentUser, storage: StorageDep):
         content=data,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f'attachment; filename="event_{event_id}.xlsx"'},
+    )
+
+
+@router.get("/events/{event_id}/report.pdf")
+def report_pdf(event_id: str, db: Db, user: CurrentUser, storage: StorageDep):
+    """Two pages for the coach (DE: zwei Seiten für den Trainer)."""
+    data = report_service.event_report_pdf(db, user, storage, event_id)
+    if data is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "event not found")
+    return Response(
+        content=data,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="report_{event_id}.pdf"'},
     )

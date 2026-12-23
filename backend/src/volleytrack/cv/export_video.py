@@ -23,6 +23,8 @@ from typing import Protocol
 import cv2
 import numpy as np
 
+from volleytrack.cv.caption import caption_panel, stamp
+
 logger = logging.getLogger("volleytrack.cv.export")
 
 OVERLAY_MODES = ("boxes", "skeletons", "both", "none")
@@ -120,6 +122,10 @@ class ExportOptions:
     # Exclusive; None = until the end of the video.
     # DE: Exklusiv; None = bis zum Videoende.
     frame_end: int | None = None
+    # Heading and texts shown in the lower left corner (DE: Überschrift und Texte unten links).
+    caption: list[str] = field(default_factory=list)
+    # A silent track when there is no sound (DE: eine stille Tonspur, wenn der Ton fehlt).
+    sound_always: bool = False
     extra_ffmpeg_args: list[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
@@ -219,6 +225,7 @@ def _ffmpeg_cmd(
     start_s: float,
     duration_s: float,
     extra: list[str],
+    sound_always: bool = False,
 ) -> list[str]:
     cmd = [
         "ffmpeg",
@@ -243,6 +250,9 @@ def _ffmpeg_cmd(
         # DE: Stille nach dem Tonende: eine kurze Tonspur darf das Video nicht kürzen.
         cmd += ["-map", "0:v:0", "-map", "1:a:0?", "-af", "apad"]
         cmd += ["-c:a", "aac", "-b:a", "128k"]
+    elif sound_always:
+        cmd += ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]
+        cmd += ["-map", "0:v:0", "-map", "1:a:0", "-c:a", "aac", "-b:a", "128k"]
     cmd += _encoder_args(encoder)
     cmd += ["-pix_fmt", "yuv420p", "-movflags", "+faststart"]
     cmd += ["-t", f"{duration_s:.3f}", *extra, str(dst)]
@@ -497,6 +507,7 @@ def render_export(
     scale = out_h / src_h
     chosen = encoder or available_encoder()
     layout = _map_layout(out_w, out_h) if options.minimap else None
+    panel = caption_panel(options.caption, out_w, out_h)
     dst.parent.mkdir(parents=True, exist_ok=True)
     cmd = _ffmpeg_cmd(
         dst,
@@ -508,6 +519,7 @@ def render_export(
         start_s=options.frame_start / fps,
         duration_s=total / fps,
         extra=options.extra_ffmpeg_args,
+        sound_always=options.sound_always,
     )
     logger.info("export %s → %s with %s (%dx%d)", src.name, dst.name, chosen, out_w, out_h)
 
@@ -540,6 +552,8 @@ def render_export(
                 draw_ball(frame, ball_by_frame, frame_idx, scale=scale)
             if layout is not None:
                 draw_minimap(frame, layout, held_at(dots_by_frame or {}, frame_idx))
+            if panel is not None:
+                stamp(frame, panel)
             try:
                 proc.stdin.write(np.ascontiguousarray(frame).tobytes())
             except BrokenPipeError:

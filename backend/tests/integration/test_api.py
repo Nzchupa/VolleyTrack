@@ -5,51 +5,10 @@ DE: Integrationstests für die M3a-API (CRUD, Owner-Scoping, Upload, Streaming).
 
 from __future__ import annotations
 
-from types import SimpleNamespace
-
-import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, select
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy import select
 
-from volleytrack.core.config import Settings
-from volleytrack.core.storage import LocalStorage, get_storage
-from volleytrack.db.models import Base, Event, Job, Team, User, Video
-from volleytrack.db.session import get_db
-from volleytrack.main import create_app
-
-
-@pytest.fixture
-def api(tmp_path) -> SimpleNamespace:
-    data_dir = tmp_path / "data"
-    data_dir.mkdir(parents=True, exist_ok=True)
-    settings = Settings(
-        MODE="local",
-        DATA_DIR=data_dir,
-        DATABASE_URL=f"sqlite:///{data_dir / 'test.db'}",
-        _env_file=None,
-    )
-    app = create_app(settings)
-
-    engine = create_engine(settings.DATABASE_URL, connect_args={"check_same_thread": False})
-    Base.metadata.create_all(engine)
-    session = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)()
-    session.add(User(username="local", role="admin"))
-    session.add(User(username="other", role="admin"))
-    session.commit()
-
-    def override_get_db():
-        yield session
-
-    storage = LocalStorage(tmp_path / "storage")
-    app.dependency_overrides[get_db] = override_get_db
-    app.dependency_overrides[get_storage] = lambda: storage
-
-    with TestClient(app) as client:
-        yield SimpleNamespace(client=client, session=session, storage=storage)
-
-    session.close()
-    engine.dispose()
+from volleytrack.db.models import Event, Job, Team, User, Video
 
 
 def test_teams_crud_and_other_owner_404(api) -> None:
@@ -103,6 +62,27 @@ def test_events_crud_and_other_owner_404(api) -> None:
     assert client.delete(f"/api/events/{event_id}").status_code == 204
 
 
+def test_event_list_counts_videos_per_status(api) -> None:
+    client, session = api.client, api.session
+    event_id = client.post("/api/events", json={"title": "З відео"}).json()["id"]
+    client.post("/api/events", json={"title": "Порожня"})
+    owner_id = session.get(Event, event_id).owner_id
+    for status in ("processed", "processed", "failed"):
+        session.add(
+            Video(
+                owner_id=owner_id,
+                event_id=event_id,
+                original_filename="a.mp4",
+                storage_dir="a",
+                status=status,
+            )
+        )
+    session.commit()
+
+    counts = {item["title"]: item["video_counts"] for item in client.get("/api/events").json()}
+    assert counts == {"З відео": {"processed": 2, "failed": 1}, "Порожня": {}}
+
+
 def test_upload_creates_video_and_proxy_job(api, sample_video) -> None:
     client, session = api.client, api.session
     event_id = client.post("/api/events", json={"title": "Upload"}).json()["id"]
@@ -121,7 +101,6 @@ def test_upload_creates_video_and_proxy_job(api, sample_video) -> None:
 
 
 def test_failed_upload_leaves_no_file(api, sample_video, monkeypatch) -> None:
-    from fastapi.testclient import TestClient
 
     client, storage = api.client, api.storage
     event_id = client.post("/api/events", json={"title": "Full"}).json()["id"]

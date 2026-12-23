@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 
 from volleytrack.core.storage import Storage, write_text_atomic
 from volleytrack.cv.edits import replay
-from volleytrack.cv.geometry import NET_Y_M
+from volleytrack.cv.geometry import NET_Y_M, Court
 from volleytrack.cv.identity import (
     TEAM_CAPACITY,
     make_tracklets,
@@ -28,6 +28,7 @@ from volleytrack.cv.identity import (
 from volleytrack.cv.postprocess import foot_points
 from volleytrack.cv.rallies import base_track_no
 from volleytrack.cv.rows import Rows
+from volleytrack.cv.sides import swapped, turn
 from volleytrack.db.models import Player, Team, Track, Video
 from volleytrack.services import track_edits as track_edits_service
 
@@ -57,17 +58,19 @@ def compute_identities(
     video: Video,
     storage: Storage,
     rows: Rows,
-    homography: np.ndarray,
+    homography: Court,
     *,
     pins: dict[int, str] | None = None,
     pin_sides: dict[int, str] | None = None,
+    side_switches: list[int] | None = None,
 ) -> dict[int, str]:
     """Stitch the kept, visible tracks of ``video`` into slots and write ``identities.json``.
 
     ``rows`` are track rows with the edits applied, after filtering (play area, min
     duration). Hidden tracks (referees, deleted) are left out. ``pins`` maps tracks matched to a
     clicked player to that click ("frame:key"); ``pin_sides`` gives their side of the net
-    ("near"/"far"), used when the event has no teams.
+    ("near"/"far"), used when the event has no teams. After an odd number of
+    ``side_switches`` the halves count the other way round.
     DE: Gefilterte, sichtbare Tracks zu Slots verbinden und ``identities.json`` schreiben.
     ``pins``: Tracks, die einem angeklickten Spieler zugeordnet sind.
     """
@@ -78,7 +81,17 @@ def compute_identities(
         if no in tracks and not tracks[no].hidden
     }
 
-    xy = {no: foot_points(track_rows, homography) for no, track_rows in by_track.items()}
+    # In the team frame a player stands in the same place before and after a side switch, so
+    # the slots of the two sets find each other.
+    # DE: Im Team-Rahmen steht ein Spieler vor und nach dem Seitenwechsel am selben Platz, so
+    # finden die Slots beider Sätze zueinander.
+    xy = {
+        no: turn(
+            *foot_points(track_rows, homography),
+            swapped(track_rows.column("frame_idx"), side_switches or []),
+        )
+        for no, track_rows in by_track.items()
+    }
     groups: dict[int, str | None] = {no: tracks[no].team_id for no in by_track}
     team_ids = {g for g in groups.values() if g}
     teams = {t.id: t for t in db.scalars(select(Team).where(Team.id.in_(team_ids)))}

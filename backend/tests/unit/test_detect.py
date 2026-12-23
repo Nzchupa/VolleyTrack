@@ -23,7 +23,7 @@ from volleytrack.cv.detect import (
 
 
 def test_presets_table() -> None:
-    assert set(PRESETS) == {"fast", "balanced", "accurate", "cloud"}
+    assert set(PRESETS) == {"fast", "balanced", "accurate", "eco", "cloud"}
     assert [name for name, cfg in PRESETS.items() if cfg.cloud] == ["cloud"]
     assert PRESETS["cloud"].model == "yolo11x-pose.pt"
     assert DEFAULT_PRESET == "balanced"
@@ -181,7 +181,7 @@ def test_read_frames_reports_decode_error_and_sends_sentinel() -> None:
 
     queue: Queue = Queue(maxsize=2)
     errors: list[BaseException] = []
-    _read_frames(_Container(), queue, 1, 0, 25.0, threading.Event(), errors)
+    _read_frames(_Container(), queue, lambda _idx: True, 25.0, threading.Event(), errors)
     assert queue.get_nowait() is None
     assert isinstance(errors[0], ValueError)
 

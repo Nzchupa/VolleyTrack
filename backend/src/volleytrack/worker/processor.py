@@ -11,6 +11,7 @@ import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Protocol
 
@@ -22,6 +23,7 @@ from sqlalchemy.orm.exc import StaleDataError
 from volleytrack.core.config import get_settings
 from volleytrack.core.storage import Storage, write_text_atomic
 from volleytrack.cv import ball as ball_cv
+from volleytrack.cv import drawn_match
 from volleytrack.cv.anchors import MATCH_WINDOW_S, Anchor, match_anchors_to_tracks
 from volleytrack.cv.camera_motion import (
     CAMERA_MOTION_VERSION,
@@ -36,10 +38,24 @@ from volleytrack.cv.detect import (
     UltralyticsDetector,
     detect_video,
     far_crop_imgsz,
+    pass_interrupted,
+)
+from volleytrack.cv.eco import (
+    IDLE_SAMPLES_PER_S,
+    BallSpec,
+    EcoOptions,
+    EcoResult,
+    PersonSpec,
+    run_eco,
 )
 from volleytrack.cv.edits import replay
 from volleytrack.cv.export_video import ExportOptions, render_export
-from volleytrack.cv.geometry import court_volume_polygon, far_court_crop, visible_polygon
+from volleytrack.cv.geometry import (
+    Court,
+    court_volume_polygon,
+    far_court_crop,
+    visible_polygon,
+)
 from volleytrack.cv.ingest import extract_thumb, ffprobe, transcode_proxy
 from volleytrack.cv.postprocess import (
     apply_edits,
@@ -53,11 +69,15 @@ from volleytrack.cv.postprocess import (
 )
 from volleytrack.cv.rallies import Rally as CvRally
 from volleytrack.cv.rallies import activity_signal, base_track_no, detect_rallies, serving_teams
+from volleytrack.cv.reel import ClipOverlay, ReelClip, render_reel
 from volleytrack.cv.rows import Rows
+from volleytrack.cv.schedule import idle_stride_for
+from volleytrack.cv.sides import other_side, swapped, swapped_at, turn
 from volleytrack.cv.stats import compute_stats
 from volleytrack.cv.teams import (
     assign_teams_by_side,
     hex_to_lab,
+    near_team_of,
     net_sides,
     sample_jersey_colors,
     spread_rows,
@@ -76,12 +96,14 @@ from volleytrack.db.models import (
     utcnow,
 )
 from volleytrack.services import anchors as anchors_service
+from volleytrack.services import demo as demo_service
 from volleytrack.services import identities as identities_service
 from volleytrack.services import jobs as jobs_service
 from volleytrack.services import rallies as rallies_service
 from volleytrack.services import track_edits as track_edits_service
 from volleytrack.services import tracks as tracks_service
 from volleytrack.services import video_export as video_export_service
+from volleytrack.services.calibration import court_map
 from volleytrack.services.videos import original_key
 
 logger = logging.getLogger("volleytrack.worker")
@@ -111,6 +133,13 @@ class BallPlan:
     preset_label: str
 
 
+# Left in ``ball_detections/`` when the ball was already searched together with the players;
+# the ball job then only builds the trajectory.
+# DE: Liegt in ``ball_detections/``, wenn der Ball schon mit den Spielern gesucht wurde; der
+# Ball-Job baut dann nur die Flugbahn.
+BALL_DONE_FILE = "with_players.json"
+
+
 class JobCancelled(Exception):
     """Raised inside a handler when the job was cancelled or deleted meanwhile."""
 
@@ -121,6 +150,16 @@ class Processor(Protocol):
     def maintain(self, db: Session) -> None:
         """Called between jobs and while idle (DE: zwischen Jobs und im Leerlauf)."""
         ...
+
+
+def eco_options(storage: Storage) -> EcoOptions:
+    settings = get_settings()
+    return EcoOptions(
+        engines_dir=storage.path_for("models/engines") if settings.ECO_TENSORRT else None,
+        gpu_decode=settings.ECO_GPU_DECODE,
+        pause_c=settings.GPU_PAUSE_C,
+        resume_c=settings.GPU_RESUME_C,
+    )
 
 
 class LocalGPUProcessor:
@@ -156,6 +195,8 @@ class LocalGPUProcessor:
         # DE: ID einmal lesen: nach einem Rollback ist die Instanz abgelaufen.
         job_id, job_kind = job.id, job.kind
         try:
+            if job.preset and demo_service.is_demo(self.storage, video):
+                job.preset = demo_service.PRESET
             handler(db, job, video)
             # Re-check so a cancel during the run is not overwritten.
             # DE: Erneut prüfen, damit ein Abbruch während des Laufs nicht überschrieben wird.
@@ -252,6 +293,10 @@ class LocalGPUProcessor:
         return self.storage.path_for(f"{video.storage_dir}/{key}")
 
     def _process_proxy(self, db: Session, job: Job, video: Video) -> None:
+        if demo_service.is_demo(self.storage, video):
+            demo_service.draw(
+                self.storage, video, self._stage_progress(db, job, "drawing", 0.0, 0.5)
+            )
         transcode_proxy(
             self.storage.path_for(original_key(video)),
             self._path(video, "proxy.mp4"),
@@ -275,7 +320,7 @@ class LocalGPUProcessor:
         if calibration is None:
             return None
         meta = ffprobe(self._path(video, "proxy.mp4"))
-        return far_court_crop(np.array(calibration.homography), meta.width, meta.height)
+        return far_court_crop(court_map(calibration, video), meta.width, meta.height)
 
     def _detect_plan(self, db: Session, video: Video, preset: str) -> DetectPlan:
         """Model, sizes and far-half crop of a person pass (shared by local and cloud).
@@ -306,6 +351,9 @@ class LocalGPUProcessor:
 
     def _process_detect(self, db: Session, job: Job, video: Video) -> None:
         plan = self._detect_plan(db, video, job.preset or "balanced")
+        if PRESETS[plan.preset].eco:
+            self._detect_eco(db, job, video, plan)
+            return
         job.stage = "detecting"
 
         def progress(frames_done: int, total: int) -> None:
@@ -316,11 +364,15 @@ class LocalGPUProcessor:
             job.stage = f"detecting {frames_done}/{total}"
             db.commit()
 
-        detector: Detector = UltralyticsDetector(model_name=plan.model, imgsz=plan.imgsz)
+        # The people of the demo match are drawn, so they are found by colour, without a model.
+        # DE: Die Personen des Demo-Spiels sind gezeichnet und werden über die Farbe gefunden.
+        demo = demo_service.is_demo(self.storage, video)
+        make_detector = drawn_match.PixelDetector if demo else UltralyticsDetector
+        detector: Detector = make_detector(model_name=plan.model, imgsz=plan.imgsz)
         if plan.crop is not None and plan.crop_imgsz is not None:
             detector = CropDetector(
                 detector,
-                UltralyticsDetector(model_name=plan.model, imgsz=plan.crop_imgsz),
+                make_detector(model_name=plan.model, imgsz=plan.crop_imgsz),
                 plan.crop,
             )
         summary = detect_video(
@@ -333,6 +385,110 @@ class LocalGPUProcessor:
             progress_callback=progress,
         )
         self._finish_detect(job, video, summary, plan.crop)
+
+    def _run_eco(
+        self, db: Session, job: Job, video: Video, person: DetectPlan | None, ball: BallPlan | None
+    ) -> EcoResult:
+        """The shared pass of the "eco" preset (cv/eco.py, D41).
+
+        DE: Der gemeinsame Lauf des Presets "eco".
+        """
+        last = ("", 0.0)
+
+        def report(stage: str, fraction: float) -> None:
+            nonlocal last
+            kind = stage.split(" ", 1)[0]
+            now = time.monotonic()
+            if kind == last[0] and now - last[1] < 1.0:
+                return
+            last = (kind, now)
+            self._check_cancelled(db, job)
+            job.stage = stage
+            job.progress = fraction
+            db.commit()
+
+        # Drills have no rallies, so nothing of a training is a break.
+        # DE: Übungen haben keine Ballwechsel; im Training ist nichts eine Pause.
+        event = db.get(Event, video.event_id)
+        is_training = event is not None and event.kind == "training"
+        calibration = db.scalar(select(Calibration).where(Calibration.video_id == video.id))
+        search = calibration is not None and not is_training
+        rallies = db.execute(
+            select(Rally.frame_start, Rally.frame_end).where(
+                Rally.video_id == video.id,
+                # Also those whose borders the owner corrected.
+                # DE: Auch die, deren Grenzen der Besitzer korrigiert hat.
+                Rally.source.in_(("manual", rallies_service.EDITED)),
+                Rally.deleted.is_(False),
+            )
+        )
+        keep = [(int(first), int(last_frame)) for first, last_frame in rallies]
+        keep += [(a.frame_idx, a.frame_idx) for a in anchors_service.video_anchors(db, video)]
+        return run_eco(
+            self._path(video, "proxy.mp4"),
+            self._path(video, ""),
+            person=person
+            and PersonSpec(
+                model=person.model,
+                imgsz=person.imgsz,
+                stride=person.stride,
+                crop=person.crop,
+                crop_imgsz=person.crop_imgsz,
+                label=person.model_label,
+            ),
+            ball=ball
+            and BallSpec(
+                model=ball.model, class_id=ball.class_id, imgsz=ball.imgsz, label=ball.preset_label
+            ),
+            homography=court_map(calibration, video) if search and calibration else None,
+            keep=keep,
+            options=eco_options(self.storage),
+            report=report,
+        )
+
+    def _detect_eco(self, db: Session, job: Job, video: Video, plan: DetectPlan) -> None:
+        """Players and ball in one pass; the ball job then only builds the trajectory.
+
+        DE: Spieler und Ball in einem Lauf; der Ball-Job baut dann nur die Flugbahn.
+        """
+        done_file = self._path(video, f"ball_detections/{BALL_DONE_FILE}")
+        done_file.unlink(missing_ok=True)
+        ball = self._ball_plan(plan.preset) if get_settings().BALL_ENABLED else None
+        result = self._run_eco(db, job, video, plan, ball)
+        assert result.person is not None
+        self._finish_detect(job, video, result.person, plan.crop)
+        job.stage = f"{job.stage}; {result.describe()}"
+        if result.ball is not None and ball is not None:
+            write_text_atomic(
+                done_file,
+                json.dumps(
+                    {
+                        "plan": [ball.model, ball.preset_label],
+                        "frames_done": result.ball.frames_done,
+                        "total_frames": result.ball.total_frames,
+                        "detections": result.ball.detections,
+                    }
+                ),
+            )
+
+    def _ball_with_players(self, video: Video, plan: BallPlan) -> DetectionSummary | None:
+        """Ball pass already done by the "eco" players job, if it still fits the settings.
+
+        DE: Der schon im "eco"-Spielerjob erledigte Ball-Lauf, sofern er noch passt.
+        """
+        try:
+            done = json.loads(self._path(video, f"ball_detections/{BALL_DONE_FILE}").read_text())
+        except (OSError, ValueError):
+            return None
+        if done.get("plan") != [plan.model, plan.preset_label]:
+            return None
+        return DetectionSummary(
+            frames_processed=0,
+            total_frames=int(done["total_frames"]),
+            detections=int(done["detections"]),
+            elapsed_s=0.0,
+            frames_resumed=int(done["frames_done"]),
+        )
 
     @staticmethod
     def _finish_detect(
@@ -390,10 +546,23 @@ class LocalGPUProcessor:
         if not get_settings().BALL_ENABLED:
             job.stage = "skipped (BALL_ENABLED=false)"
             return
-        plan = self._ball_plan(job.preset or "balanced")
-        detector = ball_cv.UltralyticsBallDetector(
-            model_name=plan.model, imgsz=plan.imgsz, class_id=plan.class_id
-        )
+        preset = job.preset or "balanced"
+        plan = self._ball_plan(preset)
+        done_file = self._path(video, f"ball_detections/{BALL_DONE_FILE}")
+        if PRESETS[preset].eco:
+            summary = self._ball_with_players(video, plan)
+            if summary is None:
+                summary = self._run_eco(db, job, video, None, plan).ball
+                assert summary is not None
+            self._finish_ball(db, job, video, summary)
+            # Used up: "Знайти м'яч" later searches again.
+            # DE: Verbraucht: ein späteres "Знайти м'яч" sucht neu.
+            done_file.unlink(missing_ok=True)
+            return
+        done_file.unlink(missing_ok=True)
+        demo = demo_service.is_demo(self.storage, video)
+        make_detector = drawn_match.PixelBallDetector if demo else ball_cv.UltralyticsBallDetector
+        detector = make_detector(model_name=plan.model, imgsz=plan.imgsz, class_id=plan.class_id)
         summary = detect_video(
             self._path(video, "proxy.mp4"),
             self._path(video, "ball_detections"),
@@ -414,10 +583,9 @@ class LocalGPUProcessor:
         track = self._build_ball_track(db, video)
         seen = sum(1 for row in track if not row["interpolated"])
         share = seen / summary.frames_done
-        job.stage = (
-            f"{where}ball in {seen}/{summary.frames_done} frames ({share:.0%}) "
-            f"@ {summary.processing_fps:.1f} fps"
-        )
+        job.stage = f"{where}ball in {seen}/{summary.frames_done} frames ({share:.0%})"
+        if summary.frames_processed:
+            job.stage += f" @ {summary.processing_fps:.1f} fps"
 
     def _build_ball_track(self, db: Session, video: Video) -> list[dict]:
         """Derive ``ball_track.parquet`` from the raw ball candidates (CPU, seconds).
@@ -434,7 +602,7 @@ class LocalGPUProcessor:
         if calibration is not None and video.width and video.height:
             # Stored size, not ffprobe: the proxy may be deleted while statistics stay.
             # DE: Gespeicherte Größe statt ffprobe: der Proxy kann schon gelöscht sein.
-            roi = court_volume_polygon(np.array(calibration.homography), video.width, video.height)
+            roi = court_volume_polygon(court_map(calibration, video), video.width, video.height)
         track = ball_cv.build_ball_track(
             ball_cv.read_candidates(candidates_dir),
             fps=video.fps or 25.0,
@@ -466,7 +634,8 @@ class LocalGPUProcessor:
         return dict(zip(frames.tolist(), per_frame, strict=False))
 
     def _process_track(self, db: Session, job: Job, video: Video) -> None:
-        stride = PRESETS[job.preset or "balanced"].stride
+        preset = PRESETS[job.preset or "balanced"]
+        stride = preset.stride
         frame_rate = (video.fps or 25.0) / stride
         # Players clicked at calibration / set start help their tracks start (SPEC §5.6c).
         # DE: Angeklickte Spieler helfen ihren Tracks beim Start.
@@ -486,6 +655,9 @@ class LocalGPUProcessor:
                 new_path,
                 frame_rate=frame_rate,
                 stride=stride,
+                max_sparse_frames=idle_stride_for(video.fps or 25.0, stride, IDLE_SAMPLES_PER_S)
+                if preset.eco
+                else 0,
                 anchors=anchors,
                 progress_callback=self._stage_progress(db, job, "tracking", 0.0, 0.95),
             )
@@ -513,7 +685,7 @@ class LocalGPUProcessor:
         calibration = db.scalar(select(Calibration).where(Calibration.video_id == video.id))
         if calibration is None:
             raise ValueError("video is not calibrated")
-        homography = np.array(calibration.homography)
+        homography = court_map(calibration, video)
         # Recompute from H rather than trust the stored polygon: calibrations saved before
         # the horizon fix hold a polygon off the court (all stats zero).
         # DE: Aus H neu berechnen statt dem gespeicherten Polygon zu trauen: vor dem
@@ -601,7 +773,13 @@ class LocalGPUProcessor:
             kept_rows,
             homography,
             pins={no: f"{anchor_by_id[key].frame_idx}:{key}" for key, no in matches.items()},
-            pin_sides={no: anchor_by_id[key].side for key, no in matches.items()},
+            pin_sides={
+                no: other_side(anchor_by_id[key].side)
+                if swapped_at(anchor_by_id[key].frame_idx, video.side_switches or [])
+                else anchor_by_id[key].side
+                for key, no in matches.items()
+            },
+            side_switches=video.side_switches,
         )
         # With the owner's slot edits on top (the numbers follow the edited slots).
         # DE: Mit den Slot-Edits des Besitzers (Nummern folgen den bearbeiteten Slots).
@@ -633,7 +811,10 @@ class LocalGPUProcessor:
         )
         # Rebuild the ball now that people off the court are known (cheap, no detection).
         # DE: Ball neu ableiten, jetzt da Personen außerhalb des Feldes bekannt sind.
-        if any(self._path(video, "ball_detections").glob("part-*.parquet")):
+        # Not from a search that was stopped half way: the last full result is better.
+        # DE: Nicht aus einer abgebrochenen Suche: das letzte volle Ergebnis ist besser.
+        ball_dir = self._path(video, "ball_detections")
+        if any(ball_dir.glob("part-*.parquet")) and not pass_interrupted(ball_dir):
             self._build_ball_track(db, video)
 
     def _detect_camera_motion(
@@ -648,17 +829,27 @@ class LocalGPUProcessor:
         # reuse the last result so an edit does not rescan the whole video.
         # DE: Kamerabewegung hängt nur von Proxy und Kalibrierung ab, nicht von Edits:
         # letztes Ergebnis wiederverwenden, damit ein Edit nicht das ganze Video neu scannt.
-        key = _cache_key(CAMERA_MOTION_VERSION, calibration.frame_idx, calibration.homography, fps)
+        court = court_map(calibration, video)
+        key = _cache_key(CAMERA_MOTION_VERSION, calibration.frame_idx, court.key(), fps)
         cached = self._cache_get(video, "camera_motion", key)
         if cached is not None:
             if progress:
                 progress(1, 1)
             return [CameraMotionSegment(*segment) for segment in cached]
+        if video.media_deleted:
+            # Nothing left to look at: keep what was found while the video was there.
+            # DE: Kein Video mehr da: es gilt, was damals gefunden wurde.
+            stored = db.scalars(
+                select(CameraMotion)
+                .where(CameraMotion.video_id == video.id)
+                .order_by(CameraMotion.frame_start)
+            )
+            return [CameraMotionSegment(m.frame_start, m.frame_end, m.shift_px) for m in stored]
         segments = detect_camera_motion(
             self._path(video, "proxy.mp4"),
             fps=fps,
             calibration_frame_idx=calibration.frame_idx,
-            homography=np.array(calibration.homography),
+            homography=court,
             progress_callback=progress,
         )
         self._cache_put(
@@ -704,7 +895,7 @@ class LocalGPUProcessor:
         db: Session,
         video: Video,
         rows: Rows,
-        homography: np.ndarray,
+        homography: Court,
         near_team_id: str | None,
         progress: Callable[[int, int], None] | None = None,
     ) -> None:
@@ -722,7 +913,10 @@ class LocalGPUProcessor:
         # Drop automatic team guesses from earlier runs (e.g. before the event had teams, or
         # from an old pipeline); manual assignments (with a player) stay.
         # DE: Automatische Team-Zuordnungen früherer Läufe verwerfen; manuelle bleiben.
+        known_teams: dict[str, str] = {}
         for track in db.scalars(select(Track).where(Track.video_id == video.id)):
+            if track.team_id is not None:
+                known_teams[str(track.track_no)] = track.team_id
             if track.player_id is None:
                 track.team_id = None
                 track.team_confidence = None
@@ -732,8 +926,17 @@ class LocalGPUProcessor:
             str(no): track_rows.sorted_by("frame_idx")
             for no, track_rows in rows.groups("track_no").items()
         }
+        # In the team frame a player keeps their half through a side switch.
+        # DE: Im Team-Rahmen behält ein Spieler seine Hälfte über den Seitenwechsel hinweg.
+        switches = video.side_switches or []
         court_paths = {
-            track_id: (track_rows.column("t_s"), *foot_points(track_rows, homography))
+            track_id: (
+                track_rows.column("t_s"),
+                *turn(
+                    *foot_points(track_rows, homography),
+                    swapped(track_rows.column("frame_idx"), switches),
+                ),
+            )
             for track_id, track_rows in by_track.items()
         }
         track_near = net_sides(court_paths)
@@ -746,6 +949,8 @@ class LocalGPUProcessor:
             }
             for team in teams[:2]
         )
+        if video.media_deleted and near_team_id is None and not track_colors:
+            near_team_id = near_team_of(track_near, known_teams, (teams[0].id, teams[1].id))
         assignment = assign_teams_by_side(
             track_near, track_colors, team_a, team_b, near_team=near_team_id
         )
@@ -787,7 +992,12 @@ class LocalGPUProcessor:
             for name, part in parts.items()
             if name not in cached
         }
-        if missing:
+        if missing and video.media_deleted:
+            # The video is gone: a new piece takes the colour of its raw track.
+            # DE: Das Video ist weg: ein neues Stück erbt die Farbe seines Roh-Tracks.
+            by_raw = {name.split(":")[0]: lab for name, lab in cached.items() if lab}
+            cached = {**cached, **{name: by_raw.get(name.split(":")[0]) for name in missing}}
+        elif missing:
             colors = sample_jersey_colors(
                 self._path(video, "proxy.mp4"),
                 [
@@ -820,6 +1030,9 @@ class LocalGPUProcessor:
         DE: Das Video mit Overlay nach ``exports/{job_id}.mp4`` rendern.
         """
         options = video_export_service.load_options(self.storage, video, job.id)
+        if "clips" in options:
+            self._render_reel(db, job, video, options)
+            return
         self._stage_progress(db, job, "preparing", 0.0, 0.02)
         boxes, styles, dots = video_export_service.build_render_inputs(
             db, self.storage, video, options
@@ -847,6 +1060,52 @@ class LocalGPUProcessor:
         )
         job.stage = f"{result.frames} frames, {result.width}×{result.height}, {result.encoder}"
 
+    def _render_reel(self, db: Session, job: Job, video: Video, options: dict) -> None:
+        """Selected rallies and moments, also of other videos of the event, as one MP4.
+
+        DE: Gewählte Ballwechsel und Momente, auch aus anderen Videos des Events, als MP4.
+        """
+        clips = []
+        for part in options["clips"]:
+            source = db.get(Video, part["video_id"])
+            if source is None or not self._path(source, "proxy.mp4").exists():
+                raise ValueError("video media is not available")
+            part = {**options, **part}
+            clips.append(
+                ReelClip(
+                    src=self._path(source, "proxy.mp4"),
+                    audio_src=video_export_service.audio_source(self.storage, source),
+                    options=ExportOptions(
+                        overlay=part["overlay"],
+                        labels=part["labels"],
+                        minimap=part["minimap"],
+                        ball=part["ball"],
+                        resolution=part["resolution"],
+                        frame_start=part["frame_start"],
+                        frame_end=part["frame_end"],
+                        caption=part["caption"],
+                    ),
+                    load=partial(self._clip_overlay, db, source, part),
+                )
+            )
+        result = render_reel(
+            clips,
+            self.storage.path_for(video_export_service.output_key(video, job.id)),
+            progress_callback=self._stage_progress(db, job, "rendering", 0.0, 0.98),
+        )
+        job.stage = f"{result.frames} frames, {result.width}×{result.height}, {result.encoder}"
+
+    def _clip_overlay(self, db: Session, video: Video, options: dict) -> ClipOverlay:
+        if not any(options[k] for k in ("labels", "minimap", "ball")) and (
+            options["overlay"] == "none"
+        ):
+            return ClipOverlay()
+        boxes, styles, dots = video_export_service.build_render_inputs(
+            db, self.storage, video, options
+        )
+        ball = video_export_service.ball_points(self.storage, video, options)
+        return ClipOverlay(boxes, styles, dots, ball)
+
     def _process_stats(self, db: Session, job: Job, video: Video) -> None:
         job.stage = "computing stats"
         positions = Rows.read(self._path(video, "positions.parquet"))
@@ -861,7 +1120,7 @@ class LocalGPUProcessor:
         auto = [] if is_training else detect_rallies(activity_signal(positions, fps=fps), fps=fps)
         ball = ball_cv.read_ball_track(self._path(video, "ball_track.parquet"))
         calibration = db.scalar(select(Calibration).where(Calibration.video_id == video.id))
-        homography = np.array(calibration.homography) if calibration else None
+        homography = court_map(calibration, video) if calibration else None
         # Ball moves auto rally bounds to the serve toss and the landing (SPEC §5.8).
         # DE: Der Ball verschiebt Auto-Grenzen auf Aufwurf und Aufprall (SPEC §5.8).
         landings: dict[int, int] = {}

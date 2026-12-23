@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -14,7 +15,9 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from volleytrack.core.config import Settings
-from volleytrack.db.models import Base
+from volleytrack.core.storage import LocalStorage, get_storage
+from volleytrack.db.models import Base, User
+from volleytrack.db.session import get_db
 from volleytrack.main import create_app
 
 
@@ -98,3 +101,43 @@ def sample_video(tmp_path) -> Path:
 def long_sample_video(tmp_path) -> Path:
     """A synthetic MP4 with 50 frames (2 s), long enough to survive the 1 s track filter."""
     return make_sample_video(tmp_path / "sample_long.mp4", frames=50)
+
+
+@pytest.fixture
+def make_video():
+    """``make_sample_video(path, frames=…)`` for tests that need another length."""
+    return make_sample_video
+
+
+@pytest.fixture
+def api(tmp_path) -> SimpleNamespace:
+    """API client on a temp DB and storage, with the local user and a second owner."""
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    settings = Settings(
+        MODE="local",
+        DATA_DIR=data_dir,
+        DATABASE_URL=f"sqlite:///{data_dir / 'test.db'}",
+        _env_file=None,
+    )
+    app = create_app(settings)
+
+    engine = create_engine(settings.DATABASE_URL, connect_args={"check_same_thread": False})
+    Base.metadata.create_all(engine)
+    session = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)()
+    session.add(User(username="local", role="admin"))
+    session.add(User(username="other", role="admin"))
+    session.commit()
+
+    def override_get_db():
+        yield session
+
+    storage = LocalStorage(tmp_path / "storage")
+    app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[get_storage] = lambda: storage
+
+    with TestClient(app) as client:
+        yield SimpleNamespace(client=client, session=session, storage=storage)
+
+    session.close()
+    engine.dispose()

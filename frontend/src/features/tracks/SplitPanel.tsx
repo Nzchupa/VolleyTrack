@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import type { TrackInfo } from '@/lib/api'
+import { formatNumber } from '@/lib/format'
 
 const PREVIEW_DELAY_MS = 250
 
@@ -12,18 +13,29 @@ interface SplitPanelProps {
   track: TrackInfo
   fps: number
   disabled: boolean
+  /** Frame on screen; the second part starts with it. */
+  frame: number
+  onFrameChange: (frame: number) => void
   onSplit: (frameIdx: number) => void
 }
 
-// Choose where one track turns into another person: the player just before and just after
-// the cut are shown side by side. Mount with the track as `key`.
-// DE: Wählen, wo ein Track zu einer anderen Person wird; der Spieler direkt vor und nach
-// dem Schnitt steht nebeneinander. Mit dem Track als `key` einbinden.
-export function SplitPanel({ track, fps, disabled, onSplit }: SplitPanelProps) {
+// Cut one track where it turns into another person: at the frame the video shows. The player
+// just before and just after the cut are shown side by side.
+// DE: Einen Track dort schneiden, wo er zu einer anderen Person wird: beim gezeigten Frame.
+// Der Spieler direkt vor und nach dem Schnitt steht nebeneinander.
+export function SplitPanel({
+  track,
+  fps,
+  disabled,
+  frame,
+  onFrameChange,
+  onSplit,
+}: SplitPanelProps) {
   const { t } = useTranslation()
-  const [cut, setCut] = useState(Math.round((track.frame_from + track.frame_to + 1) / 2))
-  // The pictures follow once the slider rests: each one is cut out of the video.
-  // DE: Die Bilder folgen, wenn der Regler ruht: jedes wird aus dem Video geschnitten.
+  const inside = frame > track.frame_from && frame <= track.frame_to
+  const cut = Math.min(track.frame_to, Math.max(track.frame_from + 1, frame))
+  // The pictures follow once the video rests: each one is cut out of the video.
+  // DE: Die Bilder folgen, wenn das Video ruht: jedes wird aus dem Video geschnitten.
   const [shown, setShown] = useState(cut)
   useEffect(() => {
     const timer = window.setTimeout(() => setShown(cut), PREVIEW_DELAY_MS)
@@ -32,7 +44,7 @@ export function SplitPanel({ track, fps, disabled, onSplit }: SplitPanelProps) {
 
   return (
     <div className="space-y-2">
-      <Label htmlFor="split-at">{t('editor.splitAt', { time: (cut / fps).toFixed(1) })}</Label>
+      <Label htmlFor="split-at">{t('editor.splitAt', { time: formatNumber(cut / fps, 1) })}</Label>
       <input
         id="split-at"
         type="range"
@@ -40,7 +52,7 @@ export function SplitPanel({ track, fps, disabled, onSplit }: SplitPanelProps) {
         min={track.frame_from + 1}
         max={track.frame_to}
         value={cut}
-        onChange={(event) => setCut(Number(event.target.value))}
+        onChange={(event) => onFrameChange(Number(event.target.value))}
       />
       <div className="grid grid-cols-2 gap-2">
         {(['before', 'after'] as const).map((side) => (
@@ -57,11 +69,12 @@ export function SplitPanel({ track, fps, disabled, onSplit }: SplitPanelProps) {
       <Button
         variant="outline"
         className="w-full"
-        disabled={disabled}
+        disabled={disabled || !inside}
         onClick={() => onSplit(cut)}
       >
         {t('editor.split')}
       </Button>
+      {!inside && <p className="text-xs text-muted-foreground">{t('editor.splitOutside')}</p>}
     </div>
   )
 }

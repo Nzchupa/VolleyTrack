@@ -72,6 +72,11 @@ sys.exit(0 if u.find_spec('torch') and u.find_spec('ultralytics') and u.find_spe
     log "Installing backend dependencies (uv sync --extra gpu --extra cloud) ..."
     uv sync --extra gpu --extra cloud || { err "uv sync failed."; exit 1; }
     echo "$want" > .venv/.vt-deps-hash
+    # `uv sync` removes the optional TensorRT; the app also works without it.
+    # DE: `uv sync` entfernt das optionale TensorRT; die App läuft auch ohne.
+    if [ -e "$REPO/data/tensorrt.enabled" ]; then
+      "$REPO/scripts/setup-tensorrt.sh" || err "TensorRT could not be installed; using PyTorch."
+    fi
   else
     log "Backend dependencies up to date."
   fi

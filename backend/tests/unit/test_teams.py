@@ -12,6 +12,7 @@ from volleytrack.cv.teams import (
     assign_teams_by_side,
     delta_e_2000,
     hex_to_lab,
+    near_team_of,
     net_sides,
 )
 
@@ -138,3 +139,10 @@ def test_net_only_track_takes_the_side_of_its_neighbour() -> None:
     assert sides["far"] is False
     assert sides["net"] is False
     assert sides["near"] is True  # no neighbour → median of its points
+
+
+def test_near_team_from_known_teams() -> None:
+    near = {"1": True, "2": True, "3": False, "4": False}
+    assert near_team_of(near, {"1": "b", "2": "b", "3": "a"}, ("a", "b")) == "b"
+    assert near_team_of(near, {"1": "a", "2": "a", "3": "a"}, ("a", "b")) == "a"
+    assert near_team_of(near, {"1": "x"}, ("a", "b")) is None

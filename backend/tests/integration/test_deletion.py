@@ -167,16 +167,35 @@ def test_delete_player_unassigns_tracks(api, sample_video) -> None:
 def test_delete_media_keeps_stats_and_cancels_open_jobs(api, sample_video) -> None:
     client, session, storage = api.client, api.session, api.storage
     seed = _seed(api, sample_video)
+    crop = storage.path_for(f"{seed.video.storage_dir}/thumbs/1_m_0.jpg")
+    crop.parent.mkdir(parents=True, exist_ok=True)
+    crop.write_bytes(b"player")
 
     response = client.delete(f"/api/videos/{seed.video_id}/media")
     assert response.status_code == 200
     assert response.json()["media_deleted"] is True
 
     assert not storage.exists(f"{seed.video.storage_dir}/proxy.mp4")
+    assert not crop.parent.exists()
     assert storage.exists(f"{seed.video.storage_dir}/tracks_raw.parquet")
     statuses = {j["status"] for j in client.get("/api/jobs").json()}
     assert statuses == {"cancelled"}
     assert _count(session, m.Track) == 1
+
+
+def test_job_list_names_event_and_video(api, sample_video, monkeypatch) -> None:
+    seed = _seed(api, sample_video)
+    listed = api.client.get("/api/jobs").json()
+    # The socket opens its own sessions, on the test database here.
+    # DE: Der Socket öffnet eigene Sitzungen, hier auf der Testdatenbank.
+    factory = sessionmaker(bind=api.session.get_bind())
+    monkeypatch.setattr("volleytrack.api.jobs.get_session_factory", lambda: factory)
+    with api.client.websocket_connect("/api/ws/jobs") as socket:
+        pushed = socket.receive_json()
+    for jobs in (listed, pushed):
+        assert {(j["event_id"], j["event_title"], j["video_name"]) for j in jobs} == {
+            (seed.event_id, "E", "s.mp4")
+        }
 
 
 def test_remove_jobs_from_queue(api, sample_video) -> None:
