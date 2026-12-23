@@ -527,3 +527,24 @@ the effect of the change, not the accuracy of a real match.
 - Open a match with two sets in one file, press "Так, позначити" at the suggested side switch, wait for
   the queue: the numbers and teams of set 2 are right, and each heatmap stays on one half.
 - Drag the end of a rally, then "Гравці" → that rally: time and distance change at once.
+
+## End-to-end tests 2026-12-23
+
+- `backend/tests/e2e`: a match with two sets in two files is drawn, uploaded, calibrated and processed
+  over the API and the worker loop. 14 tests compare the result with the drawing: rallies, servers,
+  points, positions, distances, sets, rotations, heatmap, Excel, comparison, corrections and undo,
+  processing again, power cut, clicked players, MP4 of a rally, deleting media and events, the
+  preset «Економний», a training.
+- Run: `uv run pytest -m e2e` (about 2–3 minutes, no GPU). `uv run pytest` stays fast; CI runs both.
+
+### Bug found and fixed
+- Seen from a high camera (stand), an attack to the far side turns the ball upwards in the picture
+  like a bounce. The app took it for the landing, 3 m behind the court, and gave the point to the
+  wrong team as "auto". Now a landing "out" followed by one "in" within 1.5 s counts as a touch in
+  the air (`_floor_bounce` in `cv/ball.py`). Existing videos: "Обробити", or any correction that
+  recomputes the statistics.
+
+### Limits
+- The figures are rectangles and the detector never misses a visible one: the tests check the
+  logic between the steps, not how well YOLO sees real players.
+- The frontend is not part of these tests.

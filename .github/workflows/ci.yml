@@ -33,6 +33,27 @@ jobs:
         working-directory: backend
         run: uv run pytest
 
+  # The whole path on a drawn match (no GPU, no real video), next to the fast tests.
+  # DE: Der ganze Weg an einem gezeichneten Spiel, parallel zu den schnellen Tests.
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install backend dependencies
+        working-directory: backend
+        run: uv sync --locked --extra cloud
+      - name: Pytest (e2e)
+        working-directory: backend
+        run: uv run pytest -m e2e --durations=10
+
   frontend:
     runs-on: ubuntu-latest
     steps:

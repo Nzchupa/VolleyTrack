@@ -138,6 +138,23 @@ def test_rally_hint_winner_for_ball_in_and_out() -> None:
     assert hint["winner_team_id"] == "team-b"
 
 
+def test_attack_in_the_air_is_not_the_landing() -> None:
+    # A high camera: the set falls towards the attacker, the attack flies up in the picture
+    # to the far side. The touch projects behind the court (20 m), the landing is at 16 m.
+    # DE: Hohe Kamera: der Angriff fliegt im Bild nach oben. Der Kontakt liegt projiziert
+    # hinter dem Feld (20 m), der Aufprall bei 16 m.
+    heights = [1000 - 12 * abs(f - 50) for f in range(20, 58)]  # touch at frame 50, y = 1000
+    heights += [904 - 26 * k for k in range(1, 7)] + [748 + 13 * k for k in range(1, 5)]
+    heights += [800 - 9 * k for k in range(1, 12)]  # landing at frame 67, y = 800
+    ball = _ball_rows([(20 + k, 225.0, float(y)) for k, y in enumerate(heights)])
+    assert [b["frame_idx"] for b in find_bounces(ball, FPS)] == [50, 67]
+    hint = rally_hint(
+        20, 75, ball, fps=FPS, homography=_top_down_homography(), sides={"a": 0, "b": 1}
+    )
+    assert hint is not None
+    assert (hint["end_frame"], hint["landing"], hint["winner_team_id"]) == (67, "in", "a")
+
+
 def test_rally_hint_without_bounce_or_ball() -> None:
     falling = _ball_rows([(f, 225.0, _flight(f)[1]) for f in range(0, 50)])
     hint = rally_hint(0, 50, falling, fps=FPS, homography=_top_down_homography())

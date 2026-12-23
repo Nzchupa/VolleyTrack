@@ -656,6 +656,9 @@ class RallyHintParams:
     min_coverage: float = 0.3  # below this share of frames the ball says nothing
     in_margin_m: float = 0.2  # landing within this of a line counts as "in"
     out_margin_m: float = 0.5  # landing beyond this outside counts as "out"
+    # A bounce "out" followed by one "in" within this time was a touch in the air.
+    # DE: Ein Aufprall „aus“ mit einem „im Feld“ so kurz danach war ein Kontakt in der Luft.
+    air_touch_s: float = 1.5
 
 
 def find_bounces(points: list[dict], fps: float) -> list[dict]:
@@ -752,7 +755,7 @@ def rally_hint(
     bounces = [b for b in find_bounces(window, fps) if int(b["frame_idx"]) >= search_from]
     if landing_frame is not None:
         bounces = [b for b in window if int(b["frame_idx"]) == landing_frame]
-    bounce = bounces[0] if bounces else None
+    bounce = _floor_bounce(bounces, homography, fps, params)
     landing = bounce or window[-1]
     hint: dict = {
         "start_frame": int(window[0]["frame_idx"]),
@@ -784,6 +787,36 @@ def rally_hint(
         if len(winners) == 1:
             hint["winner_team_id"] = winners[0]
     return hint
+
+
+def _floor_bounce(
+    bounces: list[dict], homography: Court | None, fps: float, params: RallyHintParams
+) -> dict | None:
+    """The first bounce that can be on the floor.
+
+    From a high camera an attack towards the far side turns the falling set upwards in the
+    picture, exactly like a bounce. The ball is 3 m up then and projects metres behind its
+    real place, usually off the court, while a ball that is out does not land in right after.
+    DE: Der erste Aufprall, der am Boden sein kann. Von hoher Kamera dreht ein Angriff zur
+    fernen Seite den fallenden Ball im Bild nach oben, genau wie ein Aufprall. Er ist dann 3 m
+    hoch und liegt projiziert Meter zu weit hinten, meist im Aus; ein Ball im Aus kommt aber
+    nicht gleich danach im Feld auf.
+    """
+    if homography is None or len(bounces) < 2:
+        return bounces[0] if bounces else None
+    status = [
+        _court_status(*_floor_contact(homography, float(b["x_px"]), float(b["y_px"])), params)
+        for b in bounces
+    ]
+    reach = round(params.air_touch_s * fps)
+    for k, bounce in enumerate(bounces):
+        soon_in = any(
+            later == "in" and int(b["frame_idx"]) - int(bounce["frame_idx"]) <= reach
+            for b, later in zip(bounces[k + 1 :], status[k + 1 :], strict=True)
+        )
+        if status[k] != "out" or not soon_in:
+            return bounce
+    return bounces[-1]
 
 
 def _floor_contact(homography: Court, x_px: float, y_px: float) -> tuple[float, float]:
