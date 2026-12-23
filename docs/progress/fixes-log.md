@@ -650,3 +650,31 @@ the effect of the change, not the accuracy of a real match.
 
 ### How to verify
 - `uv run pytest -m e2e -k "without_the_video or cancelled_ball"`
+
+## Players keep their slot and number after an occlusion 2026-12-23
+
+- Cause: when two players cross, ByteTrack often goes on with the wrong one inside the same track. Slots were
+  joined by time and place only and could not see that.
+- After tracking, the people are now looked at about 4 times a second (SPEC §5.5a, D52): a track is cut where the
+  person changes, slots are joined by looks and jersey number, and a number read surely enough is filled in by
+  itself. A number the owner types or clicks always wins.
+- Measured on 5 clips of 45 to 60 s from two matches (the owner's gym and a public match), labelled by hand by
+  Claude: share of looks at a player that end up in the right slot. The first four clips were used while choosing
+  the settings, the last one only at the end.
+
+| Clip | near team before → after | far team before → after | near team: shown number right / wrong |
+|---|---|---|---|
+| public match 1 | 62 → 92 % | 34 → 56 % | 92 / 2 % |
+| public match 2 | 47 → 97 % | not labelled | 98 / 1 % |
+| gym 1 | 81 → 96 % | 66 → 57 % | 96 / 1 % |
+| gym 2 | 65 → 86 % | 47 → 73 % | 81 / 8 % |
+| gym 3 (check) | 86 → 92 % | 36 → 59 % | 94 / 1 % |
+
+- Limits: the far team stays weak (small, behind the net, chest numbers hard to read; worse than before on one
+  clip). Long videos were only simulated. The extra time on the owner's laptop is not measured.
+- First run downloads 105 MB into `data/models`. `PLAYER_LOOKS=false` in `.env` switches the step off.
+
+### How to verify
+- Open a processed match, press "Обробити" again, then look at the overlay: numbers appear by themselves and stay
+  with the player after two players cross. The queue shows "recognising players" and then "… mix-ups cut".
+- `uv run pytest tests/unit/test_recognise.py`

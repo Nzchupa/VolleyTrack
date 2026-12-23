@@ -25,6 +25,7 @@ from volleytrack.core.storage import Storage, write_text_atomic
 from volleytrack.cv import ball as ball_cv
 from volleytrack.cv import drawn_match
 from volleytrack.cv.anchors import MATCH_WINDOW_S, Anchor, match_anchors_to_tracks
+from volleytrack.cv.appearance import TrackLook
 from volleytrack.cv.camera_motion import (
     CAMERA_MOTION_VERSION,
     CameraMotionSegment,
@@ -56,19 +57,20 @@ from volleytrack.cv.geometry import (
     far_court_crop,
     visible_polygon,
 )
+from volleytrack.cv.identity import make_tracklets
 from volleytrack.cv.ingest import extract_thumb, ffprobe, transcode_proxy
 from volleytrack.cv.postprocess import (
     apply_edits,
     compute_positions,
     estimated_boxes,
     fill_identity_gaps,
-    filter_tracks,
     foot_points,
     write_estimated_boxes,
     write_positions,
 )
 from volleytrack.cv.rallies import Rally as CvRally
 from volleytrack.cv.rallies import activity_signal, base_track_no, detect_rallies, serving_teams
+from volleytrack.cv.recognise import people_of, sides_by_look
 from volleytrack.cv.reel import ClipOverlay, ReelClip, render_reel
 from volleytrack.cv.rows import Rows
 from volleytrack.cv.schedule import idle_stride_for
@@ -99,6 +101,7 @@ from volleytrack.services import anchors as anchors_service
 from volleytrack.services import demo as demo_service
 from volleytrack.services import identities as identities_service
 from volleytrack.services import jobs as jobs_service
+from volleytrack.services import looks as looks_service
 from volleytrack.services import rallies as rallies_service
 from volleytrack.services import track_edits as track_edits_service
 from volleytrack.services import tracks as tracks_service
@@ -659,7 +662,16 @@ class LocalGPUProcessor:
                 if preset.eco
                 else 0,
                 anchors=anchors,
-                progress_callback=self._stage_progress(db, job, "tracking", 0.0, 0.95),
+                progress_callback=self._stage_progress(db, job, "tracking", 0.0, 0.3),
+            )
+            calibration = db.scalar(select(Calibration).where(Calibration.video_id == video.id))
+            looks, cuts = looks_service.look_at_people(
+                self.storage,
+                video,
+                new_path,
+                court_map(calibration, video) if calibration else None,
+                stop=JobCancelled,
+                progress=self._stage_progress(db, job, "recognising players", 0.3, 0.95),
             )
         except BaseException:
             new_path.unlink(missing_ok=True)
@@ -669,12 +681,16 @@ class LocalGPUProcessor:
             old, new = read_track_table(tracks_path), read_track_table(new_path)
             if old.same_as(new):
                 new_path.unlink()
+                looks_service.save_looks(self.storage, video, looks)
                 job.stage = "tracks unchanged"
                 return
             kept, total = track_edits_service.carry_over(db, video, old, new)
             if total:
                 note = f", {kept}/{total} edits kept"
+        if cuts:
+            note = f", {cuts} mix-ups cut{note}"
         new_path.replace(tracks_path)
+        looks_service.save_looks(self.storage, video, looks)
         # Slots belong to the old numbers until postprocess stitches new ones.
         # DE: Slots gehören zu den alten Nummern, bis das Postprocessing neue bildet.
         self._path(video, identities_service.IDENTITIES_FILE).unlink(missing_ok=True)
@@ -709,8 +725,9 @@ class LocalGPUProcessor:
         # sehen.
         edits = track_edits_service.non_undone_edits(db, video.id)
         state = replay(edits)
-        filtered = filter_tracks(
-            state.renumbered(rows), homography=homography, fps=fps, force_keep=state.kept
+        looks = looks_service.track_looks(self.storage, video, state)
+        filtered = looks_service.filter_with_looks(
+            state.renumbered(rows), homography, fps, state.kept, looks
         )
         deleted = [no for no, hidden in state.hidden.items() if hidden]
         kept_rows = filtered.kept_rows
@@ -734,6 +751,7 @@ class LocalGPUProcessor:
             homography,
             calibration.near_side_team_id,
             self._stage_progress(db, job, "team colours", 0.55, 0.98),
+            looks=looks,
         )
         # Stitch tracklets into stable player slots (needs the team of each track).
         # DE: Tracklets zu stabilen Spieler-Slots verbinden (braucht das Team je Track).
@@ -766,7 +784,7 @@ class LocalGPUProcessor:
         # DE: Commit statt Flush: ein offener Schreibvorgang sperrt die Datenbank für die
         # API, solange die folgenden Schritte rechnen.
         db.commit()
-        identities_service.compute_identities(
+        _, read_numbers = identities_service.compute_identities(
             db,
             video,
             self.storage,
@@ -780,11 +798,14 @@ class LocalGPUProcessor:
                 for key, no in matches.items()
             },
             side_switches=video.side_switches,
+            looks=looks,
         )
         # With the owner's slot edits on top (the numbers follow the edited slots).
         # DE: Mit den Slot-Edits des Besitzers (Nummern folgen den bearbeiteten Slots).
         identities = identities_service.load_identities(db, self.storage, video)
-        anchors_service.resolve_player_numbers(db, video, anchors, matches, identities)
+        anchors_service.resolve_player_numbers(
+            db, video, anchors, matches, identities, read_numbers
+        )
         db.commit()
 
         # Bridge longer gaps of one player with an estimate (flagged, not in top speed).
@@ -898,6 +919,7 @@ class LocalGPUProcessor:
         homography: Court,
         near_team_id: str | None,
         progress: Callable[[int, int], None] | None = None,
+        looks: dict[int, TrackLook] | None = None,
     ) -> None:
         """Team per kept track: side of the net, checked by jersey colour (SPEC §5.6).
 
@@ -940,6 +962,19 @@ class LocalGPUProcessor:
             for track_id, track_rows in by_track.items()
         }
         track_near = net_sides(court_paths)
+        if looks:
+            xy = {int(no): (path[1], path[2]) for no, path in court_paths.items()}
+            tracklets = make_tracklets(
+                {int(no): track_rows for no, track_rows in by_track.items()},
+                xy,
+                dict.fromkeys(xy),
+            )
+            near = sides_by_look(
+                people_of(tracklets, looks),
+                {int(no): is_near for no, is_near in track_near.items()},
+                {no: ys for no, (_, ys) in xy.items()},
+            )
+            track_near = {str(no): is_near for no, is_near in near.items()}
         track_colors = self._track_colors(video, by_track, progress)
         team_a, team_b = (
             {
