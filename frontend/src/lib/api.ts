@@ -290,6 +290,36 @@ export const settingsApi = {
     request<Record<string, unknown>>('/settings', { method: 'PUT', body: JSON.stringify(values) }),
 }
 
+export interface Backup {
+  id: string
+  created_at: string
+  /** `before_restore`: saved by the app itself just before a restore. */
+  reason: 'manual' | 'before_restore'
+  events: number
+  videos: number
+  teams: number
+  size_bytes: number
+}
+
+export const backupsApi = {
+  list: () => request<Backup[]>('/backups'),
+  create: () => request<Backup>('/backups', { method: 'POST' }),
+  upload: async (file: File): Promise<Backup> => {
+    const form = new FormData()
+    form.append('file', file)
+    // Without `request`: the browser itself must set the multipart header.
+    const response = await send('/backups/upload', { method: 'POST', body: form })
+    if (!response.ok) {
+      throw apiError(response.status, await response.text())
+    }
+    return response.json() as Promise<Backup>
+  },
+  restore: (id: string) =>
+    request<{ saved_as: string }>(`/backups/${id}/restore`, { method: 'POST' }),
+  remove: (id: string) => request<void>(`/backups/${id}`, { method: 'DELETE' }),
+  downloadUrl: (id: string) => `${BASE}/backups/${id}/download`,
+}
+
 export interface CalibrationQuality {
   // Valid for straightened pixels: use projectPoint() with the lens.
   homography: number[][]

@@ -548,3 +548,21 @@ the effect of the change, not the accuracy of a real match.
 - The figures are rectangles and the detector never misses a visible one: the tests check the
   logic between the steps, not how well YOLO sees real players.
 - The frontend is not part of these tests.
+
+## Backup and restore 2026-12-23
+
+- "Налаштування" → "Резервні копії": make a copy, restore, download, add from a file, delete (D47,
+  SPEC §5.13). A restore saves the present state first, so it can be undone.
+- 5 end-to-end tests (`tests/e2e/test_backup.py`) and a frontend test; checked in the browser at 375,
+  768 and 1280 px in both themes.
+
+### Limits
+- A backup lies on the same disk: download important ones and keep them elsewhere.
+- Videos and raw detections are not included. On another computer the statistics are there, the
+  videos are not.
+- Files of videos added after the backup stay on disk after a restore, but the app no longer lists them.
+- Backups are made by hand; there is no automatic daily one.
+
+### How to verify
+- Make a copy, rename a team, press "Відновити": the old name is back and a second copy
+  "Автоматична, перед відновленням" is in the list.

@@ -85,6 +85,7 @@ parent's owner). See CLAUDE.md §5.
 ```
 data/
 ├─ app.db
+├─ backups/{backup_id}.zip                  backups (§5.13)
 ├─ models/                                    downloaded weights (gitignored)
 ├─ samples/                                   owner's test videos (gitignored)
 └─ users/{user_id}/events/{event_id}/videos/{video_id}/
@@ -504,6 +505,17 @@ A worker job (`jobs.kind = "export"`) renders one video with the overlay burned 
 - "Clear finished" in the queue keeps finished exports (they are the download list); removing an
   export job deletes its file.
 
+### 5.13 Backup and restore (D47)
+- One zip per backup in `data/backups/`: a consistent snapshot of `app.db`, the derived per-video files
+  (top-level Parquet and JSON, `thumb.jpg`) and `manifest.json`. No videos, no raw detections, no exports.
+- Restore replaces the present data of the whole app. First the backup is unpacked, checked and, if it
+  comes from an older version, migrated on a copy; one from a newer version is refused. Then the present
+  state is saved as a backup of its own (`before_restore`, the last 3 are kept), then the data is swapped.
+- Restore is refused while any job is queued or running; making a backup only while tracks or
+  statistics are being written.
+- A restored video whose files are gone is marked `media_deleted`: statistics without playback.
+- Backups hold the data of all users, so only an admin may use them.
+
 ## 6. API (FastAPI, prefix `/api`, JSON, all owner-scoped)
 
 ```
@@ -563,6 +575,12 @@ GET    /players/{id}/stats                   ?event_ids=
 GET    /compare                              ?team_id=&event_ids=
 
 GET/PUT /settings
+
+GET/POST /backups                            list / make one (§5.13, admin only)
+POST   /backups/upload                       add a backup file to the list
+GET    /backups/{id}/download                zip
+POST   /backups/{id}/restore                 -> {saved_as}: backup of the state before
+DELETE /backups/{id}
 ```
 
 Bad input is answered with 4xx, never 500: 422 for values that cannot be right (jersey number outside
@@ -655,6 +673,7 @@ Jobs list: video, kind, preset, status, progress bar with stage text and ETA, ca
 ### 9.8 Налаштування
 Theme, default preset, include unreliable segments, advanced thresholds (collapsed), storage usage per
 event with "Видалити медіа" shortcuts, data folder path (read-only), app version.
+"Резервні копії" (§5.13): make, restore, download, add from file, delete.
 
 ## 10. Non-functional
 

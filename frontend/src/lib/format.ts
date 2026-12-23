@@ -29,6 +29,13 @@ export function formatDate(iso: string): string {
   return clockDate.format(new Date(`${iso}T00:00:00Z`))
 }
 
+const localMoment = new Intl.DateTimeFormat(LOCALE, { dateStyle: 'medium', timeStyle: 'short' })
+
+/** A UTC timestamp as date and time of this computer: 23 груд. 2026 р., 14:05. */
+export function formatDateTime(iso: string): string {
+  return localMoment.format(new Date(iso))
+}
+
 /** m:ss for a time in seconds, h:mm:ss from an hour on. */
 export function formatClock(seconds: number): string {
   const total = Math.max(0, Math.floor(seconds))

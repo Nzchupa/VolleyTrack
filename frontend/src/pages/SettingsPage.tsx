@@ -6,6 +6,7 @@ import { ErrorState } from '@/components/ErrorState'
 import { useTheme } from '@/app/theme'
 import { Label } from '@/components/ui/label'
 import { Select } from '@/components/ui/select'
+import { BackupsPanel } from '@/features/backups/BackupsPanel'
 import { settingsApi, storageApi } from '@/lib/api'
 import { formatBytes } from '@/lib/format'
 
@@ -65,6 +66,8 @@ export default function SettingsPage() {
           )}
         </div>
       </div>
+
+      <BackupsPanel />
 
       <div className="mt-8">
         <h2 className="text-lg font-semibold">{t('settings.storage')}</h2>

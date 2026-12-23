@@ -162,6 +162,10 @@ within ~±50 %.
 **Accept:** on the owner's laptop `eco` needs clearly less time and energy than `accurate` on the same
 clip and finds nearly all of its players; every rally of the clip still has its ball.
 
+### E — End-to-end tests and backup (added by the owner, 2026-12-23, D46, D47)
+- [x] End-to-end tests of the whole path on a drawn match (`uv run pytest -m e2e`, own CI job).
+- [x] Backup and restore from the settings; a restore saves the present state first (SPEC §5.13).
+
 ### M9 — Hardening and v1.0
 #### Part M9a — 2-hour run, error and empty states
 - [ ] Process a full 2-hour match end-to-end; fix memory/performance issues; record timings.
