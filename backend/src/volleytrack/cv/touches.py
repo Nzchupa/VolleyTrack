@@ -30,7 +30,7 @@ from volleytrack.cv.flight import (
 )
 from volleytrack.cv.geometry import COURT_LENGTH_M, COURT_WIDTH_M, NET_Y_M, Court, CourtMap
 from volleytrack.cv.keypoints import KP_MIN_CONF, NUM_KEYPOINTS, foot_points_px
-from volleytrack.cv.rules import Contact, Person, Reading, RuleParams, read_rally
+from volleytrack.cv.rules import Contact, Person, Reading, RuleParams, floor_reading, read_rally
 
 BALL_RADIUS_M = 0.105
 # Between the women's (2.24 m) and the men's net (2.43 m); the height is not asked for.
@@ -543,23 +543,29 @@ def _read_chain(
         for k in range(n):
             others = {node: spot for node, spot in floor.items() if node != k}
             free, _cost = fit(chain, others)
-            down, down_cost = fit(chain, others, [k])
-            v_out, v_in = _speeds(chain, down)
             turned = fit(_without(chain, k), {})[1] - cost if 0 < k < n - 1 else 0.0
             leaves = _speeds(chain, free)[0][k]
-            contacts.append(
-                Contact(
-                    t_s=float(chain.nodes[k]),
-                    place=free[k],
-                    people=around[k],
-                    floor_cost=down_cost - cost,
-                    held_y_m=float(held[k, 1]),
-                    speed_in=v_in[k],
-                    speed_out=v_out[k],
-                    leaves=leaves,
-                    weight=_clearness(turned, params),
+            # On the floor here; and maybe a second time at the next turn, as a dead ball does.
+            # DE: Hier am Boden; vielleicht bei der nächsten Wende noch einmal, wie ein toter Ball.
+            options = []
+            for down in ([k], [k, k + 1])[: 2 if k < n - 1 else 1]:
+                spots = {node: spot for node, spot in others.items() if node not in down}
+                places, down_cost = fit(chain, spots, down)
+                v_out, v_in = _speeds(chain, places)
+                options.append(
+                    Contact(
+                        t_s=float(chain.nodes[k]),
+                        place=free[k],
+                        people=around[k],
+                        floor_cost=down_cost - cost,
+                        held_y_m=float(held[k, 1]),
+                        speed_in=v_in[k],
+                        speed_out=v_out[k],
+                        leaves=leaves,
+                        weight=_clearness(turned, params),
+                    )
                 )
-            )
+            contacts.append(min(options, key=lambda c: floor_reading(c, params.rules)))
         reading = read_rally(contacts, params.rules)
         floor = {
             c.contact: (c.person.x_m, c.person.y_m) for c in reading.plays if c.person is not None

@@ -728,6 +728,7 @@ person), with the nine-frame ball network and the skeletons of `yolo11s-pose`:
 
 - Winner by the landing alone: known in 7 rallies, right in 4, wrong in 1, left open in 2. The check with the
   next serve could not be measured, the clips are too short.
+- On the drawn match with random noise and gaps (56 rallies) landing time and winner are right in 55.
 - Weak spots: a clear serve and the first three touches are mostly right; long rallies and a ball out of
   sight for more than 1.5 s are not.
 - Not measured: a whole match, the owner's laptop.
