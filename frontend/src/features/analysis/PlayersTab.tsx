@@ -8,7 +8,16 @@ import { EmptyState } from '@/components/EmptyState'
 import { ErrorState } from '@/components/ErrorState'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
-import { actionsApi, statsApi, videosApi, type PlayerActions, type PlayerStats } from '@/lib/api'
+import {
+  actionsApi,
+  measuresApi,
+  statsApi,
+  videosApi,
+  type Measured,
+  type PlayerActions,
+  type PlayerMeasures,
+  type PlayerStats,
+} from '@/lib/api'
 import { formatNumber } from '@/lib/format'
 import { useMediaQuery } from '@/lib/useMediaQuery'
 
@@ -35,11 +44,14 @@ interface PlayersTabProps {
   onPlayerChange: (key: string | null) => void
   /** Opens the videos of the event, where the missing step is done. */
   onOpenVideos: () => void
+  /** Opens a video at a time. */
+  onWatch: (videoId: string, time: number) => void
 }
 
 interface Row extends StatsRow {
   stats: PlayerStats
   actions: PlayerActions | null
+  measures?: PlayerMeasures
 }
 
 export function PlayersTab({
@@ -49,6 +61,7 @@ export function PlayersTab({
   playerKey,
   onPlayerChange,
   onOpenVideos,
+  onWatch,
 }: PlayersTabProps) {
   const { t } = useTranslation()
   const [showShort, setShowShort] = useState(false)
@@ -66,6 +79,14 @@ export function PlayersTab({
   const actions = useQuery({
     queryKey: ['event-actions', eventId, part],
     queryFn: () => actionsApi.event(eventId, scope),
+    placeholderData: keepPreviousData,
+  })
+  // Under the key of the stats, so that whatever changes those reloads this as well. Extra
+  // numbers: the table does not wait for them.
+  // DE: Unter dem Schlüssel der Statistik, damit alles, was sie ändert, auch dies neu lädt.
+  const measures = useQuery({
+    queryKey: ['event-stats', eventId, part, 'measures'],
+    queryFn: () => measuresApi.event(eventId, scope),
     placeholderData: keepPreviousData,
   })
   const videos = useQuery({ queryKey: ['videos', eventId], queryFn: () => videosApi.list(eventId) })
@@ -99,6 +120,7 @@ export function PlayersTab({
         (player.number != null &&
           tagged.find((row) => row.team_id === player.team_id && row.number === player.number)) ||
         null,
+      measures: measures.data?.players[player.key],
     }))
 
   if (all.length === 0 && part) {
@@ -139,6 +161,11 @@ export function PlayersTab({
     all.find((row) => row.key === playerKey) ?? (wide ? (first ?? rows[0]) : undefined)
 
   const whole = !scope.rally_id
+  /** The best of a player, marked as an estimate: "≈ 62". */
+  const estimate = (measured: Measured | null | undefined, unit: number) =>
+    measured
+      ? t('players.measures.value', { value: formatNumber(measured.moments[0].value * unit) })
+      : '—'
   const columns: StatsColumn<Row>[] = [
     {
       key: 'time',
@@ -161,7 +188,9 @@ export function PlayersTab({
       hint: t('profile.perMin'),
       value: ({ stats }) => stats.distance_per_min,
       render: ({ stats }) => formatNumber(stats.distance_per_min, 1),
-      from: 'sm',
+      // Makes room for jumps and serves; the player's card has it too.
+      // DE: Macht Platz für Sprünge und Aufschläge; die Spielerkarte zeigt es auch.
+      from: all.some(({ measures }) => measures) ? '2xl' : 'sm',
     },
     {
       key: 'speed',
@@ -177,6 +206,30 @@ export function PlayersTab({
       render: ({ stats }) => stats.sprints,
       from: '2xl',
     },
+    ...(all.some((row) => row.measures?.jumps)
+      ? ([
+          {
+            key: 'jump',
+            label: t('players.measures.jumpColumn'),
+            hint: t('players.measures.jumpHint'),
+            value: ({ measures }) => measures?.jumps?.moments[0].value ?? null,
+            render: ({ measures }) => estimate(measures?.jumps, 100),
+            from: 'sm',
+          },
+        ] satisfies StatsColumn<Row>[])
+      : []),
+    ...(all.some((row) => row.measures?.serves)
+      ? ([
+          {
+            key: 'serve',
+            label: t('players.measures.serveColumn'),
+            hint: t('players.measures.serveHint'),
+            value: ({ measures }) => measures?.serves?.moments[0].value ?? null,
+            render: ({ measures }) => estimate(measures?.serves, 3.6),
+            from: 'sm',
+          },
+        ] satisfies StatsColumn<Row>[])
+      : []),
     ...(tagged.length > 0
       ? ([
           {
@@ -214,6 +267,8 @@ export function PlayersTab({
       player={selected.stats}
       teamName={teams.find((team) => team.id === selected.teamId)?.name ?? t('players.noTeam')}
       actions={selected.actions}
+      measures={selected.measures}
+      onWatch={onWatch}
       ready={!stats.isPlaceholderData}
     />
   )
@@ -262,6 +317,9 @@ export function PlayersTab({
         </div>
         {wide && <Card className="self-start">{panel}</Card>}
       </div>
+      {(measures.data?.outdated.length ?? 0) > 0 && (
+        <p className="text-sm text-muted-foreground">{t('players.measures.outdated')}</p>
+      )}
     </div>
   )
 }

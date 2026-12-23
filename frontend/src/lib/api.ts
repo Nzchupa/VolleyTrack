@@ -773,6 +773,44 @@ export const shotsApi = {
     request<EventShots>(`/events/${eventId}/shots${scopeQuery(scope, '?')}`),
 }
 
+/** One estimate and where in the videos it was made; the error is one standard deviation. */
+export interface MeasuredMoment {
+  video_id: string
+  t_s: number
+  value: number
+  error: number
+}
+
+export interface Measured {
+  count: number
+  average: number
+  /** Best first. */
+  moments: MeasuredMoment[]
+}
+
+export interface PlayerMeasures {
+  key: string
+  team_id: string | null
+  number: number | null
+  label: string
+  /** Metres the hips rose above standing; null: no jump was measured. */
+  jumps: Measured | null
+  /** Metres per second at the hand. */
+  serves: Measured | null
+}
+
+export interface EventMeasures {
+  event_id: string
+  players: Record<string, PlayerMeasures>
+  /** Videos processed before jumps and serves were measured. */
+  outdated: string[]
+}
+
+export const measuresApi = {
+  event: (eventId: string, scope: StatsScope = {}) =>
+    request<EventMeasures>(`/events/${eventId}/measures${scopeQuery(scope, '?')}`),
+}
+
 /** A comment of the owner on a moment of a video. */
 export interface Note {
   id: string

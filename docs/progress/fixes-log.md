@@ -762,7 +762,7 @@ Measured:
 
 - On some clips a fifth to a third of the looks at far players had no slot: far behind the end line a few pixels
   at the feet are metres, and the play-area filter dropped them. Such a track now stays when it looks like the
-  players of one half (SPEC §5.6, D54). People beside the court who never step on it are still left out.
+  players of one half (SPEC §5.6, D56). People beside the court who never step on it are still left out.
 - A track that found no slot may now move others when everybody fits better that way (SPEC §5.6a).
 - A track is cut more readily where its position leaps and the look changes too. Cutting at every leap would be
   wrong: of 94 leaps on the labelled clips 72 were the same player with hidden feet. Looks at the wrong person
@@ -788,3 +788,25 @@ Measured:
 ### How to verify
 - "Обробити" again on a match, then watch far players waiting behind the end line: they keep slot and number.
 - `uv run pytest tests/unit/test_recognise.py`
+
+## Jump height and serve speed 2026-12-23
+
+- "Гравці" shows the best jump (cm) and the fastest serve (km/h) of every player; the player's card lists each
+  one with its error, and a click plays that moment. Both are marked "оцінка" (SPEC §5.7b, §5.8c, §5.9c, D55).
+- Built on action recognition (serve and server come from `touches.json`). No migration, no new package.
+- Checked on 10 clips of two matches (the owner's gym and a public match), skeletons at 15 pictures per second:
+  - 35 jumps found and looked at one by one: 33 were jumps (blocks, attacks, jump sets), 2 were small hops of
+    26 and 27 cm. The lower limit was then raised to 28 cm, which leaves one of them out. Heights 29–90 cm.
+    How many jumps were missed was not counted.
+  - Serve speed in 4 of 13 rallies: 45, 51, 64 and 65 km/h. In the others nobody was found hitting the ball, or
+    the rally was cut off before the serve.
+- Cost: about half a second per minute of video on two CPU cores.
+- **There is no reference measurement.** On simulated players and balls the height was within 9 cm and the speed
+  within 10 %. The error shown comes from the fit, not from a comparison with reality.
+- Limits: the far team is found less often, most of all with the light model; the height is the rise of the body,
+  not the reach; a poor calibration shifts every value of a video in the same direction.
+
+### How to verify
+- Open a processed match, "Обробити" again (older videos have no jumps), then "Гравці" and a player.
+- For a real check: measure one jump at a wall or one serve with a radar app and compare.
+- `uv run pytest tests/unit/test_jumps.py tests/unit/test_serve_speed.py tests/integration/test_measures.py`

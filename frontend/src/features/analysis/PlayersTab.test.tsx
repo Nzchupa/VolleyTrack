@@ -9,6 +9,7 @@ import {
   actionsApi,
   eventsApi,
   heatmapApi,
+  measuresApi,
   scoreApi,
   statsApi,
   teamsApi,
@@ -58,6 +59,27 @@ beforeEach(() => {
   })
   vi.spyOn(scoreApi, 'event').mockResolvedValue({ rallies: [], sets: [] } as unknown as EventScore)
   vi.spyOn(videosApi, 'list').mockResolvedValue([])
+  vi.spyOn(measuresApi, 'event').mockResolvedValue({
+    event_id: 'e',
+    players: {
+      'player:a:7': {
+        key: 'player:a:7',
+        team_id: 'a',
+        number: 7,
+        label: '№7',
+        jumps: {
+          count: 2,
+          average: 0.55,
+          moments: [
+            { video_id: 'v', t_s: 75.5, value: 0.624, error: 0.08 },
+            { video_id: 'v', t_s: 20, value: 0.476, error: 0.07 },
+          ],
+        },
+        serves: null,
+      },
+    },
+    outdated: ['old'],
+  })
   vi.spyOn(heatmapApi, 'get').mockResolvedValue({ heatmap: [[0]] })
   vi.spyOn(eventsApi, 'get').mockResolvedValue({ team_a_id: 'a', team_b_id: 'b' } as Event)
   vi.spyOn(teamsApi, 'list').mockResolvedValue([
@@ -65,6 +87,8 @@ beforeEach(() => {
     { id: 'b', name: 'Наші', color_primary: '#0000ff', is_mine: true },
   ] as Team[])
 })
+
+const watch = vi.fn()
 
 function Harness() {
   const [key, setKey] = useState<string | null>(null)
@@ -78,6 +102,7 @@ function Harness() {
           playerKey={key}
           onPlayerChange={setKey}
           onOpenVideos={() => {}}
+          onWatch={watch}
         />
       </MemoryRouter>
     </Providers>
@@ -114,4 +139,22 @@ it('opens movement, actions and zones of a player under the row, and closes them
   )
   fireEvent.click(screen.getByRole('button', { name: '№7' }))
   expect(screen.queryByRole('region', { name: '№7 · Гості' })).toBeNull()
+})
+
+it('shows jumps as estimates and opens the moment in the video', async () => {
+  render(<Harness />)
+  const column = await screen.findByRole('button', { name: 'Стрибок, см' })
+  // Nobody has a measured serve, so there is no column for it.
+  expect(screen.queryByRole('button', { name: 'Подача, км/год' })).toBeNull()
+  fireEvent.click(column)
+  expect(order()).toEqual(['№4', '№5', '№7', '№3'])
+  fireEvent.click(screen.getByRole('button', { name: '№7' }))
+  const card = within(screen.getByRole('region', { name: '№7 · Гості' }))
+  expect(card.getByText('≈ 62 см')).toBeVisible()
+  expect(card.getByText('± 8 см')).toBeVisible()
+  expect(card.getByText('оцінка')).toBeVisible()
+  expect(card.queryByText('Найшвидша подача')).toBeNull()
+  fireEvent.click(card.getByRole('button', { name: '62 см, дивитися з 1:14' }))
+  expect(watch).toHaveBeenCalledWith('v', 74)
+  expect(screen.getByText(/Обробити ще раз/)).toBeVisible()
 })

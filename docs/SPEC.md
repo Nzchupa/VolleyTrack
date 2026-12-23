@@ -103,6 +103,8 @@ data/
    ├─ ball_track.parquet                      derived: one ball per frame, smoothed
    ├─ ball_hints.json                         derived: per rally id, ball hint (§5.8)
    ├─ touches.json                            derived: per rally id, touches, ending, winner (§5.8b)
+   ├─ jumps.json                              derived: jumps with height (§5.7b)
+   ├─ serves.json                             derived: per rally id, speed of the serve (§5.8c)
    ├─ tracks_raw.parquet                      tracker output, immutable
    ├─ looks.parquet                           looks and numbers of the tracked people (§5.5a)
    ├─ team_colors.parquet                     per-track colour samples
@@ -284,7 +286,7 @@ follows boxes by overlap only, so at a crossing it often goes on with the wrong 
 3. A track is cut where the mean look before and after differs (6 samples each side: similarity
    < 0.42; 12 samples without the 2 next to the point: < 0.25), and at gaps > 1 s. Within 0.5 s of a
    leap on the floor (> 3.5 m, §5.7) these limits rise by 0.15; a leap alone never cuts, because it
-   is mostly the same player with hidden feet (D54). Two sure numbers
+   is mostly the same player with hidden feet (D56). Two sure numbers
    that contradict each other lower the bar, the same number raises it. No piece is shorter than
    4 looks. The first piece keeps its number.
 4. Result: `tracks_raw.parquet` with the pieces, and `looks.parquet` (look, clearness, number,
@@ -303,7 +305,7 @@ A help, not a condition: with `PLAYER_LOOKS=false`, no network for the first dow
   With looks (§5.5a) a track outside the play area stays, too, when it wears a player's look: mean
   similarity to the 3 most alike tracks of one half ≥ 0.6. Only people who were on the court, or
   who stand between the extended side lines: far behind the far end line a few pixels at the feet
-  are metres, so waiting players land there, while benches stand beside the court (D54).
+  are metres, so waiting players land there, while benches stand beside the court (D56).
 - Tracks whose median position is outside the sidelines within ±2 m of the net line are marked
   `hidden` (likely referees) — the user can restore them.
 - Jersey colour: for up to 30 sampled frames per track, crop the torso (shoulder–hip rectangle
@@ -429,6 +431,21 @@ Applied on read of raw tracks + `track_edits`:
 6. `visible` = position inside visible polygon and not in a `camera_motion` segment.
 Result: `positions.parquet`.
 
+### 5.7b Jump height (`cv/jumps.py`, D55), always an estimate
+- In the air only gravity moves the hips. A jump is a stretch of 0.36–0.95 s in which their height
+  above the floor follows a parabola with g = 9.81 m/s² (misfit ≤ 4.5 cm; the curvature found without
+  assuming g lies within 0.65–1.45 g) and the ankles leave the floor too.
+- **Height** = top of that parabola minus the height of the hips while the same person stands upright
+  (80th percentile within ± 6 s). This is the rise of the body, not the reach above the net.
+- Metres come from the camera of the calibration (`cv/flight.py`) and the place on the floor between
+  takeoff and landing; in the air the feet project metres too far away. The samples of all tracks of one
+  player slot are taken together. When only takeoff or only landing is seen, the other is taken to be at
+  the same place, with a larger error.
+- Kept: 0.28–1.15 m; lower ones are hops. Hips raised for more than 1.5 s are a wrong place or size, no jump. Not in `camera_motion` segments. No skeleton at hips and ankles
+  = no jump.
+- Error (one standard deviation) = upright height 4 cm, scale 4.5 % of the hip height, misfit, unseen end.
+- Written at the end of post-processing to `jumps.json`, an empty list when there is none.
+
 ### 5.6d Side switches inside a video (D45)
 - `videos.side_switches`: sorted frames from which the teams stand on swapped halves. Marked by the
   owner under the timeline; set breaks without a mark are suggested, never applied by themselves.
@@ -513,6 +530,15 @@ Runs in the stats step when the video has a calibration, a ball track and people
   and `winner_by`.
 - Limits: `docs/BALL.md` §4.
 
+### 5.8c Serve speed (`cv/serve_speed.py`, D55), always an estimate
+- The serve, the player who hit it and the next touch (or the landing) come from `touches.json` (§5.8b).
+- The sightings of the ball in between are fitted with a flight with gravity **and air drag**, held at the
+  start by where the server stood and at the end by the receiver or the landing. Speed = at the hand.
+- No speed when: nobody was seen hitting the ball, it was hit below 1 m, fewer than 6 sightings or 0.35 s
+  of flight, a poor fit, an error above 15 %, or a speed outside 7–38 m/s. A missing value is better than
+  a wrong one.
+- Written by the stats step to `serves.json`: rally id → frame, track, speed, error.
+
 ### 5.9 Statistics (definitions — use exactly these)
 All per final Player (team + number) and also per unassigned track. One sample per player and frame,
 also when several of their tracks overlap; max speed and sprints within unbroken stretches only.
@@ -570,6 +596,13 @@ also when several of their tracks overlap; max speed and sprints within unbroken
 ### 5.9b Notes (D49)
 - A note = moment and text (up to 500 characters) on a video. Rally of a note: as for tags (§5.9a), worked
   out on read. Notes hold no names: players are written by number (hint under the field).
+
+### 5.9c Jumps and serves per player
+- Worked out on read from `jumps.json` and `serves.json`: count, average and every moment, best first, for
+  the event, a set or a rally. Jumps count from 1 s before to 1 s after a rally; an event without rallies
+  counts all of them.
+- A serve or ace tagged by hand names the server of its rally, before the player found by the program.
+- `outdated` lists processed videos without these files: they need "Обробити" again.
 
 ### 5.9d Attack and serve map, reception quality
 Worked out on read from the merged actions of §5.9a and the `ending` in `touches.json`
@@ -729,6 +762,7 @@ GET    /videos/{id}/exports                  export jobs with options, progress 
 GET    /exports/{job_id}/download            finished MP4 (owner-checked)
 WS     /ws/jobs                              push {job_id, status, progress, stage}
 
+GET    /events/{id}/measures                 ?set_no=&rally_id= jumps and serves per player (§5.9c)
 GET    /videos/{id}/overlay?from_s=&to_s=    boxes (+ `ball`: [frame, x, y, interp]) for a time window (≤ 20 s)
 POST   /videos/{id}/ball                     enqueue ball → stats for a processed video
 GET    /videos/{id}/positions?from_s=&to_s=  metres for minimap
@@ -822,7 +856,9 @@ Tabs:
   rallies have no winner yet.
 - **Гравці** — players grouped by team, own team first; every column sorts (best first, reversed, by
   number). A player opens a card with movement, tagged actions, zone grid and heatmap: beside the table
-  from 1024 px, under the row below that.
+  from 1024 px, under the row below that. Best jump (cm) and fastest serve (km/h) are columns when there is
+  any; the card shows the best of each with its error, always marked "оцінка", and a click on one of the best three plays
+  the moment.
 - **Дії** — the same table with the tagged actions per player (§5.9a); a player opens their card. Two more
   views (§5.9d): **Карта атак і подач**, lines on the court by team, player and result with the share per
   zone, and **Якість прийому**, where the ball got to, with a table per player. A line or a row in the list

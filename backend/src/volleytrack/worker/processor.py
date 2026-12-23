@@ -10,7 +10,7 @@ import json
 import logging
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from functools import partial
 from pathlib import Path
 from typing import Protocol
@@ -51,14 +51,17 @@ from volleytrack.cv.eco import (
 )
 from volleytrack.cv.edits import replay
 from volleytrack.cv.export_video import ExportOptions, render_export
+from volleytrack.cv.flight import camera_from_court
 from volleytrack.cv.geometry import (
     Court,
+    CourtMap,
     court_volume_polygon,
     far_court_crop,
     visible_polygon,
 )
 from volleytrack.cv.identity import make_tracklets
 from volleytrack.cv.ingest import extract_thumb, ffprobe, transcode_proxy
+from volleytrack.cv.jumps import find_jumps
 from volleytrack.cv.postprocess import (
     apply_edits,
     compute_positions,
@@ -74,6 +77,7 @@ from volleytrack.cv.recognise import people_of, sides_by_look
 from volleytrack.cv.reel import ClipOverlay, ReelClip, render_reel
 from volleytrack.cv.rows import Rows
 from volleytrack.cv.schedule import idle_stride_for
+from volleytrack.cv.serve_speed import measure_serve
 from volleytrack.cv.sides import other_side, swapped, swapped_at, turn
 from volleytrack.cv.stats import compute_stats
 from volleytrack.cv.teams import (
@@ -103,6 +107,7 @@ from volleytrack.services import demo as demo_service
 from volleytrack.services import identities as identities_service
 from volleytrack.services import jobs as jobs_service
 from volleytrack.services import looks as looks_service
+from volleytrack.services import measures as measures_service
 from volleytrack.services import plays as plays_service
 from volleytrack.services import rallies as rallies_service
 from volleytrack.services import track_edits as track_edits_service
@@ -821,6 +826,7 @@ class LocalGPUProcessor:
             slot = identities.get(raw_no) if raw_no is not None else None
             if slot:
                 group_of[track_id] = f"slot:{slot}"
+        self._measure_jumps(video, edited, group_of, homography, fps, segments)
         estimates = fill_identity_gaps(positions, group_of, fps=fps, visible_polygon=polygon)
         write_positions(
             Rows.concat(
@@ -842,6 +848,71 @@ class LocalGPUProcessor:
         ball_dir = self._path(video, "ball_detections")
         if any(ball_dir.glob("part-*.parquet")) and not pass_interrupted(ball_dir):
             self._build_ball_track(db, video)
+
+    def _measure_jumps(
+        self,
+        video: Video,
+        rows: Rows,
+        person_of: dict[str, str],
+        court: CourtMap,
+        fps: float,
+        moving: list[CameraMotionSegment],
+    ) -> None:
+        """Write ``jumps.json``: every jump of every player (SPEC §5.7b).
+
+        Always written, so a video without the file is one processed before jumps existed.
+        DE: ``jumps.json`` schreiben. Immer, damit ein Video ohne die Datei als eines erkennbar
+        ist, das vor den Sprüngen verarbeitet wurde.
+        """
+        camera = (
+            camera_from_court(court, video.width, video.height)
+            if video.width and video.height
+            else None
+        )
+        found = (
+            find_jumps(rows, court, camera, fps=fps, person_of=person_of)
+            if camera is not None
+            else []
+        )
+        kept = [
+            asdict(jump)
+            for jump in found
+            if not any(m.frame_start <= jump.frame_idx <= m.frame_end for m in moving)
+        ]
+        write_text_atomic(self._path(video, measures_service.JUMPS_FILE), json.dumps(kept))
+
+    def _measure_serves(
+        self, video: Video, plays: dict[str, dict], ball: list[dict], court: CourtMap | None
+    ) -> None:
+        """Write ``serves.json``: per rally id the serve and its speed (SPEC §5.8c).
+
+        DE: ``serves.json`` schreiben: je Ballwechsel-ID der Aufschlag und sein Tempo.
+        """
+        fps = video.fps or 25.0
+        serves: dict[str, dict] = {}
+        camera = (
+            camera_from_court(court, video.width, video.height)
+            if court is not None and plays and video.width and video.height
+            else None
+        )
+        if camera is not None:
+            seen = [point for point in ball if not point["interpolated"]]
+            times_s = np.array([point["frame_idx"] for point in seen], dtype=np.float64) / fps
+            pixels = np.array([(p["x_px"], p["y_px"]) for p in seen]).reshape(-1, 2)
+            for rally_id, play in plays.items():
+                measured = measure_serve(
+                    play, times_s, pixels, court, camera, fps=fps, width_px=float(video.width)
+                )
+                if measured is None:
+                    continue
+                serve, speed = measured
+                serves[rally_id] = {
+                    "frame_idx": serve["frame"],
+                    "track_id": str(serve["track_no"]),
+                    "speed_mps": speed.speed_mps,
+                    "error_mps": speed.error_mps,
+                }
+        write_text_atomic(self._path(video, measures_service.SERVES_FILE), json.dumps(serves))
 
     def _detect_camera_motion(
         self,
@@ -1215,6 +1286,7 @@ class LocalGPUProcessor:
         _reach_landings(stored, plays, video.fps or 25.0)
         write_text_atomic(self._path(video, "ball_hints.json"), json.dumps(hints, indent=2))
         write_text_atomic(self._path(video, plays_service.TOUCHES_FILE), json.dumps(plays))
+        self._measure_serves(video, plays, ball, homography)
         for rally in stored:
             # A sure ball hint (bounce seen) fills the point winner as 'auto'; a winner the
             # owner entered by hand is never replaced (SPEC §5.8a).
