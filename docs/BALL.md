@@ -29,6 +29,14 @@ proposed, so a ball that none of them saw is missing from the count, which flatt
 from the same two matches as the training clips, so another hall can be worse. Speed on the laptop GPU
 is not measured yet; on a CPU one frame takes about 15 ms instead of about 2 s.
 
+Other halls, checked afterwards (same thresholds, trajectory right / wrong):
+
+- A 33 s demo clip of the network's author, a third hall: 50 of 50, the ball itself found in 47 (published
+  network 49, YOLO 13). The author may have trained on this hall.
+- Trained on one of our two halls only and tested on the other: owner's hall 92 / 7 → 94 / 11 of 108, league
+  match 68 / 8 → 73 / 3 of 81. Training on one hall hardly changes another, for better or worse; footage
+  of more halls is needed to say more.
+
 ## 2. Check it on your own video
 
 Press **Знайти м'яч** on an already processed video. The queue then shows something like
