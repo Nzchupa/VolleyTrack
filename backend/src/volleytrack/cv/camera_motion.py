@@ -16,7 +16,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from volleytrack.cv.geometry import project_points
+from volleytrack.cv.geometry import Court, CourtMap
 
 _ORB_FEATURES = 2000
 # Raise when the check changes, so stored results are computed again.
@@ -82,15 +82,13 @@ def compute_shift_px(
     return _shift_px_from_ref(keypoints, descriptors, sample_image)
 
 
-def _court_interior_mask(homography: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
+def _court_interior_mask(homography: Court, shape: tuple[int, int]) -> np.ndarray:
     """Binary mask hiding the court interior (255 = keep, 0 = ignore) so ORB uses the
     background outside the court.
     DE: Binärmaske, die das Spielfeldinnere ausblendet, damit ORB den Hintergrund nutzt.
     """
     mask = np.full(shape[:2], 255, dtype=np.uint8)
-    corners = project_points(
-        np.linalg.inv(homography), [(0.0, 0.0), (9.0, 0.0), (9.0, 18.0), (0.0, 18.0)]
-    )
+    corners = CourtMap.of(homography).to_image([(0.0, 0.0), (9.0, 0.0), (9.0, 18.0), (0.0, 18.0)])
     cv2.fillConvexPoly(mask, corners.astype(np.int32), 0)
     return mask
 
@@ -100,7 +98,7 @@ def detect_camera_motion(
     *,
     fps: float,
     calibration_frame_idx: int,
-    homography: np.ndarray,
+    homography: Court,
     sample_interval_s: float = 2.0,
     threshold_px: float = 6.0,
     min_consecutive: int = 2,

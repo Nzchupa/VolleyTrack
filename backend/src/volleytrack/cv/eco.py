@@ -34,6 +34,7 @@ from volleytrack.cv.detect import (
     detect_streams,
 )
 from volleytrack.cv.engines import accelerated
+from volleytrack.cv.geometry import Court, CourtMap
 from volleytrack.cv.ingest import ffprobe
 from volleytrack.cv.schedule import FrameSchedule, idle_stride_for
 
@@ -128,7 +129,7 @@ def run_eco(
     *,
     person: PersonSpec | None,
     ball: BallSpec | None,
-    homography: np.ndarray | None,
+    homography: Court | None,
     keep: list[tuple[int, int]] | None = None,
     options: EcoOptions | None = None,
     report: Report | None = None,
@@ -179,11 +180,14 @@ def run_eco(
     search_s = 0.0
     if searched:
         assert homography is not None
+        court = CourtMap.of(homography)
         sample_stride = max(1, round(meta.fps / play_cv.PLAY_SAMPLES_PER_S))
         # The file size stands for the video: the proxy is made anew only with a new video.
         # DE: Die Dateigröße steht für das Video.
         key = _digest(
-            [play_cv.PLAY_VERSION, sample_stride, src.stat().st_size, np.round(homography, 9)]
+            [play_cv.PLAY_VERSION, sample_stride, src.stat().st_size]
+            + [np.round(court.homography, 9)]
+            + ([round(court.lens.strength, 6)] if court.lens else [])
         )
         found = _load_play(out_dir / PLAY_FILE, key)
         if found is None:

@@ -24,7 +24,7 @@ from scipy.optimize import linear_sum_assignment
 from scipy.signal import savgol_filter
 
 from volleytrack.cv.detect import Detections
-from volleytrack.cv.geometry import COURT_LENGTH_M, COURT_WIDTH_M, NET_Y_M, project_points
+from volleytrack.cv.geometry import COURT_LENGTH_M, COURT_WIDTH_M, NET_Y_M, Court, CourtMap
 from volleytrack.cv.rows import Rows, write_parquet
 
 # COCO class id of "sports ball" in the stock YOLO weights.
@@ -723,7 +723,7 @@ def rally_hint(
     ball: list[dict],
     *,
     fps: float,
-    homography: np.ndarray | None,
+    homography: Court | None,
     sides: dict[str, int] | None = None,
     params: RallyHintParams | None = None,
     landing_frame: int | None = None,
@@ -786,7 +786,7 @@ def rally_hint(
     return hint
 
 
-def _floor_contact(homography: np.ndarray, x_px: float, y_px: float) -> tuple[float, float]:
+def _floor_contact(homography: Court, x_px: float, y_px: float) -> tuple[float, float]:
     """Court position where a ball lying at this picture point touches the floor.
 
     The tracked point is the ball's centre, a radius above the floor. Seen from a low
@@ -794,17 +794,17 @@ def _floor_contact(homography: np.ndarray, x_px: float, y_px: float) -> tuple[fl
     DE: Feldposition, an der ein Ball an diesem Bildpunkt den Boden berührt. Verfolgt wird
     der Mittelpunkt, einen Radius über dem Boden; bei flacher Kamera läge er zu weit hinten.
     """
-    x_m, y_m = project_points(homography, [[x_px, y_px]])[0]
+    court = CourtMap.of(homography)
+    x_m, y_m = court.to_court([[x_px, y_px]])[0]
     # Pixels per metre across and along the view: their ratio is the sine of the camera's
     # downward angle, 1 straight from above, where the centre hides the contact point.
     # DE: Pixel je Meter quer und längs zur Sicht: ihr Verhältnis ist der Sinus des Winkels.
-    to_image = np.linalg.inv(homography)
-    here = project_points(to_image, [[x_m, y_m], [x_m + 0.1, y_m], [x_m, y_m + 0.1]])
+    here = court.to_image([[x_m, y_m], [x_m + 0.1, y_m], [x_m, y_m + 0.1]])
     across, along = np.linalg.svd((here[1:] - here[0]) / 0.1, compute_uv=False)
     if not np.isfinite(across) or across <= 0:
         return float(x_m), float(y_m)
     drop_px = BALL_RADIUS_M * across * float(np.sqrt(max(0.0, 1.0 - (along / across) ** 2)))
-    x_m, y_m = project_points(homography, [[x_px, y_px + drop_px]])[0]
+    x_m, y_m = court.to_court([[x_px, y_px + drop_px]])[0]
     return float(x_m), float(y_m)
 
 

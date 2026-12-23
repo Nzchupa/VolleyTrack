@@ -138,9 +138,32 @@ class CalibrationPreviewRequest(BaseModel):
     height: int = Field(gt=0)
 
 
-class CalibrationPreviewResponse(BaseModel):
+class LensOut(BaseModel):
+    strength: float
+    width: float
+    height: float
+
+
+class PointErrorOut(BaseModel):
+    error_cm: float
+    # False: the click is far from where the other points put it and was left out.
+    # DE: False: der Klick passt nicht zu den anderen Punkten und wurde weggelassen.
+    used: bool
+
+
+class CalibrationQuality(BaseModel):
+    # Valid for straightened pixels: apply ``lens`` first.
+    # DE: Gilt für entzerrte Pixel: zuerst ``lens`` anwenden.
     homography: list[list[float]]
+    lens: LensOut | None
     reprojection_error_px: float
+    # Expected position error on the floor; None with 4 points (nothing to check against).
+    # DE: Erwarteter Positionsfehler am Boden; None bei 4 Punkten.
+    error_cm: float | None
+    point_errors: dict[str, PointErrorOut]
+
+
+class CalibrationPreviewResponse(CalibrationQuality):
     visible_polygon: list[list[float]]
     lines: list[list[list[float]]]
 
@@ -153,14 +176,10 @@ class CalibrationSaveRequest(BaseModel):
     near_side_team_id: str | None = None
 
 
-class CalibrationOut(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
+class CalibrationOut(CalibrationQuality):
     video_id: str
     frame_idx: int
     points: dict
-    homography: list
-    reprojection_error_px: float
     visible_polygon: list
     near_side_team_id: str | None
 

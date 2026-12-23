@@ -47,7 +47,12 @@ from volleytrack.cv.eco import (
 )
 from volleytrack.cv.edits import replay
 from volleytrack.cv.export_video import ExportOptions, render_export
-from volleytrack.cv.geometry import court_volume_polygon, far_court_crop, visible_polygon
+from volleytrack.cv.geometry import (
+    Court,
+    court_volume_polygon,
+    far_court_crop,
+    visible_polygon,
+)
 from volleytrack.cv.ingest import extract_thumb, ffprobe, transcode_proxy
 from volleytrack.cv.postprocess import (
     apply_edits,
@@ -91,6 +96,7 @@ from volleytrack.services import rallies as rallies_service
 from volleytrack.services import track_edits as track_edits_service
 from volleytrack.services import tracks as tracks_service
 from volleytrack.services import video_export as video_export_service
+from volleytrack.services.calibration import court_map
 from volleytrack.services.videos import original_key
 
 logger = logging.getLogger("volleytrack.worker")
@@ -301,7 +307,7 @@ class LocalGPUProcessor:
         if calibration is None:
             return None
         meta = ffprobe(self._path(video, "proxy.mp4"))
-        return far_court_crop(np.array(calibration.homography), meta.width, meta.height)
+        return far_court_crop(court_map(calibration, video), meta.width, meta.height)
 
     def _detect_plan(self, db: Session, video: Video, preset: str) -> DetectPlan:
         """Model, sizes and far-half crop of a person pass (shared by local and cloud).
@@ -413,7 +419,7 @@ class LocalGPUProcessor:
             and BallSpec(
                 model=ball.model, class_id=ball.class_id, imgsz=ball.imgsz, label=ball.preset_label
             ),
-            homography=np.array(calibration.homography) if search and calibration else None,
+            homography=court_map(calibration, video) if search and calibration else None,
             keep=keep,
             options=eco_options(self.storage),
             report=report,
@@ -575,7 +581,7 @@ class LocalGPUProcessor:
         if calibration is not None and video.width and video.height:
             # Stored size, not ffprobe: the proxy may be deleted while statistics stay.
             # DE: Gespeicherte Größe statt ffprobe: der Proxy kann schon gelöscht sein.
-            roi = court_volume_polygon(np.array(calibration.homography), video.width, video.height)
+            roi = court_volume_polygon(court_map(calibration, video), video.width, video.height)
         track = ball_cv.build_ball_track(
             ball_cv.read_candidates(candidates_dir),
             fps=video.fps or 25.0,
@@ -658,7 +664,7 @@ class LocalGPUProcessor:
         calibration = db.scalar(select(Calibration).where(Calibration.video_id == video.id))
         if calibration is None:
             raise ValueError("video is not calibrated")
-        homography = np.array(calibration.homography)
+        homography = court_map(calibration, video)
         # Recompute from H rather than trust the stored polygon: calibrations saved before
         # the horizon fix hold a polygon off the court (all stats zero).
         # DE: Aus H neu berechnen statt dem gespeicherten Polygon zu trauen: vor dem
@@ -793,7 +799,8 @@ class LocalGPUProcessor:
         # reuse the last result so an edit does not rescan the whole video.
         # DE: Kamerabewegung hängt nur von Proxy und Kalibrierung ab, nicht von Edits:
         # letztes Ergebnis wiederverwenden, damit ein Edit nicht das ganze Video neu scannt.
-        key = _cache_key(CAMERA_MOTION_VERSION, calibration.frame_idx, calibration.homography, fps)
+        court = court_map(calibration, video)
+        key = _cache_key(CAMERA_MOTION_VERSION, calibration.frame_idx, court.key(), fps)
         cached = self._cache_get(video, "camera_motion", key)
         if cached is not None:
             if progress:
@@ -803,7 +810,7 @@ class LocalGPUProcessor:
             self._path(video, "proxy.mp4"),
             fps=fps,
             calibration_frame_idx=calibration.frame_idx,
-            homography=np.array(calibration.homography),
+            homography=court,
             progress_callback=progress,
         )
         self._cache_put(
@@ -849,7 +856,7 @@ class LocalGPUProcessor:
         db: Session,
         video: Video,
         rows: Rows,
-        homography: np.ndarray,
+        homography: Court,
         near_team_id: str | None,
         progress: Callable[[int, int], None] | None = None,
     ) -> None:
@@ -1006,7 +1013,7 @@ class LocalGPUProcessor:
         auto = [] if is_training else detect_rallies(activity_signal(positions, fps=fps), fps=fps)
         ball = ball_cv.read_ball_track(self._path(video, "ball_track.parquet"))
         calibration = db.scalar(select(Calibration).where(Calibration.video_id == video.id))
-        homography = np.array(calibration.homography) if calibration else None
+        homography = court_map(calibration, video) if calibration else None
         # Ball moves auto rally bounds to the serve toss and the landing (SPEC §5.8).
         # DE: Der Ball verschiebt Auto-Grenzen auf Aufwurf und Aufprall (SPEC §5.8).
         landings: dict[int, int] = {}

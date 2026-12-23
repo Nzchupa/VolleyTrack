@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from volleytrack.api import schemas
 from volleytrack.core.auth import get_current_user
 from volleytrack.core.storage import Storage, get_storage
-from volleytrack.db.models import User
+from volleytrack.db.models import Calibration, User
 from volleytrack.db.repositories import videos as videos_repo
 from volleytrack.db.session import get_db
 from volleytrack.services import calibration as calibration_service
@@ -25,12 +25,18 @@ CurrentUser = Annotated[User, Depends(get_current_user)]
 StorageDep = Annotated[Storage, Depends(get_storage)]
 
 
+def _out(db: Session, user: User, calibration: Calibration) -> dict:
+    video = videos_repo.get_video(db, user.id, calibration.video_id)
+    assert video is not None  # the service has just checked the owner
+    return calibration_service.describe(calibration, video)
+
+
 @router.get("/videos/{video_id}/calibration", response_model=schemas.CalibrationOut)
 def get_calibration(video_id: str, db: Db, user: CurrentUser):
     calibration = calibration_service.get_calibration(db, user, video_id)
     if calibration is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "calibration not found")
-    return calibration
+    return _out(db, user, calibration)
 
 
 @router.put("/videos/{video_id}/calibration", response_model=schemas.CalibrationOut)
@@ -57,7 +63,7 @@ def save_calibration(
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
     if calibration is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "video not found")
-    return calibration
+    return _out(db, user, calibration)
 
 
 @router.post(
@@ -93,4 +99,4 @@ def copy_calibration(
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     if calibration is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "video not found")
-    return calibration
+    return _out(db, user, calibration)

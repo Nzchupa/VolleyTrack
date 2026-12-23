@@ -17,11 +17,12 @@ from volleytrack.cv.detect import DEFAULT_PRESET, PRESETS, UltralyticsDetector, 
 from volleytrack.cv.edits import replay
 from volleytrack.cv.geometry import (
     COURT_POINTS,
-    estimate_homography,
-    reprojection_error_px,
+    CourtMap,
+    fit_court,
     visible_polygon,
 )
 from volleytrack.cv.ingest import ffprobe, transcode_proxy
+from volleytrack.cv.lens import Lens
 from volleytrack.cv.postprocess import (
     apply_edits,
     compute_positions,
@@ -139,21 +140,25 @@ def calibrate(
     names = list(points)
     image = np.float32([points[name] for name in names])
     court = np.float32([COURT_POINTS[name] for name in names])
-    homography = estimate_homography(image, court)
-    error = reprojection_error_px(homography, image, court)
-    polygon = visible_polygon(homography, width, height).tolist()
+    fit = fit_court(image, court, width=width, height=height)
+    lens = fit.court.lens
+    polygon = visible_polygon(fit.court, width, height).tolist()
     output.write_text(
         json.dumps(
             {
-                "homography": homography.tolist(),
-                "reprojection_error_px": error,
+                "homography": fit.court.homography.tolist(),
+                "lens_strength": lens.strength if lens else None,
+                "reprojection_error_px": fit.error_px,
                 "visible_polygon": polygon,
                 "width": width,
                 "height": height,
             }
         )
     )
-    typer.echo(f"calibration -> {output} (reprojection error {error:.2f} px)")
+    floor = "unknown with 4 points" if fit.error_m is None else f"{100 * fit.error_m:.0f} cm"
+    typer.echo(
+        f"calibration -> {output} (reprojection error {fit.error_px:.2f} px, on the floor {floor})"
+    )
 
 
 @app.command()
@@ -166,7 +171,11 @@ def postprocess(
 ) -> None:
     """Filter tracks, apply edits and compute positions → positions.parquet (SPEC §5.7)."""
     calibration = json.loads(calibration_path.read_text())
-    homography = np.array(calibration["homography"])
+    strength = calibration.get("lens_strength")
+    homography = CourtMap(
+        np.array(calibration["homography"]),
+        None if strength is None else Lens(strength, calibration["width"], calibration["height"]),
+    )
     polygon = np.array(calibration["visible_polygon"], dtype=np.float32)
 
     rows = Rows.read(tracks_path)

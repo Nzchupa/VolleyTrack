@@ -13,13 +13,13 @@ from __future__ import annotations
 
 from collections import defaultdict
 
-import numpy as np
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from volleytrack.core.storage import Storage
 from volleytrack.cv.anchors import court_xy, lineup_zones, side_of
 from volleytrack.cv.edits import replay
+from volleytrack.cv.geometry import Court
 from volleytrack.cv.lineup import match_slots_to_zones
 from volleytrack.db.models import (
     Calibration,
@@ -35,6 +35,7 @@ from volleytrack.db.models import (
 from volleytrack.db.repositories import teams as teams_repo
 from volleytrack.db.repositories import videos as videos_repo
 from volleytrack.services import track_edits as track_edits_service
+from volleytrack.services.calibration import court_map
 
 MAX_ANCHORS_PER_FRAME = 16
 
@@ -70,7 +71,7 @@ def list_anchors(db: Session, user: User, video_id: str) -> list[dict] | None:
     if video is None:
         return None
     calibration = _calibration(db, video_id)
-    homography = np.array(calibration.homography) if calibration else None
+    homography = court_map(calibration, video) if calibration else None
     anchors = db.scalars(
         select(PlayerAnchor)
         .where(PlayerAnchor.video_id == video_id, PlayerAnchor.owner_id == user.id)
@@ -86,7 +87,7 @@ def list_anchors(db: Session, user: User, video_id: str) -> list[dict] | None:
     return [{**_out(anchor, homography), "zone": zones.get(anchor.id)} for anchor in anchors]
 
 
-def _out(anchor: PlayerAnchor, homography: np.ndarray | None) -> dict:
+def _out(anchor: PlayerAnchor, homography: Court | None) -> dict:
     x_m = y_m = None
     if homography is not None:
         x_m, y_m = court_xy(homography, anchor.x_px, anchor.y_px)
@@ -130,7 +131,7 @@ def save_anchors(
         raise ValueError("calibrate the court first")
     if len(anchors) > MAX_ANCHORS_PER_FRAME:
         raise ValueError(f"at most {MAX_ANCHORS_PER_FRAME} players per frame")
-    homography = np.array(calibration.homography)
+    homography = court_map(calibration, video)
     by_side = side_teams(db, video)
     event_teams = {t for t in _event_teams(db, video) if t}
 
@@ -208,7 +209,7 @@ def delete_anchors(db: Session, user: User, storage: Storage, video_id: str, fra
     return result.rowcount
 
 
-def anchor_zones(anchors: list[PlayerAnchor], homography: np.ndarray) -> dict[str, int]:
+def anchor_zones(anchors: list[PlayerAnchor], homography: Court) -> dict[str, int]:
     """Anchor id → zone 1–6 for the non-libero anchors of each team/side.
 
     DE: Anker-ID → Zone 1–6 für die Nicht-Libero-Anker je Team/Seite.
@@ -232,7 +233,7 @@ def _derive_lineups(
     video: Video,
     frame_idx: int,
     anchors: list[PlayerAnchor],
-    homography: np.ndarray,
+    homography: Court,
 ) -> None:
     """Write the starting lineup of each team from its numbered clicks (zones by position).
 

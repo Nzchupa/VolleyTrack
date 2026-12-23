@@ -36,6 +36,7 @@ from volleytrack.cv.ingest import ffprobe
 from volleytrack.cv.rows import Rows
 from volleytrack.db.models import Calibration, Job, Video
 from volleytrack.db.session import get_session_factory
+from volleytrack.services.calibration import court_map
 from volleytrack.worker.processor import LocalGPUProcessor, eco_options
 
 MATCH_MINUTES = 90
@@ -108,7 +109,7 @@ def run_preset(
                     person.model_label,
                 ),
                 ball=BallSpec(ball.model, ball.class_id, ball.imgsz, ball.preset_label),
-                homography=np.array(calibration.homography),
+                homography=court_map(calibration, video),
                 options=eco_options(processor.storage),
                 report=lambda stage, _f: typer.echo(f"\r  {stage:<60}", nl=False),
             )

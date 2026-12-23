@@ -22,7 +22,7 @@ import pyarrow.parquet as pq
 from scipy.signal import savgol_filter
 
 from volleytrack.cv.edits import replay
-from volleytrack.cv.geometry import project_points
+from volleytrack.cv.geometry import Court, CourtMap
 from volleytrack.cv.keypoints import foot_point, foot_points_px, seated_votes
 from volleytrack.cv.rows import Rows, write_parquet
 
@@ -71,7 +71,7 @@ ESTIMATE_VELOCITY_WINDOW_S = 0.4
 ESTIMATE_MAX_SPEED_MPS = 6.0
 
 
-def foot_points(rows: Rows | list[dict], homography: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def foot_points(rows: Rows | list[dict], homography: Court) -> tuple[np.ndarray, np.ndarray]:
     """Project each player's ground point (mid-ankles, else box bottom) to metres (x_m, y_m).
 
     DE: Bodenpunkt jedes Spielers (Knöchelmitte, sonst Box-Unterkante) in Meter projizieren.
@@ -79,7 +79,7 @@ def foot_points(rows: Rows | list[dict], homography: np.ndarray) -> tuple[np.nda
     rows = Rows.of(rows)
     boxes = np.column_stack([rows.column(name) for name in ("x1", "y1", "x2", "y2")])
     kp = rows.column("kp") if "kp" in rows else None
-    projected = project_points(homography, foot_points_px(boxes.astype(np.float64), kp))
+    projected = CourtMap.of(homography).to_court(foot_points_px(boxes.astype(np.float64), kp))
     return projected[:, 0], projected[:, 1]
 
 
@@ -97,7 +97,7 @@ class FilterResult:
 def filter_tracks(
     rows: Rows | list[dict],
     *,
-    homography: np.ndarray,
+    homography: Court,
     fps: float,
     min_duration_s: float = 1.0,
     min_in_play_ratio: float = 0.7,
@@ -215,7 +215,7 @@ def _visible_points(xs: np.ndarray, ys: np.ndarray, polygon: np.ndarray) -> np.n
 def compute_positions(
     rows: Rows | list[dict],
     *,
-    homography: np.ndarray,
+    homography: Court,
     visible_polygon: np.ndarray,
     fps: float,
     camera_motion_segments: list | None = None,
@@ -378,7 +378,7 @@ def fill_identity_gaps(
 
 
 def estimated_boxes(
-    estimates: list[dict], rows: Rows | list[dict], homography: np.ndarray
+    estimates: list[dict], rows: Rows | list[dict], homography: Court
 ) -> list[dict]:
     """Pixel boxes for estimated positions: the last seen box and pose, moved along.
 
@@ -391,7 +391,7 @@ def estimated_boxes(
     """
     if not estimates:
         return []
-    inverse = np.linalg.inv(homography)
+    court = CourtMap.of(homography)
     by_track = {
         track_id: track_rows.sorted_by("frame_idx")
         for track_id, track_rows in Rows.of(rows).groups("track_id").items()
@@ -399,7 +399,7 @@ def estimated_boxes(
     frames_of = {tid: track_rows.column("frame_idx") for tid, track_rows in by_track.items()}
 
     def metre_px(x_m: float, y_m: float) -> float:
-        pts = project_points(inverse, [[x_m - 0.5, y_m], [x_m + 0.5, y_m]])
+        pts = court.to_image([[x_m - 0.5, y_m], [x_m + 0.5, y_m]])
         return float(np.hypot(*(pts[1] - pts[0])))
 
     out: list[dict] = []
@@ -410,8 +410,8 @@ def estimated_boxes(
         idx = int(np.searchsorted(frames_of[est["track_id"]], int(est["frame_idx"]))) - 1
         base = track_rows[max(idx, 0)]
         bx, by = foot_point(base)
-        base_m = project_points(homography, [[bx, by]])[0]
-        tx, ty = project_points(inverse, [[est["x_m"], est["y_m"]]])[0]
+        base_m = court.to_court([[bx, by]])[0]
+        tx, ty = court.to_image([[est["x_m"], est["y_m"]]])[0]
         ref = metre_px(float(base_m[0]), float(base_m[1]))
         scale = metre_px(float(est["x_m"]), float(est["y_m"])) / ref if ref > 0 else 1.0
         scale = min(max(scale, 0.5), 2.0)

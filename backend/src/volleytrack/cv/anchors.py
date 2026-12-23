@@ -22,7 +22,7 @@ from dataclasses import dataclass
 import numpy as np
 from scipy.optimize import linear_sum_assignment
 
-from volleytrack.cv.geometry import NET_Y_M, project_points
+from volleytrack.cv.geometry import NET_Y_M, Court, CourtMap
 from volleytrack.cv.keypoints import foot_point
 from volleytrack.cv.lineup import match_slots_to_zones
 from volleytrack.cv.rows import Rows
@@ -53,12 +53,12 @@ class Anchor:
     y_px: float
 
 
-def court_xy(homography: np.ndarray, x_px: float, y_px: float) -> tuple[float, float]:
+def court_xy(homography: Court, x_px: float, y_px: float) -> tuple[float, float]:
     """Court metres of a clicked foot point.
 
     DE: Feldposition (Meter) eines angeklickten Fußpunkts.
     """
-    point = project_points(homography, [[x_px, y_px]])[0]
+    point = CourtMap.of(homography).to_court([[x_px, y_px]])[0]
     return float(point[0]), float(point[1])
 
 

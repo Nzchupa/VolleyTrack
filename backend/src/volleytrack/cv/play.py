@@ -22,6 +22,8 @@ from volleytrack.cv.ball import BallTrackParams, candidate_points
 from volleytrack.cv.geometry import (
     COURT_WIDTH_M,
     NET_Y_M,
+    Court,
+    CourtMap,
     court_volume_polygon,
     project_points,
 )
@@ -52,17 +54,18 @@ def _height_sign(homography: np.ndarray) -> float:
     return 1.0 if homography[2] @ np.array([centre[0], centre[1], 1.0]) >= 0 else -1.0
 
 
-def above_horizon(homography: np.ndarray, points_px: np.ndarray) -> np.ndarray:
+def above_horizon(homography: Court, points_px: np.ndarray) -> np.ndarray:
     """Mask of image points above the floor's horizon, i.e. higher than the camera.
 
     DE: Maske der Bildpunkte über dem Horizont des Bodens, also höher als die Kamera.
     """
-    points = np.asarray(points_px, dtype=np.float64).reshape(-1, 2)
-    w = np.column_stack([points, np.ones(len(points))]) @ homography[2]
-    return w * _height_sign(homography) < 0
+    court = CourtMap.of(homography)
+    points = court.straighten(points_px)
+    w = np.column_stack([points, np.ones(len(points))]) @ court.homography[2]
+    return w * _height_sign(court.homography) < 0
 
 
-def camera_height_m(homography: np.ndarray) -> float | None:
+def camera_height_m(homography: Court) -> float | None:
     """Height of the camera above the floor; None when it looks (almost) straight down.
 
     The horizon crosses everything at camera height, so it is the distance between the court
@@ -70,6 +73,9 @@ def camera_height_m(homography: np.ndarray) -> float | None:
     DE: Kamerahöhe über dem Boden; None beim Blick (fast) senkrecht nach unten. Der Horizont
     liegt überall auf Kamerahöhe.
     """
+    # Without the lens: only distances near the court centre are compared.
+    # DE: Ohne Linse: verglichen werden nur Abstände nahe der Feldmitte.
+    homography = CourtMap.of(homography).homography
     inverse = np.linalg.inv(homography)
     middle = (COURT_WIDTH_M / 2, NET_Y_M)
     centre, right, back = project_points(
@@ -85,7 +91,7 @@ def camera_height_m(homography: np.ndarray) -> float | None:
 
 
 def can_search_play(
-    homography: np.ndarray, width_px: int, height_px: int, params: PlayParams | None = None
+    homography: Court, width_px: int, height_px: int, params: PlayParams | None = None
 ) -> bool:
     """Whether a ball in play shows above the horizon from this camera.
 
@@ -105,7 +111,7 @@ def can_search_play(
 def find_play(
     candidates: Rows,
     *,
-    homography: np.ndarray,
+    homography: Court,
     width_px: int,
     height_px: int,
     fps: float,

@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 
 from volleytrack.core.storage import Storage, write_text_atomic
 from volleytrack.cv.edits import replay
-from volleytrack.cv.geometry import NET_Y_M
+from volleytrack.cv.geometry import NET_Y_M, Court
 from volleytrack.cv.identity import (
     TEAM_CAPACITY,
     make_tracklets,
@@ -57,7 +57,7 @@ def compute_identities(
     video: Video,
     storage: Storage,
     rows: Rows,
-    homography: np.ndarray,
+    homography: Court,
     *,
     pins: dict[int, str] | None = None,
     pin_sides: dict[int, str] | None = None,
