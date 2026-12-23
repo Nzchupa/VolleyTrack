@@ -346,6 +346,21 @@ def played_actions(
     return Played(teams, videos, actions, rally_of, by_rally)
 
 
+def winning_hits(played: Played) -> dict[str, Action]:
+    """Rally id → the hit that won it: an ace always, others where the winner is known.
+
+    DE: Ballwechsel-ID → der Punktschlag: ein Ass immer, andere nur bei bekanntem Gewinner.
+    """
+    hits = {}
+    for rally_id, mine in played.by_rally.items():
+        winner = played.rallies[rally_id]["point_team_id"]
+        hit = next((a for a in mine if a.kind == "ace"), None)
+        hit = hit or (winning_hit(mine, winner) if winner else None)
+        if hit is not None:
+            hits[rally_id] = hit
+    return hits
+
+
 def event_actions(
     db: Session,
     user: User,

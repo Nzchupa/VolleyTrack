@@ -689,6 +689,19 @@ For the coach, at most two A4 pages, printable on one sheet.
 - Not cut from videos whose media was deleted. A finished video stays until it, or the video of its first
   clip (or that one's media), is deleted.
 
+### 5.12b What the program suggests for that video (D58)
+- **Best rallies** (5, 10 or 20; of both teams or only the points of one). Points: length (1 per 5 s above
+  5 s, up to 3), digs (0.6 each, up to 2.4), attacks after the first (0.4 each, up to 2), the hit that won
+  (ace, block 2; attack, tip 1.5), end of a set 2, or at most one point apart with at most five to go 1. Found
+  actions count by their confidence. Reasons are named: long (from 12 s), defence (from 2 digs), winning hit,
+  end of the set, close score. Rallies without a video file are not suggested.
+- **Actions of a player**, a whole team or without a number: attacks with tips, serves, receptions, sets,
+  digs, blocks or all; optionally only those that won the point. A clip runs from 4 s before to 3 s after the
+  touch; an action that the clip before shows, or that follows within 1 s, prolongs that clip. The caption adds
+  action, number, team and "очко". An action of a rally chosen as a whole brings no clip of its own.
+- Everything suggested is ticked and can be unticked. Nothing is stored; tags, points and numbers corrected
+  later change the suggestion at once.
+
 ### 5.13 Backup and restore (D47)
 - One zip per backup in `data/backups/`: a consistent snapshot of `app.db`, the derived per-video files
   (top-level Parquet and JSON, `thumb.jpg`) and `manifest.json`. No videos, no raw detections, no exports.
@@ -724,7 +737,8 @@ GET/PATCH/DELETE  /events/{id}
 GET               /events/{id}/stats         ?include_unreliable=false
 GET               /events/{id}/score         derived score per rally and set (§5.8a)
 GET               /events/{id}/notes         notes of all videos with their rally (§5.9b)
-GET/POST          /events/{id}/reels         {rally_ids, note_ids, captions, overlay, …} (§5.12a)
+GET/POST          /events/{id}/reels         {rally_ids, note_ids, action_ids, captions, overlay, …} (§5.12a)
+GET               /events/{id}/highlights    rated rallies with reasons, all actions (§5.12b)
 GET               /teams/{id}/numbers/{n}/profile   one player over all events (§5.10a)
 GET               /events/{id}/shots         ?set_no=&rally_id=  shots and rated receptions with their places (§5.9d)
 GET               /events/{id}/actions       ?set_no=&rally_id=  actions per player (§5.9a), `auto` = found ones
@@ -869,8 +883,9 @@ Tabs:
   key; per-rally scrubber.
 - **Розіграші** — list of all the event's rallies in video order, under a heading per set (no., start, duration, serving team,
   score, point winner buttons) with the set score above; click → mini-court replay.
-- **Нарізка** — rallies and notes with checkboxes (all, with notes), look of the video, "Зібрати відео",
-  finished videos to download (§5.12a).
+- **Нарізка** — "Найкращі розіграші" (opens first), "Дії гравця" or "Вибрати самому" (rallies and notes):
+  a list with checkboxes, look of the video, "Зібрати відео", finished videos to download (§5.12a, 5.12b).
+  The player's card in "Гравці" leads to the clips of that player.
 
 ### 9.3 Калібрування
 Left: video frame (choose frame via slider), zoom/pan, click to place a point, then pick its name from
