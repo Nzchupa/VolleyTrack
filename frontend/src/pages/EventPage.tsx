@@ -297,9 +297,13 @@ function VideoTab({ eventId }: { eventId: string }) {
           <option value="fast">{t('preset.fast')}</option>
           <option value="balanced">{t('preset.balanced')}</option>
           <option value="accurate">{t('preset.accurate')}</option>
+          <option value="eco">{t('preset.eco')}</option>
           <option value="cloud">{t('preset.cloud')}</option>
         </Select>
       </div>
+      {preset === 'eco' && (
+        <p className="max-w-2xl text-sm text-muted-foreground">{t('event.ecoHint')}</p>
+      )}
 
       <CloudConfirmDialog
         videoId={cloudAsk?.id ?? null}

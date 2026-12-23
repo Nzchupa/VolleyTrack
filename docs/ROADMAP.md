@@ -154,6 +154,14 @@ ends get a landing side.
 local run, more far-side players found, and the cost shown before the start matches Modal's bill
 within ~±50 %.
 
+### D — Preset «Економний» (added by the owner, 2026-12-23, D41)
+- [x] Play search, thinned breaks, one pass for players and ball, tracking through thinned breaks.
+- [x] Optional TensorRT engines with fallback, NVDEC, pauses when the GPU is hot.
+- [x] Preset in the UI; benchmark command.
+- [ ] Owner: run the benchmark on the RTX 4050 and record time, temperature and energy here.
+**Accept:** on the owner's laptop `eco` needs clearly less time and energy than `accurate` on the same
+clip and finds nearly all of its players; every rally of the clip still has its ball.
+
 ### M9 — Hardening and v1.0
 #### Part M9a — 2-hour run, error and empty states
 - [ ] Process a full 2-hour match end-to-end; fix memory/performance issues; record timings.

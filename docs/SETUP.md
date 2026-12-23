@@ -132,3 +132,22 @@ Windows (наприклад `C:\Users\<ти>\VolleyTrack\`) і зроби ярл
 
 Під капотом обидва файли викликають `scripts/windows/vt-wsl.sh`, його можна запускати
 й напряму в Ubuntu: `bash scripts/windows/vt-wsl.sh setup|api|worker|frontend|wait|stop`.
+
+## 7. Пресет «Економний» і замір швидкості
+
+Пресет працює одразу. TensorRT може його пришвидшити, але ставиться окремо (кілька ГБ на диску):
+```bash
+cd ~/projects/volleytrack
+./scripts/setup-tensorrt.sh            # прибрати: ./scripts/setup-tensorrt.sh --remove
+```
+Під час першої обробки моделі збираються під твою карту, це кілька хвилин на кожну. Далі вони
+беруться з `data/models/engines`. Якщо щось не вийде, обробка піде на звичайному PyTorch.
+
+Порівняти «Точний» і «Економний» на хвилині свого відкаліброваного відео (додаток тим часом нічого
+не має обробляти; результати в ньому не зміняться):
+```bash
+cd ~/projects/volleytrack/backend
+uv run --no-sync python -m volleytrack.worker.benchmark --seconds 60 --start 60
+```
+`--no-sync` потрібен, бо звичайний `uv run` може прибрати додаткові пакети.
+`--video назва` вибирає інше відео. Температуру, з якої карта відпочиває, змінює `GPU_PAUSE_C` у `.env`.

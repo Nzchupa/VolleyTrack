@@ -128,7 +128,7 @@ def far_crop_imgsz(
     return max(FAR_CROP_IMGSZ_RANGE[0], min(max_size, size))
 
 
-def _iou(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+def box_iou(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     """IoU of every box in ``a`` (N, ≥4) with every box in ``b`` (M, ≥4) → (N, M)."""
     x1 = np.maximum(a[:, None, 0], b[None, :, 0])
     y1 = np.maximum(a[:, None, 1], b[None, :, 1])
@@ -203,7 +203,7 @@ class CropDetector:
             return full
         keep_full = np.ones(len(full.boxes), dtype=bool)
         if len(full.boxes):
-            keep_full = _iou(full.boxes, boxes).max(axis=1) < self._iou
+            keep_full = box_iou(full.boxes, boxes).max(axis=1) < self._iou
         merged_boxes = np.concatenate([full.boxes[keep_full], boxes]).astype(np.float32)
         if not keep_full.any():
             merged_kps = kps  # an empty full-frame result carries no keypoint array

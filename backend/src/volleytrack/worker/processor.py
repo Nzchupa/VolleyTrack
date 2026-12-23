@@ -37,7 +37,14 @@ from volleytrack.cv.detect import (
     detect_video,
     far_crop_imgsz,
 )
-from volleytrack.cv.eco import BallSpec, EcoOptions, EcoResult, PersonSpec, run_eco
+from volleytrack.cv.eco import (
+    IDLE_SAMPLES_PER_S,
+    BallSpec,
+    EcoOptions,
+    EcoResult,
+    PersonSpec,
+    run_eco,
+)
 from volleytrack.cv.edits import replay
 from volleytrack.cv.export_video import ExportOptions, render_export
 from volleytrack.cv.geometry import court_volume_polygon, far_court_crop, visible_polygon
@@ -55,6 +62,7 @@ from volleytrack.cv.postprocess import (
 from volleytrack.cv.rallies import Rally as CvRally
 from volleytrack.cv.rallies import activity_signal, base_track_no, detect_rallies, serving_teams
 from volleytrack.cv.rows import Rows
+from volleytrack.cv.schedule import idle_stride_for
 from volleytrack.cv.stats import compute_stats
 from volleytrack.cv.teams import (
     assign_teams_by_side,
@@ -129,6 +137,16 @@ class Processor(Protocol):
     def maintain(self, db: Session) -> None:
         """Called between jobs and while idle (DE: zwischen Jobs und im Leerlauf)."""
         ...
+
+
+def eco_options(storage: Storage) -> EcoOptions:
+    settings = get_settings()
+    return EcoOptions(
+        engines_dir=storage.path_for("models/engines") if settings.ECO_TENSORRT else None,
+        gpu_decode=settings.ECO_GPU_DECODE,
+        pause_c=settings.GPU_PAUSE_C,
+        resume_c=settings.GPU_RESUME_C,
+    )
 
 
 class LocalGPUProcessor:
@@ -352,7 +370,6 @@ class LocalGPUProcessor:
 
         DE: Der gemeinsame Lauf des Presets "eco".
         """
-        settings = get_settings()
         last = ("", 0.0)
 
         def report(stage: str, fraction: float) -> None:
@@ -398,14 +415,7 @@ class LocalGPUProcessor:
             ),
             homography=np.array(calibration.homography) if search and calibration else None,
             keep=keep,
-            options=EcoOptions(
-                engines_dir=self.storage.path_for("models/engines")
-                if settings.ECO_TENSORRT
-                else None,
-                gpu_decode=settings.ECO_GPU_DECODE,
-                pause_c=settings.GPU_PAUSE_C,
-                resume_c=settings.GPU_RESUME_C,
-            ),
+            options=eco_options(self.storage),
             report=report,
         )
 
@@ -597,7 +607,8 @@ class LocalGPUProcessor:
         return dict(zip(frames.tolist(), per_frame, strict=False))
 
     def _process_track(self, db: Session, job: Job, video: Video) -> None:
-        stride = PRESETS[job.preset or "balanced"].stride
+        preset = PRESETS[job.preset or "balanced"]
+        stride = preset.stride
         frame_rate = (video.fps or 25.0) / stride
         # Players clicked at calibration / set start help their tracks start (SPEC §5.6c).
         # DE: Angeklickte Spieler helfen ihren Tracks beim Start.
@@ -617,6 +628,9 @@ class LocalGPUProcessor:
                 new_path,
                 frame_rate=frame_rate,
                 stride=stride,
+                max_sparse_frames=idle_stride_for(video.fps or 25.0, stride, IDLE_SAMPLES_PER_S)
+                if preset.eco
+                else 0,
                 anchors=anchors,
                 progress_callback=self._stage_progress(db, job, "tracking", 0.0, 0.95),
             )

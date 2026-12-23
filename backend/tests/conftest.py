@@ -104,6 +104,12 @@ def long_sample_video(tmp_path) -> Path:
 
 
 @pytest.fixture
+def make_video():
+    """``make_sample_video(path, frames=…)`` for tests that need another length."""
+    return make_sample_video
+
+
+@pytest.fixture
 def api(tmp_path) -> SimpleNamespace:
     """API client on a temp DB and storage, with the local user and a second owner."""
     data_dir = tmp_path / "data"

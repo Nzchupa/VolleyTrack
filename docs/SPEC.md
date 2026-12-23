@@ -180,6 +180,7 @@ A video goes through jobs in order: `proxy → (user calibrates) → detect → 
 | `fast` | nano pose (`yolo11n-pose`) | 960 | every 2nd frame | quick look |
 | `balanced` (default) | small pose (`yolo11s-pose`) | 1280 | every frame | normal use |
 | `accurate` | medium pose (`yolo11m-pose`) | 1280 | every frame | important matches |
+| `eco` («Економний», D41) | as `accurate` | 1280 | every 2nd in play, ~5 per second in breaks | long matches, less GPU load |
 | `cloud` («Точний (хмара)», D39) | extra-large pose (`yolo11x-pose`) | 1920 | every frame | far side / hard footage; runs on Modal |
 
 - **Far-half crop** (`balanced`, `accurate`; only if the video is calibrated before processing,
@@ -189,6 +190,23 @@ A video goes through jobs in order: `proxy → (user calibrates) → detect → 
   at 1.6 × its long side (multiple of 32, 640 … 1440). Crop boxes cut by an inner crop border are
   dropped; a full-frame box with IoU ≥ 0.5 to a crop box gives way to it. The crop and its `imgsz`
   are part of the checkpoint's model label (no resume across variants).
+
+- **Eco preset** (D41, `cv/eco.py`): the `detect` job runs players and ball in one pass over the
+  video (one decode; the `ball` job then only builds the trajectory). Models and sizes are those
+  of `accurate`; the saving comes from looking at fewer frames.
+  - *Play search* (`cv/play.py`): `yolo11n` at 1280 on ~5 frames per second looks for the ball above
+    the floor's horizon line (= higher than the camera) inside the court volume. Play = from 4 s
+    before to 3 s after such sightings, gaps ≤ 8 s joined; manual rallies and clicked players count
+    as play. Stored in `play.json`. The whole video counts as play if it is not calibrated, is a
+    training, the camera is higher than 4.5 m or sees too little above the horizon, or if less than
+    10 % play is found.
+  - Players: every 2nd frame in play, ~5 per second in breaks. Ball: every frame in play, none in breaks.
+  - *TensorRT* (optional, `scripts/setup-tensorrt.sh`): FP16 engines with a fixed shape and batch 4 in
+    `DATA_DIR/models/engines`, built once per model and shape and checked on a photo. Any problem →
+    PyTorch. `ECO_TENSORRT=false` switches it off.
+  - Video decoding on NVDEC if a test on the first frames gives the same pictures, else on the CPU.
+  - *Cooling*: at `GPU_PAUSE_C` (80 °C) the pass waits until `GPU_RESUME_C` (70 °C), ≤ 3 min at a time.
+  - `python -m volleytrack.worker.benchmark` compares presets on a clip of an own video.
 
 - **Cloud preset** (D39): the `detect` and `ball` passes of `cloud` run on a Modal GPU (default
   L40S, `MODAL_GPU`), everything after them runs locally. The worker uploads the proxy to the
@@ -230,6 +248,9 @@ A video goes through jobs in order: `proxy → (user calibrates) → detect → 
 ### 5.5 Tracking (CPU)
 - supervision `ByteTrack` fed with detections in frame order (`frame_rate` = proxy fps / stride).
 - Output `tracks_raw.parquet`. Re-runnable without re-detection (different tracker params).
+- `eco`: between two samples of a break the same people are paired by box distance and height, and
+  ByteTrack gets the interpolated steps in between (never written); on the bare samples it loses
+  everyone who walks.
 - For stride > 1, positions between processed frames are interpolated later (§5.7).
 
 ### 5.6 Track filtering and team assignment

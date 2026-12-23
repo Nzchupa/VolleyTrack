@@ -1,7 +1,7 @@
 """The "eco" pass: players and ball together, detailed only while the game is on (D41).
 
 1. A small model finds the parts with play (``play.py``); the result is kept in a file.
-2. One pass over the video: players on every 2nd frame during play and about three times a
+2. One pass over the video: players on every 2nd frame during play and about five times a
    second in breaks, the ball on every frame during play only.
 The breaks are thinned out, not skipped: with nothing at all between rallies every player
 would get a new track each time, and distance and time on court would lose the breaks.
@@ -39,10 +39,12 @@ from volleytrack.cv.schedule import FrameSchedule, idle_stride_for
 
 logger = logging.getLogger("volleytrack.cv")
 
-# Breaks: often enough that a walking player stays on one track and the gaps are filled as
-# usual (≤ 0.5 s, SPEC §5.7).
-# DE: Pausen: oft genug, dass ein gehender Spieler auf einem Track bleibt.
-IDLE_SAMPLES_PER_S = 3.0
+# Breaks: often enough that a walking player stays on one track (``track_video`` links these
+# samples) and the gaps are filled as usual (≤ 0.5 s, SPEC §5.7). On the owner's clip 5 per
+# second kept as many tracked seconds as every 2nd frame, 3 per second lost some.
+# DE: Pausen: oft genug, dass ein gehender Spieler auf einem Track bleibt. Auf dem Clip des
+# Besitzers verlor 5 pro Sekunde nichts gegenüber jedem 2. Frame, 3 pro Sekunde schon.
+IDLE_SAMPLES_PER_S = 5.0
 # Smaller than for the other presets: players and ball share the 6 GB of the laptop GPU.
 # DE: Kleiner als sonst: Spieler und Ball teilen sich die 6 GB der Laptop-GPU.
 BATCH_SIZE = 4
@@ -94,6 +96,7 @@ class EcoResult:
     gpu_decode: bool
     pauses: int
     paused_s: float
+    elapsed_s: float  # looking for play + main pass, without loading or building models
 
     def describe(self) -> str:
         """Short text for the queue (DE: kurzer Text für die Warteschlange)."""
@@ -173,6 +176,7 @@ def run_eco(
         homography, meta.width, meta.height
     )
     total_frames = round(meta.duration_s * meta.fps)
+    search_s = 0.0
     if searched:
         assert homography is not None
         sample_stride = max(1, round(meta.fps / play_cv.PLAY_SAMPLES_PER_S))
@@ -203,6 +207,7 @@ def run_eco(
                 open_video=opener,
             )[0]
             del detector
+            search_s = summary.elapsed_s
             total_frames = summary.total_frames or total_frames
             found = {
                 "play": play_cv.find_play(
@@ -314,6 +319,7 @@ def run_eco(
         gpu_decode=gpu_decode,
         pauses=cooler.pauses,
         paused_s=cooler.paused_s,
+        elapsed_s=search_s + summaries[0].elapsed_s,
     )
 
 
