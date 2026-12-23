@@ -6,6 +6,7 @@
   --surface: #111814;
   --surface-2: #17211b;
   --border: #24332a;
+  --control-border: #647d6d; /* inputs and outline buttons, 3:1 on every surface */
   --text: #ffffff;
   --text-muted: #a3b3a8;
   --accent: #22c55e;
@@ -48,6 +49,7 @@
   --surface: #f4f7f5;
   --surface-2: #e9f0eb;
   --border: #d5e0d8;
+  --control-border: #748679;
   --text: #0a0f0c;
   --text-muted: #4b5b51;
   --accent: #22c55e;

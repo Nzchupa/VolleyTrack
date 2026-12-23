@@ -72,7 +72,7 @@ export function ScoreBoard({ eventId, videoId, fps, currentTime }: ScoreBoardPro
       >
         {state.sets[index]}
       </span>
-      <span className="w-8 text-right text-2xl font-bold tabular-nums">{state.points[index]}</span>
+      <span className="w-8 text-right font-display text-3xl font-bold tabular-nums">{state.points[index]}</span>
     </div>
   )
 
@@ -126,7 +126,7 @@ export function ScoreBoard({ eventId, videoId, fps, currentTime }: ScoreBoardPro
               <label className="block space-y-1">
                 <span>{t('score.servingLabel')}</span>
                 <Select
-                  className="h-8 text-xs"
+                  className="text-xs"
                   value={servingMode}
                   disabled={update.isPending}
                   onChange={(e) =>
@@ -144,7 +144,7 @@ export function ScoreBoard({ eventId, videoId, fps, currentTime }: ScoreBoardPro
               <label className="block space-y-1">
                 <span>{t('score.setLabel')}</span>
                 <Select
-                  className="h-8 text-xs"
+                  className="text-xs"
                   value={setMode}
                   disabled={update.isPending}
                   onChange={(e) =>

@@ -2,9 +2,11 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
+import { X } from 'lucide-react'
 import { useParams } from 'react-router-dom'
 
 import { BackButton } from '@/components/BackButton'
+import { confirmAction } from '@/components/confirm'
 import { ErrorState } from '@/components/ErrorState'
 import { toast } from 'sonner'
 
@@ -29,6 +31,9 @@ import {
   type PlayerAnchor,
 } from '@/lib/api'
 import { COURT_POINTS, NET_Y_M, courtZone, projectPoint } from '@/lib/court'
+import { formatClock, formatNumber } from '@/lib/format'
+import { useLeaveGuard } from '@/lib/useLeaveGuard'
+import { cn } from '@/lib/utils'
 
 interface PlacedPoint {
   x_px: number
@@ -96,6 +101,11 @@ export default function CalibrationPage() {
   // the user is placing are never replaced.
   // DE: Gespeicherte Punkte zeigen; Punkte, die gerade gesetzt werden, bleiben.
   const touched = useRef(false)
+  const [pointsDirty, setPointsDirty] = useState(false)
+  const touch = (value: boolean) => {
+    touched.current = value
+    setPointsDirty(value)
+  }
   useEffect(() => {
     if (touched.current || !saved.data) {
       return
@@ -144,7 +154,7 @@ export default function CalibrationPage() {
         near_side_team_id: nearSideTeamId || null,
       }),
     onSuccess: (calibration) => {
-      touched.current = false
+      touch(false)
       toast.success(t('common.saved'))
       queryClient.setQueryData(['calibration', videoId], calibration)
       void queryClient.invalidateQueries({ queryKey: ['anchors', videoId] })
@@ -182,6 +192,9 @@ export default function CalibrationPage() {
     [anchors.data, unsaved],
   )
   const homography = preview.data?.homography ?? saved.data?.homography ?? null
+  // Fewer than four points left: neither the lines nor the zone mean anything.
+  // DE: Weniger als vier Punkte: weder Linien noch Zone bedeuten etwas.
+  const visible = preview.data?.visible_polygon
   const calibrated = Boolean(saved.data) || save.isSuccess
   const sideTeams = useMemo(() => {
     const eventTeams = [event.data?.team_a_id, event.data?.team_b_id].filter((id): id is string =>
@@ -262,7 +275,7 @@ export default function CalibrationPage() {
     // The copy replaces what is on screen; saving the old points would undo it.
     // DE: Die Kopie ersetzt die Anzeige; Speichern der alten Punkte höbe sie auf.
     onSuccess: (calibration) => {
-      touched.current = false
+      touch(false)
       queryClient.setQueryData(['calibration', videoId], calibration)
       void queryClient.invalidateQueries({ queryKey: ['anchors', videoId] })
       toast.success(t('calibration.copied'))
@@ -277,6 +290,21 @@ export default function CalibrationPage() {
   )
   const error = preview.data?.reprojection_error_px
   const otherVideos = (eventVideos.data ?? []).filter((item) => item.id !== videoId)
+
+  const hasUnsaved = pointsDirty || Object.keys(unsaved).length > 0
+  const mayLeave = () =>
+    hasUnsaved
+      ? confirmAction(t('confirm.leaveUnsaved'), t('common.leave'))
+      : Promise.resolve(true)
+  useLeaveGuard(hasUnsaved, mayLeave)
+
+  function removePoint(name: string) {
+    touch(true)
+    setPlacedPoints((prev) =>
+      Object.fromEntries(Object.entries(prev).filter(([key]) => key !== name)),
+    )
+    setSelectedName(null)
+  }
 
   function placePoint(x_px: number, y_px: number) {
     if (mode === 'players') {
@@ -298,14 +326,14 @@ export default function CalibrationPage() {
     if (!selectedName) {
       return
     }
-    touched.current = true
+    touch(true)
     setPlacedPoints((prev) => ({ ...prev, [selectedName]: { x_px, y_px } }))
     setSelectedName(null)
   }
 
   return (
     <div>
-      <BackButton fallback={`/events/${eventId}`} />
+      <BackButton fallback={`/events/${eventId}`} mayLeave={mayLeave} />
       <h1 className="text-2xl font-bold md:text-3xl">{t('calibration.title')}</h1>
 
       {broken?.error && (
@@ -315,16 +343,21 @@ export default function CalibrationPage() {
       <div className="mt-4 grid gap-6 lg:grid-cols-[1fr_260px]">
         <div className="min-w-0">
           <div className="mb-2 flex items-center gap-3">
-            <span className="text-sm text-muted-foreground">{t('calibration.frame')}</span>
+            <Label htmlFor="calibration-frame" className="text-muted-foreground">
+              {t('calibration.frame')}
+            </Label>
             <input
+              id="calibration-frame"
               type="range"
               min={0}
               max={lastFrame}
               value={frameIdx}
               onChange={(event) => setFrameIdx(Number(event.target.value))}
-              className="flex-1"
+              className="min-w-0 flex-1"
             />
-            <span className="text-sm tabular-nums">{frameIdx}</span>
+            <span className="text-sm tabular-nums">
+              {frameIdx} · {formatClock(frameIdx / (video.data?.fps ?? 25))}
+            </span>
           </div>
 
           <FrameCanvas
@@ -359,8 +392,8 @@ export default function CalibrationPage() {
                 }}
                 className={
                   mode === value
-                    ? 'rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground'
-                    : 'rounded-md bg-secondary px-3 py-1.5 text-sm'
+                    ? 'min-h-11 rounded-md bg-primary px-3 py-1.5 lg:min-h-0 text-sm font-medium text-primary-foreground'
+                    : 'min-h-11 rounded-md bg-secondary px-3 py-1.5 lg:min-h-0 text-sm'
                 }
               >
                 {t(value === 'court' ? 'calibration.modeCourt' : 'calibration.modePlayers')}
@@ -397,20 +430,43 @@ export default function CalibrationPage() {
           {mode === 'court' && (
             <>
               <div className="mt-3 flex flex-wrap gap-2">
-                {COURT_POINTS.map((point) => (
-                  <button
-                    key={point.name}
-                    type="button"
-                    onClick={() => setSelectedName(point.name)}
-                    className={
-                      selectedName === point.name || placedPoints[point.name]
-                        ? 'rounded-full bg-primary px-3 py-1 text-sm text-primary-foreground'
-                        : 'rounded-full bg-secondary px-3 py-1 text-sm'
-                    }
-                  >
-                    {t(`calibration.points.${point.name}`)}
-                  </button>
-                ))}
+                {COURT_POINTS.map((point) => {
+                  const placed = point.name in placedPoints
+                  const selected = selectedName === point.name
+                  const label = t(`calibration.points.${point.name}`)
+                  return (
+                    <span
+                      key={point.name}
+                      className={cn(
+                        'inline-flex items-center rounded-full border text-sm',
+                        placed ? 'bg-primary text-primary-foreground' : 'bg-secondary',
+                        selected
+                          ? 'border-foreground outline outline-1 outline-foreground'
+                          : 'border-transparent',
+                      )}
+                    >
+                      <button
+                        type="button"
+                        aria-pressed={selected}
+                        onClick={() => setSelectedName(selected ? null : point.name)}
+                        className={cn('min-h-11 rounded-full py-1 pl-3 lg:min-h-8', !placed && 'pr-3')}
+                      >
+                        {label}
+                      </button>
+                      {placed && (
+                        <button
+                          type="button"
+                          aria-label={t('calibration.removePoint', { point: label })}
+                          title={t('calibration.removePoint', { point: label })}
+                          onClick={() => removePoint(point.name)}
+                          className="inline-flex h-11 w-11 items-center justify-center rounded-full lg:h-8 lg:w-8"
+                        >
+                          <X size={14} aria-hidden />
+                        </button>
+                      )}
+                    </span>
+                  )
+                })}
               </div>
 
               <div className="mt-4 flex flex-wrap items-center gap-4">
@@ -420,7 +476,7 @@ export default function CalibrationPage() {
                       error > 8 ? 'text-sm text-destructive' : 'text-sm text-muted-foreground'
                     }
                   >
-                    {t('calibration.error', { value: error.toFixed(2) })}
+                    {t('calibration.error', { value: formatNumber(error, 2) })}
                   </span>
                 )}
                 {preview.isError && (
@@ -434,12 +490,15 @@ export default function CalibrationPage() {
                   </span>
                 )}
                 <div className="flex flex-wrap items-center gap-2">
-                  <Label className="whitespace-nowrap">{t('calibration.nearSideTeam')}</Label>
+                  <Label htmlFor="near-side-team" className="whitespace-nowrap">
+                    {t('calibration.nearSideTeam')}
+                  </Label>
                   <Select
+                    id="near-side-team"
                     className="w-44"
                     value={nearSideTeamId}
                     onChange={(event) => {
-                      touched.current = true
+                      touch(true)
                       setNearSideTeamId(event.target.value)
                     }}
                   >
@@ -460,6 +519,11 @@ export default function CalibrationPage() {
                 >
                   {t('common.save')}
                 </Button>
+                {pointsDirty && (
+                  <span role="status" className="text-sm text-warning">
+                    {t('calibration.unsaved')}
+                  </span>
+                )}
                 {otherVideos.length > 0 && (
                   <>
                     <span className="text-sm text-muted-foreground">
@@ -467,6 +531,7 @@ export default function CalibrationPage() {
                     </span>
                     <Select
                       className="w-44"
+                      aria-label={t('calibration.copyFrom')}
                       defaultValue=""
                       onChange={(event) => {
                         if (event.target.value) {
@@ -488,11 +553,12 @@ export default function CalibrationPage() {
           )}
         </div>
 
-        <div className="space-y-3">
+        <div className="mx-auto w-full max-w-xs space-y-3">
           <h2 className="text-lg font-semibold">{t('calibration.court')}</h2>
           <CourtDiagram
             placedNames={new Set(Object.keys(placedPoints))}
             selectedName={selectedName}
+            visible={visible}
             players={
               mode === 'players' && homography
                 ? resolved.map((anchor, index) => ({
@@ -503,6 +569,11 @@ export default function CalibrationPage() {
                 : undefined
             }
           />
+          {visible && (
+            <p className="text-sm text-muted-foreground">
+              {t(visible.length > 2 ? 'calibration.visibleZone' : 'calibration.nothingVisible')}
+            </p>
+          )}
           <p className="text-sm text-muted-foreground">
             {mode === 'players'
               ? t('calibration.players.count', { count: drafts.length })

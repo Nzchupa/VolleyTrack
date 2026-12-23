@@ -62,6 +62,27 @@ def test_events_crud_and_other_owner_404(api) -> None:
     assert client.delete(f"/api/events/{event_id}").status_code == 204
 
 
+def test_event_list_counts_videos_per_status(api) -> None:
+    client, session = api.client, api.session
+    event_id = client.post("/api/events", json={"title": "З відео"}).json()["id"]
+    client.post("/api/events", json={"title": "Порожня"})
+    owner_id = session.get(Event, event_id).owner_id
+    for status in ("processed", "processed", "failed"):
+        session.add(
+            Video(
+                owner_id=owner_id,
+                event_id=event_id,
+                original_filename="a.mp4",
+                storage_dir="a",
+                status=status,
+            )
+        )
+    session.commit()
+
+    counts = {item["title"]: item["video_counts"] for item in client.get("/api/events").json()}
+    assert counts == {"З відео": {"processed": 2, "failed": 1}, "Порожня": {}}
+
+
 def test_upload_creates_video_and_proxy_job(api, sample_video) -> None:
     client, session = api.client, api.session
     event_id = client.post("/api/events", json={"title": "Upload"}).json()["id"]

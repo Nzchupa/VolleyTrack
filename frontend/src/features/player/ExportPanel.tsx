@@ -19,8 +19,9 @@ import {
   type ExportResolution,
   type VideoExport,
 } from '@/lib/api'
+import { formatBytes, formatClock } from '@/lib/format'
 
-import { buildExportRequest, formatClock, formatMegabytes, type RangeKind } from './exportRequest'
+import { buildExportRequest, type RangeKind } from './exportRequest'
 
 interface ExportPanelProps {
   videoId: string
@@ -277,7 +278,7 @@ function ExportRow({
               <Download size={16} className="mr-1" />
               {t('export.download')}
               {item.size_bytes != null &&
-                ` (${t('export.size', { size: formatMegabytes(item.size_bytes) })})`}
+                ` (${formatBytes(item.size_bytes)})`}
             </a>
           )}
           {active ? (

@@ -20,6 +20,7 @@ import { SplitPanel } from '@/features/tracks/SplitPanel'
 import { TrackList } from '@/features/tracks/TrackList'
 import { TrackScrubber } from '@/features/tracks/TrackScrubber'
 import { teamsApi, tracksApi, videosApi, type TrackInfo } from '@/lib/api'
+import { formatNumber } from '@/lib/format'
 
 type Filter = 'all' | 'unassigned' | 'assigned' | 'hidden'
 
@@ -224,7 +225,8 @@ export default function TrackEditorPage() {
       // the focused button. Only Enter in the number field assigns.
       // DE: Felder und Buttons behalten ihre Tasten; nur Enter im Nummernfeld ordnet zu.
       const target = event.target instanceof HTMLElement ? event.target : null
-      const inField = target?.closest('input, select, textarea, button, a') != null
+      const inField =
+        target?.closest('input, select, textarea, button:not([data-track-row]), a') != null
       if (event.key === 'Enter' && target === numberInput.current && canAssign) {
         event.preventDefault()
         assign.mutate()
@@ -301,8 +303,8 @@ export default function TrackEditorPage() {
             </div>
             <div className="space-y-3">
               <div className="space-y-2">
-                <Label>{t('editor.team')}</Label>
-                <Select value={teamId} onChange={(event) => setTeamId(event.target.value)}>
+                <Label htmlFor="editor-team">{t('editor.team')}</Label>
+                <Select id="editor-team" value={teamId} onChange={(event) => setTeamId(event.target.value)}>
                   <option value="">—</option>
                   {teams.data?.map((team) => (
                     <option key={team.id} value={team.id}>
@@ -312,8 +314,9 @@ export default function TrackEditorPage() {
                 </Select>
               </div>
               <div className="space-y-2">
-                <Label>{t('editor.number')}</Label>
+                <Label htmlFor="editor-number">{t('editor.number')}</Label>
                 <Input
+                  id="editor-number"
                   ref={numberInput}
                   type="number"
                   min={1}
@@ -340,9 +343,10 @@ export default function TrackEditorPage() {
               </Button>
 
               <div className="space-y-2">
-                <Label>{t('editor.moveToSlot')}</Label>
+                <Label htmlFor="editor-slot">{t('editor.moveToSlot')}</Label>
                 <div className="flex gap-2">
                   <Input
+                    id="editor-slot"
                     value={moveTo}
                     maxLength={8}
                     placeholder="A3"
@@ -403,7 +407,7 @@ export default function TrackEditorPage() {
                           .join(' ')}
                         {' · '}
                         {t(gap > 0 ? 'editor.mergeAfter' : 'editor.mergeBefore', {
-                          time: (Math.abs(gap) / fps).toFixed(1),
+                          time: formatNumber(Math.abs(gap) / fps, 1),
                         })}
                       </option>
                     ))}

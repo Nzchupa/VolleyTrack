@@ -9,6 +9,71 @@
 
   body {
     @apply bg-background text-foreground antialiased;
-    font-family: 'Inter', system-ui, sans-serif;
+    font-family: 'Inter Variable', system-ui, sans-serif;
+  }
+
+  h1 {
+    @apply font-display;
+  }
+
+  input[type='checkbox'],
+  input[type='radio'],
+  input[type='range'] {
+    accent-color: var(--accent);
+  }
+
+  input[type='checkbox'],
+  input[type='radio'] {
+    width: 18px;
+    height: 18px;
+    flex-shrink: 0;
+  }
+
+  label:has(> input[type='checkbox']) {
+    min-height: 44px;
+    cursor: pointer;
+  }
+
+  /* Rails of 16 px are hard to grab with a finger. */
+  input[type='range'] {
+    min-height: 44px;
+  }
+
+  @media (min-width: 1024px) {
+    label:has(> input[type='checkbox']) {
+      min-height: 0;
+    }
+
+    input[type='range'] {
+      min-height: 24px;
+    }
+  }
+}
+
+@layer components {
+  /* On a phone every row becomes a card: label on the left, value on the right. */
+  @media (max-width: 639px) {
+    .table-cards thead {
+      @apply sr-only;
+    }
+
+    .table-cards,
+    .table-cards tbody,
+    .table-cards caption {
+      display: block;
+    }
+
+    .table-cards tr {
+      @apply mb-2 block rounded-lg border border-border bg-card p-2;
+    }
+
+    .table-cards td {
+      @apply flex min-h-8 min-w-0 items-center justify-between gap-3 px-1 py-0.5;
+    }
+
+    .table-cards td[data-label]::before {
+      content: attr(data-label);
+      @apply text-muted-foreground;
+    }
   }
 }

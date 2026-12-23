@@ -8,7 +8,7 @@ export default {
     extend: {
       colors: {
         border: 'var(--border)',
-        input: 'var(--surface-2)',
+        input: 'var(--control-border)',
         ring: 'var(--focus)',
         background: 'var(--bg)',
         foreground: 'var(--text)',
@@ -42,6 +42,9 @@ export default {
           DEFAULT: 'var(--surface)',
           foreground: 'var(--text)',
         },
+      },
+      fontFamily: {
+        display: ["'Roboto Condensed Variable'", "'Inter Variable'", 'system-ui', 'sans-serif'],
       },
       borderRadius: {
         lg: '10px',

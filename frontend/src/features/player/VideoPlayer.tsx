@@ -7,9 +7,9 @@ import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import { overlayApi, teamsApi, type TrackDisplay } from '@/lib/api'
 import { cssVar, readableOn } from '@/lib/canvas'
+import { formatClock } from '@/lib/format'
 
 import type { PickedTrack } from './AssignForm'
-import { formatClock } from './exportRequest'
 import {
   ballTrail,
   boxAt,
@@ -492,7 +492,7 @@ export function VideoPlayer({
           {formatClock(currentTime)} / {formatClock(duration)}
         </span>
         <select
-          className="h-9 rounded-md border border-input bg-secondary px-2 text-sm"
+          className="h-11 rounded-md lg:h-9 border border-input bg-secondary px-2 text-sm"
           aria-label={t('player.speed')}
           value={speed}
           onChange={(event) => {
@@ -503,7 +503,7 @@ export function VideoPlayer({
             }
           }}
         >
-          <option value={0.5}>0.5×</option>
+          <option value={0.5}>0,5×</option>
           <option value={1}>1×</option>
           <option value={2}>2×</option>
         </select>

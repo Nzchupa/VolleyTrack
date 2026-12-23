@@ -17,7 +17,7 @@ export function PointButtons({ rallyId, pointTeamId, teams, size = 'md' }: Point
   const { t } = useTranslation()
   const update = useRallyUpdate()
   return (
-    <div className="flex gap-1" role="group" aria-label={t('score.pointWonBy')}>
+    <div className="flex min-w-0 flex-1 gap-1" role="group" aria-label={t('score.pointWonBy')}>
       {teams.map((team) =>
         team ? (
           <button
@@ -34,7 +34,7 @@ export function PointButtons({ rallyId, pointTeamId, teams, size = 'md' }: Point
             }}
             className={cn(
               'flex min-w-0 flex-1 items-center justify-center gap-1 rounded-md border border-border px-2 font-medium transition-colors',
-              size === 'sm' ? 'h-7 text-xs' : 'h-9 text-sm',
+              size === 'sm' ? 'h-11 text-xs lg:h-7' : 'h-11 text-sm lg:h-9',
               pointTeamId === team.id
                 ? 'border-primary bg-primary text-primary-foreground'
                 : 'bg-secondary hover:bg-accent',

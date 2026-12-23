@@ -1,9 +1,9 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useState, type ReactNode } from 'react'
 
 import { useTranslation } from 'react-i18next'
-import { Monitor, Moon, Sun } from 'lucide-react'
+import { Monitor, Moon, Sun, type LucideIcon } from 'lucide-react'
 
-import { Button } from '@/components/ui/button'
+import { Menu } from '@/components/ui/menu'
 
 type Theme = 'dark' | 'light' | 'system'
 type ResolvedTheme = 'dark' | 'light'
@@ -64,27 +64,34 @@ export function useTheme(): ThemeContextValue {
   return context
 }
 
-const NEXT_THEME: Record<Theme, Theme> = {
-  dark: 'light',
-  light: 'system',
-  system: 'dark',
-}
+const ICONS: Record<Theme, LucideIcon> = { dark: Moon, light: Sun, system: Monitor }
 
-export function ThemeToggle() {
+export function ThemeToggle({ side = 'bottom' }: { side?: 'top' | 'bottom' }) {
   const { theme, setTheme } = useTheme()
   const { t } = useTranslation()
-  const Icon = theme === 'dark' ? Moon : theme === 'light' ? Sun : Monitor
+  const icon = (value: Theme) => {
+    const Icon = ICONS[value]
+    return <Icon size={18} strokeWidth={1.75} aria-hidden />
+  }
   return (
-    <Button
-      variant="ghost"
-      size="sm"
-      className="justify-start"
-      onClick={() => setTheme(NEXT_THEME[theme])}
-      title={t('theme.toggle')}
-      aria-label={t('theme.toggle')}
-    >
-      <Icon size={18} strokeWidth={1.75} aria-hidden />
-      <span>{t(`theme.${theme}`)}</span>
-    </Button>
+    <Menu
+      label={t('theme.toggle')}
+      side={side}
+      align={side === 'top' ? 'left' : 'right'}
+      triggerProps={{ size: 'sm' }}
+      trigger={
+        <>
+          {icon(theme)}
+          <span>{t(`theme.${theme}`)}</span>
+        </>
+      }
+      items={(['dark', 'light', 'system'] as const).map((value) => ({
+        key: value,
+        label: t(`theme.${value}`),
+        icon: icon(value),
+        checked: value === theme,
+        onSelect: () => setTheme(value),
+      }))}
+    />
   )
 }
