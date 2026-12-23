@@ -41,6 +41,9 @@ class RallyInput:
     # Lineup set-start marker (PR 20 lineups with from_frame > 0) right before this rally.
     # DE: Satzbeginn-Markierung einer Aufstellung direkt vor diesem Ballwechsel.
     lineup_set_start: bool = False
+    # The owner says that nobody won it (replayed), so no point is missing.
+    # DE: Laut Besitzer gewann ihn niemand (Wiederholung), es fehlt also kein Punkt.
+    no_point: bool = False
 
 
 @dataclass
@@ -292,7 +295,11 @@ def rotation_table(
             sets.append(
                 {
                     "set_no": set_no,
-                    "missing_points": sum(i < scored[-1] for i in members if i not in scored)
+                    "missing_points": sum(
+                        i < scored[-1]
+                        for i in members
+                        if i not in scored and not rallies[i].no_point
+                    )
                     if scored
                     else 0,
                     "unknown_serve": bool(scored) and states[scored[0]].serving_team_id is None,
@@ -414,6 +421,7 @@ def event_score(
                     serving_source=rally.serving_source,
                     set_start=rally.set_start,
                     lineup_set_start=marked,
+                    no_point=rally.point_team_id is None and rally.point_source == "manual",
                 )
             )
 

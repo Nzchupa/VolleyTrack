@@ -32,6 +32,8 @@ interface ActionPanelProps {
   rallies: Rally[]
   tagging: ActionTagging
   onSeek: (time: number) => void
+  /** Show the list in full: where it is confirmed as a whole, nothing may hide below its edge. */
+  fullList?: boolean
 }
 
 /** Tag what players do: a key or button for the action, a click for the player. */
@@ -43,6 +45,7 @@ export function ActionPanel({
   rallies,
   tagging,
   onSeek,
+  fullList = false,
 }: ActionPanelProps) {
   const { t } = useTranslation()
   const { pending, picked, saved } = tagging
@@ -170,7 +173,7 @@ export function ActionPanel({
               {showAll ? t('actions.showRally') : t('actions.showAll', { count: all.length })}
             </Button>
           </div>
-          <ul className="flex max-h-48 flex-wrap gap-2 overflow-y-auto">
+          <ul className={cn('flex flex-wrap gap-2', !fullList && 'max-h-48 overflow-y-auto')}>
             {shown.map((tag) => {
               const text = [formatClock(tag.frame_idx / fps), t(`actions.kind.${tag.kind}`), who(tag)]
                 .filter(Boolean)

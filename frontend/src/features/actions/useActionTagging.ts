@@ -31,6 +31,8 @@ export function useActionTagging(videoId: string, fps: number, player: RefObject
     void queryClient.invalidateQueries({ queryKey: ['actions', videoId] })
     void queryClient.invalidateQueries({ queryKey: ['event-actions'] })
     void queryClient.invalidateQueries({ queryKey: ['event-shots'] })
+    void queryClient.invalidateQueries({ queryKey: ['highlights'] })
+    void queryClient.invalidateQueries({ queryKey: ['review'] })
   }
   const create = useMutation({
     mutationFn: (tag: NewAction) => actionsApi.create(videoId, tag),

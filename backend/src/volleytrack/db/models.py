@@ -338,6 +338,42 @@ class ActionTag(Base, TimestampMixin):
     number: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
+class RallyReview(Base, TimestampMixin):
+    """The owner's answer on a rally, next to what the program had seen (SPEC §5.9g).
+
+    The truth itself lives where it always does: point winner on the rally, actions as tags.
+    This row says that a rally was looked at and keeps the program's own version, which every
+    stats run writes anew elsewhere; both together are an example to learn from.
+    DE: Die Antwort des Besitzers zu einem Ballwechsel neben dem, was das Programm sah. Die
+    Wahrheit steht wie immer am Ballwechsel und in den Markierungen. Diese Zeile hält fest,
+    dass er geprüft wurde, und die Fassung des Programms, die sonst jeder Statistiklauf neu
+    schreibt; beides zusammen ist ein Lernbeispiel.
+    """
+
+    __tablename__ = "rally_reviews"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    owner_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id"), nullable=False, index=True
+    )
+    video_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("videos.id"), nullable=False, index=True
+    )
+    rally_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("rallies.id"), nullable=False, unique=True
+    )
+    verdict: Mapped[str] = mapped_column(String(16), nullable=False)
+    # The owner also vouches for the list of actions: complete and right.
+    # DE: Der Besitzer bürgt auch für die Liste der Aktionen: vollständig und richtig.
+    actions_checked: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # Borders, point winner, touches, ending and reasons for doubt before the answer.
+    # DE: Grenzen, Gewinner, Berührungen, Ende und Zweifel vor der Antwort.
+    found: Mapped[dict] = mapped_column(JSON, nullable=False)
+    # Tags made by this answer, so that it can be taken back.
+    # DE: Von dieser Antwort angelegte Markierungen, damit sie rücknehmbar ist.
+    tag_ids: Mapped[list] = mapped_column(JSON, nullable=False)
+
+
 class Note(Base, TimestampMixin):
     """A comment of the owner on a moment of a video (SPEC §5.9b).
 

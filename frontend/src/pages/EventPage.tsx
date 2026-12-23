@@ -26,6 +26,7 @@ import { VideoRow } from '@/features/events/VideoRow'
 import { PlayerView } from '@/features/player/PlayerView'
 import { REEL_MODES } from '@/features/reels/mode'
 import { ReelTab } from '@/features/reels/ReelTab'
+import { ReviewPanel } from '@/features/review/ReviewPanel'
 import { useUploads } from '@/features/upload/uploads'
 import { useUploadVideos } from '@/features/upload/useUploadVideos'
 import { downloadExport, eventsApi, jobsApi, settingsApi, teamsApi, videosApi, type Event, type Video } from '@/lib/api'
@@ -46,7 +47,7 @@ export default function EventPage() {
   const [params, setParams] = useSearchParams()
   const tab = TABS.find((value) => value === params.get('tab')) ?? 'videos'
   function setTab(value: string) {
-    changeParams({ tab: value })
+    changeParams({ tab: value, review: null })
   }
   function changeParams(changes: Record<string, string | null>) {
     setParams(
@@ -191,13 +192,17 @@ export default function EventPage() {
       {tab === 'formation' && (
         <FormationTab eventId={eventId!} onOpenVideos={openVideos} onWatch={openVideo} />
       )}
-      {tab === 'rallies' && (
+      {tab === 'rallies' && params.has('review') && (
+        <ReviewPanel eventId={eventId!} onClose={() => changeParams({ review: null })} />
+      )}
+      {tab === 'rallies' && !params.has('review') && (
         <RalliesTab
           eventId={eventId!}
           onOpenVideos={openVideos}
           onWatch={openVideo}
           part={params.get('part') ?? ''}
           onPartChange={(part) => changeParams({ part: part || null })}
+          onReview={() => changeParams({ review: '1' })}
           onShowPlayers={(rallyId) => changeParams({ tab: 'players', part: `rally:${rallyId}` })}
         />
       )}
@@ -239,6 +244,7 @@ const DERIVED_QUERIES = [
   'event-actions',
   'event-shots',
   'highlights',
+  'review',
 ]
 
 interface VideoTabProps {

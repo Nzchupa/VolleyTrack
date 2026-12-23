@@ -182,6 +182,8 @@ clip and finds nearly all of its players; every rally of the clip still has its 
 - [x] Serve, reception, set, attack, tip, block, dig by the rules of the game; counted per player.
 - [x] Landing in, out, out off the block; winner checked with the next serve.
 - [x] Found actions shown next to the owner's tags, confirmed or corrected with one click.
+- [x] Doubtful rallies one after the other, settled with one click; answers kept next to what the program had
+      seen, for training (D57).
 
 ### I — Attack map and reception quality (added by the owner, 2026-12-23)
 - [x] Where attacks and serves started and where the ball went, per team, player and result.

@@ -44,6 +44,7 @@ def _touch(second, kind, team_id, number, confidence=0.8) -> dict:
     return {
         "frame": round(second * FPS), "kind": kind, "team_id": team_id, "number": number,
         "confidence": confidence, "x_m": 4.0, "y_m": 8.0, "z_m": 2.5, "speed_mps": 15.0,
+        "side": 0,
     }  # fmt: skip
 
 

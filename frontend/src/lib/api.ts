@@ -651,6 +651,48 @@ export const ralliesApi = {
   remove: (rallyId: string) => request<void>(`/rallies/${rallyId}`, { method: 'DELETE' }),
 }
 
+/** Why the program asks about a rally (SPEC §5.9g). */
+export type DoubtReason = 'no_winner' | 'conflict' | 'winner' | 'action'
+
+export interface DoubtfulRally {
+  id: string
+  /** Number in the event, from 1. */
+  no: number
+  video_id: string
+  fps: number
+  frame_start: number
+  frame_end: number
+  set_no: number
+  points_before: [number, number]
+  /** Who the program thinks won. */
+  point_team_id: string | null
+  winner_by: 'landing' | 'next_serve' | 'both' | null
+  result: 'in' | 'out' | 'block_out' | 'touch_out' | 'net' | null
+  reasons: DoubtReason[]
+}
+
+export interface EventReview {
+  event_id: string
+  team_a_id: string | null
+  team_b_id: string | null
+  needs_teams: boolean
+  rallies: number
+  reviewed: number
+  doubtful: DoubtfulRally[]
+}
+
+export type RallyAnswer =
+  | { verdict: 'point'; point_team_id: string; actions_checked?: boolean }
+  | { verdict: 'no_point' | 'not_rally' }
+
+export const reviewApi = {
+  event: (eventId: string) => request<EventReview>(`/events/${eventId}/review`),
+  answer: (rallyId: string, data: RallyAnswer) =>
+    request<unknown>(`/rallies/${rallyId}/review`, { method: 'PUT', body: JSON.stringify(data) }),
+  takeBack: (rallyId: string) =>
+    request<void>(`/rallies/${rallyId}/review`, { method: 'DELETE' }),
+}
+
 /** In the order of the keys 1–9. */
 export const ACTION_KINDS = [
   'serve',

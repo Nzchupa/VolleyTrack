@@ -22,7 +22,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from volleytrack.core.storage import Storage
-from volleytrack.db.models import ActionTag, Rally, User, Video
+from volleytrack.db.models import ActionTag, Rally, RallyReview, User, Video
 from volleytrack.db.repositories import events as events_repo
 from volleytrack.db.repositories import teams as teams_repo
 from volleytrack.db.repositories import videos as videos_repo
@@ -133,7 +133,24 @@ def list_actions(
     ]
     event = events_repo.get_event(db, user.id, video.event_id)
     teams = (event.team_a_id, event.team_b_id) if event else ()
-    return _actions(_tags(db, user, [video_id]), storage, video, rallies, teams)
+    checked = checked_rallies(db, user, [video_id])
+    return _actions(_tags(db, user, [video_id]), storage, video, rallies, teams, checked)
+
+
+def checked_rallies(db: Session, user: User, video_ids: Sequence[str]) -> set[str]:
+    """Rallies whose list of actions the owner has confirmed as a whole (SPEC §5.9g).
+
+    DE: Ballwechsel, deren Aktionsliste der Besitzer als Ganzes bestätigt hat.
+    """
+    return set(
+        db.scalars(
+            select(RallyReview.rally_id).where(
+                RallyReview.video_id.in_(video_ids),
+                RallyReview.owner_id == user.id,
+                RallyReview.actions_checked.is_(True),
+            )
+        )
+    )
 
 
 def _actions(
@@ -142,6 +159,7 @@ def _actions(
     video: Video,
     rallies: Sequence[dict],
     teams: Sequence[str | None],
+    checked: set[str],
 ) -> list[Action]:
     fps = _fps(video)
     near = SAME_TOUCH_S * fps
@@ -199,7 +217,10 @@ def _actions(
                 closest = min(same, key=lambda a: abs(tag.frame_idx - a.frame_idx))
                 _take_over(tag, asdict(closest))
             found = [a for a in found if a not in same]
-        out.extend(found)
+        # A confirmed list is complete: what a later run finds on top is not added.
+        # DE: Eine bestätigte Liste ist vollständig; spätere Funde kommen nicht dazu.
+        if rally["id"] not in checked:
+            out.extend(found)
     out.sort(key=lambda a: a.frame_idx)
     winners = {r["id"]: r["point_team_id"] for r in rallies}
     by_rally: dict[str | None, list[Action]] = {}
@@ -333,10 +354,11 @@ def played_actions(
     for tag in _tags(db, user, list(rallies)):
         tags[tag.video_id].append(tag)
     teams = (score["team_a_id"], score["team_b_id"])
+    checked = checked_rallies(db, user, list(rallies))
     actions = [
         action
         for video in videos
-        for action in _actions(tags[video.id], storage, video, rallies[video.id], teams)
+        for action in _actions(tags[video.id], storage, video, rallies[video.id], teams, checked)
     ]
     by_rally: dict[str, list[Action]] = {}
     for action in actions:
@@ -409,7 +431,9 @@ def event_actions(
         if hit is None or hit.kind not in WINNING:
             continue
         if rally["point_team_id"] is None:
-            unknown_points += 1
+            # By hand and empty: a replayed rally, nobody's point.
+            # DE: Von Hand und leer: ein wiederholter Ballwechsel, niemandes Punkt.
+            unknown_points += rally["point_source"] != "manual"
             continue
         row = players[(hit.team_id, hit.number)]
         row[WINNING[hit.kind]] += 1

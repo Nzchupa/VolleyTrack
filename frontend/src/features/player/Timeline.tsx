@@ -8,6 +8,7 @@ import { toast } from 'sonner'
 import { confirmAction } from '@/components/confirm'
 import { ErrorState } from '@/components/ErrorState'
 import { Button } from '@/components/ui/button'
+import { DERIVED_FROM_RALLIES } from '@/features/score/useRallyUpdate'
 import { ralliesApi, teamsApi, type ActionTag, type Rally } from '@/lib/api'
 import { formatClock } from '@/lib/format'
 import { cn } from '@/lib/utils'
@@ -36,7 +37,7 @@ export function Timeline({ videoId, fps, currentTime, durationS, switches, actio
   const teams = useQuery({ queryKey: ['teams'], queryFn: teamsApi.list })
   const teamColor = new Map((teams.data ?? []).map((team) => [team.id, team.color_primary]))
   const refresh = () => {
-    for (const key of ['rallies', 'score', 'event-stats', 'heatmap', 'notes', 'actions', 'event-actions', 'event-shots']) {
+    for (const key of [...DERIVED_FROM_RALLIES, 'notes']) {
       void queryClient.invalidateQueries({ queryKey: [key] })
     }
   }
