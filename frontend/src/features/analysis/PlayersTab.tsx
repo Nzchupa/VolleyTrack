@@ -188,7 +188,9 @@ export function PlayersTab({
       hint: t('profile.perMin'),
       value: ({ stats }) => stats.distance_per_min,
       render: ({ stats }) => formatNumber(stats.distance_per_min, 1),
-      from: 'sm',
+      // Makes room for jumps and serves; the player's card has it too.
+      // DE: Macht Platz für Sprünge und Aufschläge; die Spielerkarte zeigt es auch.
+      from: all.some(({ measures }) => measures) ? '2xl' : 'sm',
     },
     {
       key: 'speed',
