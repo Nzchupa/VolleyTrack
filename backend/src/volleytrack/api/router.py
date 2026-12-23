@@ -8,6 +8,7 @@ from fastapi import APIRouter
 from volleytrack.api import (
     analysis,
     anchors,
+    backups,
     calibration,
     events,
     exports,
@@ -39,3 +40,4 @@ api_router.include_router(lineups.router)
 api_router.include_router(anchors.router)
 api_router.include_router(settings.router)
 api_router.include_router(stats.router)
+api_router.include_router(backups.router)
