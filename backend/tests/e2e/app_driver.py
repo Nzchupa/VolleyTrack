@@ -74,7 +74,7 @@ class App:
             run_worker(processor, once=True)
         with factory() as db:
             broken = [(j.kind, j.error) for j in db.scalars(select(Job)) if j.status != "done"]
-        assert broken == []
+        assert broken == [], broken
 
     def upload(self, event_id: str, path: Path) -> str:
         with path.open("rb") as file:
