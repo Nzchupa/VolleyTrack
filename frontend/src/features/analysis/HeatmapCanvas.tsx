@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react'
 
 import { useTheme } from '@/app/theme'
 import { cssVar, drawFloor, drawLines } from '@/lib/canvas'
-import { EXTENDED_COURT, extendedToCanvas } from '@/lib/court'
+import { EXTENDED_COURT, minimapToCanvas } from '@/lib/court'
 
 import { HEAT_TOKENS, heatColor } from './heatScale'
 
@@ -64,28 +64,28 @@ export function HeatmapCanvas({ heatmap }: { heatmap: number[][] }) {
     const width = rect.width
     const height = rect.height
 
-    drawFloor(ctx, width, height, extendedToCanvas)
+    drawFloor(ctx, width, height, minimapToCanvas)
 
     // Scaled up as one smoothed picture: separate rectangles left a visible grid between them.
     // DE: Als ein geglättetes Bild skaliert; einzelne Rechtecke ergaben ein sichtbares Raster.
     const image = heatImage(heatmap)
-    const { scale } = extendedToCanvas(0, 0, width, height)
+    const { scale } = minimapToCanvas(0, 0, width, height)
     if (image) {
-      const from = extendedToCanvas(EXTENDED_COURT.x_min, EXTENDED_COURT.y_max, width, height)
-      const to = extendedToCanvas(EXTENDED_COURT.x_max, EXTENDED_COURT.y_min, width, height)
+      const from = minimapToCanvas(EXTENDED_COURT.x_min, EXTENDED_COURT.y_max, width, height)
+      const to = minimapToCanvas(EXTENDED_COURT.x_max, EXTENDED_COURT.y_min, width, height)
       ctx.imageSmoothingEnabled = true
       ctx.imageSmoothingQuality = 'high'
       ctx.drawImage(image, from.x, from.y, to.x - from.x, to.y - from.y)
     }
 
-    drawLines(ctx, width, height, extendedToCanvas)
+    drawLines(ctx, width, height, minimapToCanvas)
 
     // Zone grid columns.
     ctx.strokeStyle = cssVar('--court-line')
     ctx.lineWidth = 1
     for (const x of [3, 6]) {
-      const a = extendedToCanvas(x, 0, width, height)
-      const b = extendedToCanvas(x, 18, width, height)
+      const a = minimapToCanvas(x, 0, width, height)
+      const b = minimapToCanvas(x, 18, width, height)
       ctx.beginPath()
       ctx.moveTo(a.x, a.y)
       ctx.lineTo(b.x, b.y)
@@ -98,10 +98,10 @@ export function HeatmapCanvas({ heatmap }: { heatmap: number[][] }) {
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
     for (const [x, y, label] of ZONE_LABELS) {
-      const { x: px, y: py } = extendedToCanvas(x, y, width, height)
+      const { x: px, y: py } = minimapToCanvas(x, y, width, height)
       ctx.fillText(label, px, py)
     }
   }, [heatmap, resolvedTheme])
 
-  return <canvas ref={canvasRef} className="aspect-[17/34] w-full rounded-lg border border-border" />
+  return <canvas ref={canvasRef} className="aspect-[13/24] w-full rounded-lg border border-border" />
 }

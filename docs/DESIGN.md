@@ -86,6 +86,10 @@ Icons: **lucide-react**, 18–20 px, stroke 1.75.
   jersey numbers; selected player trail (last 3 s) in `--accent`.
 - **Zone grid**: 3 × 2 cells per half, net edge bold, cell fill = accent with opacity ∝ value, value
   centred in Roboto Condensed.
+- **Player tables**: units in the headings, numbers right-aligned, thin bars under the main columns. On a
+  phone they stay tables with the key columns; the rest is in the player's card under the row.
+- **Two teams in a chart**: jersey colours when both show on the surface and differ, else `--chart-1` and
+  `--chart-3`; the side (left/right, up/down) says the same.
 - **Unreliable data** (camera moved, low visibility): `--warning` icon + tooltip; values in muted text.
 - **Empty states**: one line of text + one primary action (e.g. "Ще немає подій" + "Нова подія").
 

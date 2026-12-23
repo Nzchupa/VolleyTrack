@@ -27,6 +27,34 @@ export function readableOn(fill: string): string {
   return luminance(fill) > 0.35 ? dark : light
 }
 
+function contrast(a: string, b: string): number {
+  const [dark, light] = [luminance(a), luminance(b)].sort((x, y) => x - y)
+  return (light + 0.05) / (dark + 0.05)
+}
+
+function apart(a: string, b: string): number {
+  const channels = (color: string) => [1, 3, 5].map((at) => parseInt(color.slice(at, at + 2), 16))
+  const other = channels(b)
+  return Math.hypot(...channels(a).map((value, index) => value - other[index]))
+}
+
+/**
+ * Colours of two teams in a chart: the jerseys, so that they match the video and the tables.
+ * Black on a black page or two teams in the same colour would not show, then the chart
+ * colours are used for both.
+ * DE: Farben zweier Teams im Diagramm: die Trikots, passend zu Video und Tabellen. Schwarz auf
+ * Schwarz oder zweimal dieselbe Farbe sähe man nicht, dann gelten die Diagrammfarben.
+ */
+export function teamSeriesColors(a?: string, b?: string): [string, string] {
+  const surface = cssVar('--surface')
+  const hex = /^#[0-9a-f]{6}$/i
+  const usable = (color?: string): color is string =>
+    !!color && hex.test(color) && contrast(color, surface) >= 3
+  return usable(a) && usable(b) && apart(a, b) >= 100
+    ? [a, b]
+    : ['var(--chart-1)', 'var(--chart-3)']
+}
+
 type ToCanvas = (
   x_m: number,
   y_m: number,
