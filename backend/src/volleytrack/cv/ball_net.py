@@ -1,10 +1,10 @@
-"""Ball detector that looks at nine frames at once instead of a single picture (D51).
+"""Ball detector that looks at nine frames at once instead of a single picture (D53).
 
 A volleyball in flight is a grey smear of a few pixels; a head, a shoe or a lamp looks the
 same in a still picture. Over nine frames only the ball moves like a ball. The network is
 VballNetGridV3 by Alexander Sigatchov (MIT, see ``assets/ball/NOTICE.md``), rebuilt here in
 PyTorch so it runs and trains with what the ``gpu`` extra already installs.
-DE: Ballerkennung aus neun Frames statt aus einem Bild (D51). Ein fliegender Ball ist ein
+DE: Ballerkennung aus neun Frames statt aus einem Bild (D53). Ein fliegender Ball ist ein
 grauer Fleck; Kopf, Schuh oder Lampe sehen im Standbild gleich aus. Über neun Frames bewegt
 sich nur der Ball wie ein Ball. Netz: VballNetGridV3 (MIT), hier in PyTorch nachgebaut.
 """

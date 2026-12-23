@@ -4,7 +4,8 @@ Network: VballNetGridV3 from
 <https://github.com/asigatchov/fast-volleyball-tracking-inference>
 (`models/VballNetGridV3_seq9_grayscale_20260908_225156.onnx`), code and weights under the MIT
 licence (the author confirmed it for the weights in issue 17). Rebuilt in PyTorch in
-`cv/ball_net.py`; the weights were converted and stored in half precision.
+`cv/ball_net.py`; the weights were converted, trained further with `scripts/train-ball.py` on
+labels made by the published networks of the same repository, and stored in half precision.
 
 MIT License
 

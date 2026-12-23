@@ -35,10 +35,10 @@ class Settings(BaseSettings):
     PORT: int = 8000
     LOG_LEVEL: str = "INFO"
 
-    # Ball pass (SPEC §5.4b). Empty BALL_MODEL = stock YOLO weights of the preset with the
-    # COCO "sports ball" class; a path = own fine-tuned weights (class BALL_CLASS_ID).
-    # DE: Ball-Durchlauf. Leeres BALL_MODEL = Standard-YOLO mit COCO "sports ball";
-    # ein Pfad = eigene, nachtrainierte Gewichte (Klasse BALL_CLASS_ID).
+    # Ball pass (SPEC §5.4b). Empty BALL_MODEL = the bundled network; a path = own weights,
+    # .npz for the same network or .pt for a YOLO model (class BALL_CLASS_ID).
+    # DE: Ball-Durchlauf. Leeres BALL_MODEL = mitgeliefertes Netz; ein Pfad = eigene Gewichte,
+    # .npz für dasselbe Netz oder .pt für ein YOLO-Modell (Klasse BALL_CLASS_ID).
     BALL_ENABLED: bool = True
     BALL_MODEL: str = ""
     BALL_CLASS_ID: int = 0

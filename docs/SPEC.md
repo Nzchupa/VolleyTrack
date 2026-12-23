@@ -205,7 +205,8 @@ A video goes through jobs in order: `proxy → (user calibrates) → detect → 
 
 - **Eco preset** (D41, `cv/eco.py`): the `detect` job runs players and ball in one pass over the
   video (one decode; the `ball` job then only builds the trajectory). Models and sizes are those
-  of `accurate`; the saving comes from looking at fewer frames.
+  of `accurate`; the saving comes from looking at fewer frames. The ball network never runs on TensorRT:
+  it is too small to be worth an engine.
   - *Play search* (`cv/play.py`): `yolo11n` at 1280 on ~5 frames per second looks for the ball above
     the floor's horizon line (= higher than the camera) inside the court volume. Play = from 4 s
     before to 3 s after such sightings, gaps ≤ 8 s joined; manual rallies and clicked players count
@@ -238,11 +239,12 @@ A video goes through jobs in order: `proxy → (user calibrates) → detect → 
 - Log measured processing fps to job `stage` text and to the milestone report.
 
 ### 5.4b Ball (GPU, resumable, D34)
-- Same loop as §5.4 with `UltralyticsBallDetector`: stride 1, up to 10 candidates per frame (spare
-  balls must not crowd out the ball in play), conf ≥ 0.05.
-  Presets: fast = nano @ 1280, balanced = small @ 1920, accurate = medium @ 1920.
-  `.env`: `BALL_MODEL` (own weights; empty = stock COCO class 32), `BALL_CLASS_ID`, `BALL_IMGSZ`,
-  `BALL_ENABLED`.
+- Same loop as §5.4 with `SequenceBallDetector` (`cv/ball_net.py`, D53): a small network that sees
+  nine consecutive frames at once, grey, 1024 × 576, and gives the ball for each of them. Stride 1,
+  18 frames per batch, up to 10 candidates per frame, conf ≥ 0.2. Weights are bundled
+  (`assets/ball/`), the same for all local presets; `cloud` still uses `yolo11x`.
+  `.env`: `BALL_MODEL` (own weights: `.npz` for this network, `.pt` for a YOLO model; empty =
+  bundled), `BALL_CLASS_ID` and `BALL_IMGSZ` (YOLO only), `BALL_ENABLED`.
 - Trajectory (`build_ball_track`, CPU, seconds; rebuilt at the end of postprocess): drop boxes
   > 6 % of the frame width (a serve toss in front of the camera) or aspect > 3.5
   (motion blur); if the video is calibrated, drop candidates outside the **court volume** (court
@@ -252,8 +254,10 @@ A video goes through jobs in order: `proxy → (user calibrates) → detect → 
   a bridge between tracklets must also fit the end velocity of the first one;
   drop spots that hold a candidate ≥ 4 s within an 8 s window (lamps, spare balls); link frame to
   frame with a constant-velocity gate (Hungarian), gaps ≤ 0.2 s; keep tracklets with ≥ 4 detections
-  that move ≥ 1 % of the width, best total confidence first, one ball per frame; bridge gaps ≤ 0.4 s
-  between tracklets if the jump is plausible; Savitzky–Golay (5, 2).
+  that move ≥ 1 % of the width, best total confidence first, one ball per frame (a tracklet that
+  shares more than half of its span with better ones is dropped); bridge gaps ≤ 0.4 s between
+  tracklets if the jump is plausible; Savitzky–Golay (5, 2), but a point it would move by more
+  than 0.3 % of the width stays as detected (a hit is a corner, not noise).
 - No ball found is not an error (stats then have no ball hints). `POST /videos/{id}/ball` enqueues
   `ball → stats` for an already processed video.
 

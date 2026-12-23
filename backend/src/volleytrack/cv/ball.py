@@ -27,9 +27,9 @@ from volleytrack.cv.detect import Detections, Detector
 from volleytrack.cv.geometry import COURT_LENGTH_M, COURT_WIDTH_M, NET_Y_M, Court, CourtMap
 from volleytrack.cv.rows import Rows, write_parquet
 
-# The nine-frame volleyball network (cv/ball_net.py, D52), bundled with the package. Raise the
+# The nine-frame volleyball network (cv/ball_net.py, D53), bundled with the package. Raise the
 # number with new weights: an interrupted pass must not continue with other ones.
-# DE: Das Neun-Frame-Volleyballnetz (D52), liegt dem Paket bei. Nummer mit neuen Gewichten
+# DE: Das Neun-Frame-Volleyballnetz (D53), liegt dem Paket bei. Nummer mit neuen Gewichten
 # erhöhen: ein unterbrochener Lauf darf nicht mit anderen weitergehen.
 BALL_NET = "ballnet-1"
 # File name ending of own weights of that network; anything else is a YOLO model.

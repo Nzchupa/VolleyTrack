@@ -650,3 +650,18 @@ the effect of the change, not the accuracy of a real match.
 
 ### How to verify
 - `uv run pytest -m e2e -k "without_the_video or cancelled_ball"`
+
+## Ball found over nine frames 2026-12-23
+
+- "Знайти м'яч" uses a small volleyball network that looks at nine frames at once instead of stock YOLO
+  (D53, SPEC §5.4b). On frames it was not trained on it found the ball in 167 of 189, YOLO in 42
+  (docs/BALL.md §1, with the limits of this check).
+- Trained further on the owner's hall without labelling by hand; `scripts/train-ball.py` does the same for
+  another hall. `scripts/ball-frames.py` (frames for labelling by hand) is gone.
+- Trajectory: a short flight that overlaps the next one at a hit is no longer dropped, and sharp turns at a
+  hit are no longer rounded off.
+- "Точний (хмара)" still uses YOLO for the ball.
+- Not measured: speed on the RTX 4050, a whole match, a third hall.
+
+### How to verify
+- Restart the app, open an already processed video, press "Знайти м'яч", watch a rally with "М'яч" ticked.
