@@ -1,18 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useTranslation } from 'react-i18next'
-import { toast } from 'sonner'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 
 import { useTheme } from '@/app/theme'
 import { ErrorState } from '@/components/ErrorState'
-import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { Select } from '@/components/ui/select'
-import { notReady, positionsApi, teamsApi, tracksApi, type TrackDisplay } from '@/lib/api'
-import { cssVar, drawFloor, drawLines } from '@/lib/canvas'
+import { notReady, positionsApi, teamsApi, type TrackDisplay } from '@/lib/api'
+import { cssVar, drawFloor, drawLines, readableOn } from '@/lib/canvas'
 import { minimapToCanvas } from '@/lib/court'
 
+import { AssignForm, type PickedTrack } from './AssignForm'
 import { frameAt, HOLD_FRAMES } from './overlayFrames'
 import { PREFETCH_LEAD_S, WINDOW_S, WINDOW_STALE_MS } from './windows'
 
@@ -21,6 +17,9 @@ interface MinimapProps {
   fps: number
   currentTime: number
   allPeople?: boolean
+  /** Shared selection; without it the map keeps its own and shows the number form itself. */
+  picked?: PickedTrack | null
+  onPick?: (picked: PickedTrack | null) => void
 }
 
 interface Dot {
@@ -30,38 +29,21 @@ interface Dot {
   r: number
 }
 
-/** Relative luminance (0–1) of a #rrggbb colour; 0.5 for anything else. */
-function luminance(color: string): number {
-  const match = /^#([0-9a-f]{6})$/i.exec(color)
-  if (!match) {
-    return 0.5
-  }
-  const value = parseInt(match[1], 16)
-  const [r, g, b] = [(value >> 16) & 255, (value >> 8) & 255, value & 255].map((c) => {
-    const s = c / 255
-    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4
-  })
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b
-}
-
-/** Text colour readable on ``fill``: the darker or lighter of the theme's text/background. */
-function readableOn(fill: string): string {
-  const text = cssVar('--text')
-  const bg = cssVar('--bg')
-  const [dark, light] = luminance(text) < luminance(bg) ? [text, bg] : [bg, text]
-  return luminance(fill) > 0.35 ? dark : light
-}
-
-export function Minimap({ videoId, fps, currentTime, allPeople = false }: MinimapProps) {
-  const { t } = useTranslation()
+export function Minimap({
+  videoId,
+  fps,
+  currentTime,
+  allPeople = false,
+  picked: sharedPick,
+  onPick,
+}: MinimapProps) {
   const queryClient = useQueryClient()
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const { resolvedTheme } = useTheme()
   const dotsRef = useRef<Dot[]>([])
-  const [picked, setPicked] = useState<string | null>(null)
-  const [teamId, setTeamId] = useState('')
-  const [number, setNumber] = useState('')
-  const [substitution, setSubstitution] = useState(false)
+  const [ownPicked, setOwnPicked] = useState<PickedTrack | null>(null)
+  const picked = onPick ? (sharedPick ?? null) : ownPicked
+  const pickedId = picked?.id
 
   const windowStart = Math.floor(currentTime / WINDOW_S) * WINDOW_S
   const positionsQuery = (start: number) => ({
@@ -87,7 +69,6 @@ export function Minimap({ videoId, fps, currentTime, allPeople = false }: Minima
     () => new Map((teams.data ?? []).map((team) => [team.id, team.color_primary])),
     [teams.data],
   )
-  const pickedInfo = picked ? tracks[picked] : undefined
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -134,7 +115,7 @@ export function Minimap({ videoId, fps, currentTime, allPeople = false }: Minima
       ctx.beginPath()
       ctx.arc(x, y, r, 0, Math.PI * 2)
       ctx.fill()
-      ctx.lineWidth = trackId === picked ? 3 : 1
+      ctx.lineWidth = trackId === pickedId ? 3 : 1
       ctx.strokeStyle = cssVar('--court-line')
       ctx.stroke()
       ctx.fillStyle = readableOn(fill)
@@ -145,7 +126,7 @@ export function Minimap({ videoId, fps, currentTime, allPeople = false }: Minima
       dots.push({ trackId, x, y, r })
     }
     dotsRef.current = dots
-  }, [frames, tracks, teamColor, currentTime, fps, picked, resolvedTheme])
+  }, [frames, tracks, teamColor, currentTime, fps, pickedId, resolvedTheme])
 
   function onCanvasClick(event: React.MouseEvent<HTMLCanvasElement>) {
     const rect = event.currentTarget.getBoundingClientRect()
@@ -160,47 +141,9 @@ export function Minimap({ videoId, fps, currentTime, allPeople = false }: Minima
         bestDist = dist
       }
     }
-    if (!best) {
-      setPicked(null)
-      return
-    }
-    const info = tracks[best.trackId]
-    setPicked(best.trackId)
-    setTeamId(info?.team_id ?? teams.data?.find((team) => team.is_mine)?.id ?? '')
-    setNumber(info?.number != null ? String(info.number) : '')
-    setSubstitution(false)
+    const info = best && tracks[best.trackId]
+    ;(onPick ?? setOwnPicked)(best && info ? { id: best.trackId, info } : null)
   }
-
-  const assign = useMutation({
-    mutationFn: async () => {
-      const info = pickedInfo
-      if (!info) {
-        throw new Error('no track')
-      }
-      if (info.identity) {
-        const fromFrame = substitution ? frameAt(currentTime, fps) : undefined
-        return tracksApi.assignSlot(videoId, info.identity, teamId, Number(number), fromFrame)
-      }
-      // Not stitched yet (old processing): assign the single track.
-      // DE: Noch nicht verbunden (alte Verarbeitung): nur den einen Track zuordnen.
-      await tracksApi.assign(videoId, info.track_no!, teamId, Number(number))
-      return { op: 'assign', track_nos: [info.track_no!] }
-    },
-    onSuccess: (result) => {
-      toast.success(t('player.assigned', { count: result.track_nos.length }))
-      for (const key of ['positions', 'overlay', 'tracks']) {
-        void queryClient.invalidateQueries({ queryKey: [key, videoId] })
-      }
-      setPicked(null)
-    },
-    onError: (error) => toast.error(error.message),
-  })
-
-  const canAssign =
-    pickedInfo != null &&
-    (pickedInfo.identity != null || pickedInfo.track_no != null) &&
-    teamId !== '' &&
-    Number(number) > 0
 
   return (
     <div className="space-y-2">
@@ -212,55 +155,15 @@ export function Minimap({ videoId, fps, currentTime, allPeople = false }: Minima
       {positions.isError && !notReady(positions.error) && (
         <ErrorState error={positions.error} onRetry={() => void positions.refetch()} />
       )}
-      {pickedInfo && (
-        <div className="space-y-2 rounded-lg border border-border bg-card p-3">
-          <div className="font-medium">{t('player.assignTitle', { label: pickedInfo.label })}</div>
-          <p className="text-xs text-muted-foreground">{t('player.assignHint')}</p>
-          {(teams.data?.length ?? 0) === 0 ? (
-            <p className="text-sm">{t('player.noTeams')}</p>
-          ) : (
-            <>
-              <Select value={teamId} onChange={(event) => setTeamId(event.target.value)}>
-                <option value="">{t('editor.team')}</option>
-                {teams.data?.map((team) => (
-                  <option key={team.id} value={team.id}>
-                    {team.name}
-                  </option>
-                ))}
-              </Select>
-              <Input
-                type="number"
-                min={1}
-                inputMode="numeric"
-                placeholder={t('editor.number')}
-                value={number}
-                onChange={(event) => setNumber(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter' && canAssign) {
-                    assign.mutate()
-                  }
-                }}
-              />
-              {pickedInfo.identity && (
-                <label className="flex items-center gap-2 text-sm">
-                  <input
-                    type="checkbox"
-                    checked={substitution}
-                    onChange={(event) => setSubstitution(event.target.checked)}
-                  />
-                  {t('player.substitution')}
-                </label>
-              )}
-              <Button
-                className="w-full"
-                disabled={!canAssign || assign.isPending}
-                onClick={() => assign.mutate()}
-              >
-                {t('editor.assign')}
-              </Button>
-            </>
-          )}
-        </div>
+      {!onPick && picked && (
+        <AssignForm
+          key={picked.id}
+          videoId={videoId}
+          fps={fps}
+          currentTime={currentTime}
+          info={picked.info}
+          onDone={() => setOwnPicked(null)}
+        />
       )}
     </div>
   )

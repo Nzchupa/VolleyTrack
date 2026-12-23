@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest'
 
+import type { OverlayBox } from '@/lib/api'
+
 import {
   ballTrail,
+  boxAt,
   boxesAt,
   frameAt,
   indexBall,
@@ -78,5 +81,13 @@ describe('ball trail', () => {
     ])
     expect(ballTrail(index, 2, 8)).toEqual([])
     expect(ballTrail(indexBall(undefined), 5, 8)).toEqual([])
+  })
+
+  it('picks the smaller of two overlapping boxes', () => {
+    const near: OverlayBox = ['near', 0, 0, 100, 200]
+    const far: OverlayBox = ['far', 40, 20, 60, 60]
+    expect(boxAt([near, far], 50, 40)?.[0]).toBe('far')
+    expect(boxAt([near, far], 50, 150)?.[0]).toBe('near')
+    expect(boxAt([near, far], 150, 40)).toBeNull()
   })
 })

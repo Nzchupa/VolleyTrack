@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowDown, ArrowUp, Download, Pencil, Play, Trash2, Upload } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner'
 
 import { BackButton } from '@/components/BackButton'
@@ -25,12 +25,39 @@ import { PlayerView } from '@/features/player/PlayerView'
 import { startUpload, useUpload } from '@/features/upload/uploads'
 import { downloadExport, eventsApi, jobsApi, settingsApi, videosApi, type Event, type Video } from '@/lib/api'
 
+const TABS = ['videos', 'players', 'formation', 'rallies'] as const
+
 export default function EventPage() {
   const { eventId } = useParams<{ eventId: string }>()
   const { t } = useTranslation()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
-  const [tab, setTab] = useState('videos')
+  // Tab, open video and its time live in the address, so a reload or "Назад" from the
+  // calibration comes back to the same place.
+  // DE: Tab, offenes Video und Zeit stehen in der Adresse; Neuladen oder „Zurück“ führt
+  // wieder an dieselbe Stelle.
+  const [params, setParams] = useSearchParams()
+  const tab = TABS.find((value) => value === params.get('tab')) ?? 'videos'
+  function setTab(value: string) {
+    changeParams({ tab: value })
+  }
+  function changeParams(changes: Record<string, string | null>) {
+    setParams(
+      (prev) => {
+        for (const [key, value] of Object.entries(changes)) {
+          if (value === null) {
+            prev.delete(key)
+          } else {
+            prev.set(key, value)
+          }
+        }
+        return prev
+      },
+      { replace: true },
+    )
+  }
+  const openVideo = (videoId: string, time = 0) =>
+    changeParams({ tab: 'videos', video: videoId, t: time.toFixed(1) })
   const [editOpen, setEditOpen] = useState(false)
   const openVideos = () => setTab('videos')
 
@@ -47,12 +74,7 @@ export default function EventPage() {
     onError: (error) => toast.error(error.message),
   })
 
-  const tabs = [
-    { value: 'videos', label: t('event.tabs.videos') },
-    { value: 'players', label: t('event.tabs.players') },
-    { value: 'formation', label: t('event.tabs.formation') },
-    { value: 'rallies', label: t('event.tabs.rallies') },
-  ]
+  const tabs = TABS.map((value) => ({ value, label: t(`event.tabs.${value}`) }))
 
   return (
     <div>
@@ -98,11 +120,17 @@ export default function EventPage() {
           eventId={eventId!}
           event={event.data}
           onEditEvent={() => setEditOpen(true)}
+          videoId={params.get('video')}
+          startAt={Number(params.get('t')) || 0}
+          onOpenVideo={openVideo}
+          onSettle={(time) => changeParams({ t: time.toFixed(1) })}
         />
       )}
       {tab === 'players' && <PlayersTab eventId={eventId!} onOpenVideos={openVideos} />}
       {tab === 'formation' && <FormationTab eventId={eventId!} onOpenVideos={openVideos} />}
-      {tab === 'rallies' && <RalliesTab eventId={eventId!} onOpenVideos={openVideos} />}
+      {tab === 'rallies' && (
+        <RalliesTab eventId={eventId!} onOpenVideos={openVideos} onWatch={openVideo} />
+      )}
 
       <EventDialog
         open={editOpen}
@@ -139,14 +167,26 @@ interface VideoTabProps {
   eventId: string
   event: Event | undefined
   onEditEvent: () => void
+  /** The video open in the player, and where to start it. */
+  videoId: string | null
+  startAt: number
+  onOpenVideo: (videoId: string) => void
+  onSettle: (time: number) => void
 }
 
-function VideoTab({ eventId, event, onEditEvent }: VideoTabProps) {
+function VideoTab({
+  eventId,
+  event,
+  onEditEvent,
+  videoId,
+  startAt,
+  onOpenVideo,
+  onSettle,
+}: VideoTabProps) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const fileRef = useRef<HTMLInputElement>(null)
   const uploading = useUpload(eventId)
-  const [selectedVideoId, setSelectedVideoId] = useState<string | null>(null)
   const [preset, setPreset] = useState('balanced')
   // A cloud run costs money: it starts only after the estimate dialog (D39).
   // DE: Ein Cloud-Lauf kostet Geld: er startet erst nach dem Schätzungsdialog.
@@ -312,7 +352,7 @@ function VideoTab({ eventId, event, onEditEvent }: VideoTabProps) {
           onUpload={() => fileRef.current?.click()}
           onEditEvent={onEditEvent}
           onProcess={(id) => start(id, 'process')}
-          onPlay={setSelectedVideoId}
+          onPlay={onOpenVideo}
         />
       )}
       <div className="flex items-center gap-2">
@@ -415,7 +455,7 @@ function VideoTab({ eventId, event, onEditEvent }: VideoTabProps) {
                 <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
                 <button
                   type="button"
-                  onClick={() => setSelectedVideoId(video.id)}
+                  onClick={() => onOpenVideo(video.id)}
                   className="rounded-md p-1 hover:bg-accent"
                   aria-label={t('event.play')}
                 >
@@ -495,10 +535,10 @@ function VideoTab({ eventId, event, onEditEvent }: VideoTabProps) {
         </EmptyState>
       )}
 
-      {selectedVideoId && (
+      {videoId && videos.data?.some((video) => video.id === videoId) && (
         // A new player per video: time, picked player and drafts belong to one video.
         // DE: Neuer Player je Video: Zeit, Auswahl und Entwürfe gehören zu einem Video.
-        <PlayerView key={selectedVideoId} videoId={selectedVideoId} />
+        <PlayerView key={videoId} videoId={videoId} startAt={startAt} onSettle={onSettle} />
       )}
     </div>
   )

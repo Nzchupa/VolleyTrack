@@ -5,6 +5,28 @@ export function cssVar(name: string): string {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim()
 }
 
+/** Relative luminance (0–1) of a #rrggbb colour; 0.5 for anything else. */
+function luminance(color: string): number {
+  const match = /^#([0-9a-f]{6})$/i.exec(color)
+  if (!match) {
+    return 0.5
+  }
+  const value = parseInt(match[1], 16)
+  const [r, g, b] = [(value >> 16) & 255, (value >> 8) & 255, value & 255].map((c) => {
+    const s = c / 255
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4
+  })
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+/** Text colour readable on ``fill``: the darker or lighter of the theme's text/background. */
+export function readableOn(fill: string): string {
+  const text = cssVar('--text')
+  const bg = cssVar('--bg')
+  const [dark, light] = luminance(text) < luminance(bg) ? [text, bg] : [bg, text]
+  return luminance(fill) > 0.35 ? dark : light
+}
+
 type ToCanvas = (
   x_m: number,
   y_m: number,
