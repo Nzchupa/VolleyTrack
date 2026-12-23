@@ -21,6 +21,15 @@ from volleytrack.db.session import get_db
 from volleytrack.main import create_app
 
 
+@pytest.fixture(autouse=True)
+def _no_networks(monkeypatch) -> None:
+    """Tests never download weights; those about looks bring their own networks.
+
+    DE: Tests laden nie Gewichte herunter; Tests zum Aussehen bringen eigene Netze mit.
+    """
+    monkeypatch.setenv("PLAYER_LOOKS", "false")
+
+
 @pytest.fixture
 def settings(tmp_path) -> Settings:
     """Isolated settings pointing at a temp data dir (no real .env / DB)."""

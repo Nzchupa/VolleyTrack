@@ -21,7 +21,7 @@ v1 user: the owner only, on his laptop. Goals in priority order:
 | Court visibility | Whole court or only part. Stats computed only for the visible area (§6.4) |
 | Length | 1 min … 2 h per file. Several files per event (e.g. one per set) |
 | Formats | Anything ffmpeg reads (MP4/MOV, H.264/HEVC, VFR). Converted to a proxy (§5.1) |
-| Players | Identified by team + jersey number, assigned manually (OCR is v3). No names |
+| Players | Identified by team + jersey number, read off the jersey when possible, corrected or assigned by the owner (D52). No names |
 | Ball | Detected in v1 as an extra stage (§5.4b, D34); used for rally bounds and point hints only |
 | Trainings | Processed like matches: tracking, heatmaps, distances. No serve formation |
 
@@ -102,6 +102,7 @@ data/
    ├─ ball_track.parquet                      derived: one ball per frame, smoothed
    ├─ ball_hints.json                         derived: per rally id, ball hint (§5.8)
    ├─ tracks_raw.parquet                      tracker output, immutable
+   ├─ looks.parquet                           looks and numbers of the tracked people (§5.5a)
    ├─ team_colors.parquet                     per-track colour samples
    ├─ identities.json                         derived: raw track_no → player slot (e.g. "A3")
    ├─ positions.parquet                       derived: metres, smoothed (recomputable)
@@ -265,6 +266,25 @@ A video goes through jobs in order: `proxy → (user calibrates) → detect → 
   everyone who walks.
 - For stride > 1, positions between processed frames are interpolated later (§5.7).
 
+### 5.5a Looks and jersey numbers (`cv/appearance.py`, `cv/jersey.py`, D52)
+Runs in the `track` job right after ByteTrack, before the new tracks replace the old ones. ByteTrack
+follows boxes by overlap only, so at a crossing it often goes on with the wrong person.
+1. Every tracked person within 5 m of the court (everyone when not calibrated) is looked at about
+   4 times a second, in one pass over the proxy: a vector from `yolo26n-reid` (OpenCV, CPU) and,
+   when shoulders and hips are visible and the torso is not turned sideways, the number read by
+   PARSeq (GPU when there is one) on two parts of the torso.
+2. The vectors are turned into a basis learned from this video: pictures of one track within 1.6 s
+   show one person, so what varies there counts little. Nothing is trained or stored beyond the video.
+3. A track is cut where the mean look before and after differs (6 samples each side: similarity
+   < 0.42; 12 samples without the 2 next to the point: < 0.25), and at gaps > 1 s. Two sure numbers
+   that contradict each other lower the bar, the same number raises it. No piece is shorter than
+   4 looks. The first piece keeps its number.
+4. Result: `tracks_raw.parquet` with the pieces, and `looks.parquet` (look, clearness, number,
+   probability per look). Both belong to one tracking run and are never changed afterwards.
+A help, not a condition: with `PLAYER_LOOKS=false`, no network for the first download (105 MB into
+`data/models`, checked by hash), no video, or too little to learn from, the job goes on without it and
+§5.6a falls back to time and place. Videos tracked before this step need "Обробити" once.
+
 ### 5.6 Track filtering and team assignment
 - Foot point = middle of the visible ankles (keypoint conf ≥ 0.3), else bottom-centre of the box
   → court metres via H.
@@ -272,6 +292,7 @@ A video goes through jobs in order: `proxy → (user calibrates) → detect → 
   the sides (benches and spectators sit along the side walls) and 4 m behind each end line
   (servers). Drop tracks shorter than 1.0 s. Drop tracks whose pose is seated (knees at about hip
   height: thigh height < 0.35 × torso height) in ≥ 60 % of the frames where it can be judged (D36).
+  With looks (§5.5a) a track outside the play area that looks like a player on the court stays, too.
 - Tracks whose median position is outside the sidelines within ±2 m of the net line are marked
   `hidden` (likely referees) — the user can restore them.
 - Jersey colour: for up to 30 sampled frames per track, crop the torso (shoulder–hip rectangle
@@ -289,11 +310,24 @@ A video goes through jobs in order: `proxy → (user calibrates) → detect → 
   switch inside a video when the kits differ. `team_confidence` = max(0.5, colour confidence)
   when colour and side agree, else 0.5. Without both event teams no team is assigned.
 
+- With looks, tracks of both halves are first grouped into players; tracks near the net then take the
+  side of their player, or of the team they look like when the kits differ enough (checked on the
+  tracks well inside a half: ≥ 85 % right).
+
 ### 5.6a Player slots (stable identities)
 ByteTrack starts a new `track_no` after every loss longer than its buffer, so one player becomes
 many tracklets. After team assignment, postprocess stitches the kept, non-hidden tracklets of
 each team into **slots** labelled `<team letter><n>` (A = "my team", then by name; `?` = team
-unknown), numbered by first appearance:
+unknown), numbered by first appearance.
+
+With looks (§5.5a, `cv/recognise.py`): every pair of tracklets gets a score from similar looks, equal or
+contradicting numbers (half of a number, 7 for 17, says nothing), and place when one follows the other
+within 4 s. Tracklets seen at the same time (> 0.25 s, > 1 s with the same number) never join. Groups grow
+by the best mean score, then single tracklets move to a better group. The capacity (6, or 7 with a libero
+colour) limits the slots, but every further player with a sure number gets one. A slot has a **read number**
+with ≥ 3 sure readings' worth of evidence and ≥ 70 % of all its readings.
+
+Without looks:
 1. Min-cost matching (Hungarian) of tracklet ends to starts of the same team: allowed when the
    gap ≤ 8 s, overlap ≤ 0.2 s and the court distance ≤ 6 m/s × gap + 1.5 m; cost = distance
    between the ends extrapolated by their velocity to the middle of the gap + 0.5 × gap (s);
@@ -305,8 +339,8 @@ unknown), numbered by first appearance:
    the ones with the most time on the court (± 0.5 m); the others get no slot (D36).
 Result: `identities.json` (derived, rewritten every postprocess). Manual `identity` edits
 (`{track_no, identity}`) move a track to another or a new slot and are applied on read.
-No appearance re-ID in v1. Substitutions are not detected automatically: the owner gives a slot a
-new number from a frame on (`assign_slot` with `from_frame`).
+Substitutions are not detected automatically, except that a substitute whose number is read gets an own
+slot: the owner gives a slot a new number from a frame on (`assign_slot` with `from_frame`).
 Display label everywhere (overlay, minimap, editor): jersey number if assigned, else the slot,
 else `#<track_no>`. A track counts as a **player** if it is not hidden and has a slot or a number
 (videos processed before slots existed: every visible track). Overlay, minimap and MP4 export
@@ -344,7 +378,8 @@ In processing:
    never drops a clicked slot as overflow; capacity grows to the number of clicks.
 3. Numbers: per track, the last non-undone manual `assign` wins; else the click's number for the
    slot, for tracks starting before the next anchor frame (first anchor frame covers the video
-   start); else no player.
+   start); else the number read off the jersey (§5.6a), unless the owner gave that slot another
+   number or that number to another slot; else no player.
 
 ### 5.7a Bridging longer gaps (estimates)
 After stitching, gaps of one slot (between its tracks, or inside one track) up to 4 s get positions

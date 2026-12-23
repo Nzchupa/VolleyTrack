@@ -18,6 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from volleytrack.core.storage import Storage, write_text_atomic
+from volleytrack.cv.appearance import TrackLook
 from volleytrack.cv.edits import replay
 from volleytrack.cv.geometry import NET_Y_M, Court
 from volleytrack.cv.identity import (
@@ -27,6 +28,7 @@ from volleytrack.cv.identity import (
 )
 from volleytrack.cv.postprocess import foot_points
 from volleytrack.cv.rallies import base_track_no
+from volleytrack.cv.recognise import people_of, sides_by_look, slots_by_look
 from volleytrack.cv.rows import Rows
 from volleytrack.cv.sides import swapped, turn
 from volleytrack.db.models import Player, Team, Track, Video
@@ -63,16 +65,21 @@ def compute_identities(
     pins: dict[int, str] | None = None,
     pin_sides: dict[int, str] | None = None,
     side_switches: list[int] | None = None,
-) -> dict[int, str]:
+    looks: dict[int, TrackLook] | None = None,
+) -> tuple[dict[int, str], dict[int, int]]:
     """Stitch the kept, visible tracks of ``video`` into slots and write ``identities.json``.
 
     ``rows`` are track rows with the edits applied, after filtering (play area, min
     duration). Hidden tracks (referees, deleted) are left out. ``pins`` maps tracks matched to a
     clicked player to that click ("frame:key"); ``pin_sides`` gives their side of the net
     ("near"/"far"), used when the event has no teams. After an odd number of
-    ``side_switches`` the halves count the other way round.
+    ``side_switches`` the halves count the other way round. With ``looks`` the tracks are
+    joined by looks and jersey number, else by time and place only. Returns the slot and,
+    where it could be read, the jersey number per track.
     DE: Gefilterte, sichtbare Tracks zu Slots verbinden und ``identities.json`` schreiben.
-    ``pins``: Tracks, die einem angeklickten Spieler zugeordnet sind.
+    ``pins``: Tracks, die einem angeklickten Spieler zugeordnet sind. Mit ``looks`` nach
+    Aussehen und Rückennummer, sonst nur nach Zeit und Ort. Liefert Slot und, wo lesbar,
+    Nummer je Track.
     """
     tracks = {t.track_no: t for t in db.scalars(select(Track).where(Track.video_id == video.id))}
     by_track = {
@@ -106,17 +113,12 @@ def compute_identities(
         # No teams known (event without teams): split by side of the net, so there are
         # two groups of 6 (A near, B far) instead of one long "?" or A1–A14 list.
         # DE: Keine Teams bekannt: nach Netzseite trennen, zwei Gruppen à 6 (A nah, B fern).
-        sides = pin_sides or {}
-        groups = {
-            no: (
-                f"side:{sides[no]}"
-                if no in sides
-                else SIDE_NEAR
-                if float(np.median(xy[no][1])) < NET_Y_M
-                else SIDE_FAR
-            )
-            for no in by_track
-        }
+        near = {no: float(np.median(xy[no][1])) < NET_Y_M for no in by_track}
+        if looks:
+            people = people_of(make_tracklets(by_track, xy, groups), looks)
+            near = sides_by_look(people, near, {no: xy[no][1] for no in by_track})
+        near |= {no: side == "near" for no, side in (pin_sides or {}).items() if no in near}
+        groups = {no: SIDE_NEAR if near[no] else SIDE_FAR for no in by_track}
         group_labels = {SIDE_NEAR: "A", SIDE_FAR: "B"}
         capacity = {SIDE_NEAR: TEAM_CAPACITY - 1, SIDE_FAR: TEAM_CAPACITY - 1}
     # Room for every player clicked on one frame (e.g. a libero without its own colour).
@@ -128,14 +130,20 @@ def compute_identities(
     for (group, _frame), count in per_frame.items():
         capacity[group] = max(capacity.get(group, TEAM_CAPACITY), count)
     tracklets = make_tracklets(by_track, xy, groups)
-    identities = stitch_identities(
-        tracklets, group_labels=group_labels, capacity=capacity, pins=pins
-    )
+    numbers: dict[int, int] = {}
+    if looks:
+        identities, numbers = slots_by_look(
+            tracklets, looks, group_labels=group_labels, capacity=capacity, pins=pins
+        )
+    else:
+        identities = stitch_identities(
+            tracklets, group_labels=group_labels, capacity=capacity, pins=pins
+        )
     write_text_atomic(
         _path(storage, video),
         json.dumps({str(no): label for no, label in sorted(identities.items())}, indent=1),
     )
-    return identities
+    return identities, numbers
 
 
 def load_identities(db: Session, storage: Storage, video: Video) -> dict[int, str]:

@@ -206,6 +206,6 @@ clip and finds nearly all of its players; every rally of the clip still has its 
 
 ## v3 — later
 
-TrackNet-style ball model (if YOLO ball is not enough), ball height/3D, action recognition (serve/attack/block), jersey-number OCR, automatic
+TrackNet-style ball model (if YOLO ball is not enough), ball height/3D, action recognition (serve/attack/block), automatic
 court-line calibration, continuous moving-camera compensation, pose (jump count), desktop app (Tauri)
 with ONNX Runtime, mobile apps.
