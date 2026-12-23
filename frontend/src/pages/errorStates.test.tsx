@@ -24,10 +24,10 @@ describe('a failed request is not shown as "no data"', () => {
   })
 
   it.each([
-    ['players', <PlayersTab eventId="e-players" />, /Статистики ще немає/],
-    ['formation', <FormationTab eventId="e-formation" />, /Розіграш/],
-    ['rallies', <RalliesTab eventId="e-rallies" />, /Розіграш/],
-    ['events', <EventsPage />, 'Ще немає подій'],
+    ['players', <PlayersTab eventId="e-players" onOpenVideos={() => {}} />, /Статистики ще немає/],
+    ['formation', <FormationTab eventId="e-formation" onOpenVideos={() => {}} />, /Розіграш/],
+    ['rallies', <RalliesTab eventId="e-rallies" onOpenVideos={() => {}} onWatch={() => {}} />, /Розіграш/],
+    ['events', <EventsPage />, /Ще немає подій/],
   ])('%s', async (_name, page, emptyText) => {
     show(page)
     expect((await screen.findAllByRole('alert'))[0]).toHaveTextContent(/Немає зв'язку/)
@@ -43,7 +43,7 @@ describe('a failed request is not shown as "no data"', () => {
       json: async () => [],
     } as unknown as Response)
     fireEvent.click(button)
-    expect(await screen.findByText('Ще немає команд')).toBeInTheDocument()
+    expect(await screen.findByText(/Ще немає команд/)).toBeInTheDocument()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 })

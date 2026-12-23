@@ -23,7 +23,39 @@ export const COURT_POINTS: CourtPoint[] = [
   { name: 'center_r', x_m: 9, y_m: 9 },
 ]
 
-export const EXTENDED_COURT = { x_min: -4, x_max: 13, y_min: -8, y_max: 26 }
+interface Area {
+  x_min: number
+  x_max: number
+  y_min: number
+  y_max: number
+}
+
+interface CanvasPoint {
+  x: number
+  y: number
+  scale: number
+}
+
+export const EXTENDED_COURT: Area = { x_min: -4, x_max: 13, y_min: -8, y_max: 26 }
+
+// The minimap keeps some free zone in view: servers stand behind the end line.
+// DE: Die Minikarte zeigt etwas Freizone: Aufschläger stehen hinter der Grundlinie.
+export const MINIMAP_AREA: Area = { x_min: -2, x_max: 11, y_min: -3, y_max: 21 }
+
+function areaToCanvas(
+  area: Area,
+  x_m: number,
+  y_m: number,
+  width: number,
+  height: number,
+): CanvasPoint {
+  const w = area.x_max - area.x_min
+  const h = area.y_max - area.y_min
+  const scale = Math.min(width / w, height / h)
+  const ox = (width - w * scale) / 2
+  const oy = (height - h * scale) / 2
+  return { x: ox + (x_m - area.x_min) * scale, y: oy + (area.y_max - y_m) * scale, scale }
+}
 
 /** Map extended-court metres (x∈[-4,13], y∈[-8,26]) to canvas pixels (y flipped). */
 export function extendedToCanvas(
@@ -31,13 +63,18 @@ export function extendedToCanvas(
   y_m: number,
   width: number,
   height: number,
-): { x: number; y: number; scale: number } {
-  const w = EXTENDED_COURT.x_max - EXTENDED_COURT.x_min
-  const h = EXTENDED_COURT.y_max - EXTENDED_COURT.y_min
-  const scale = Math.min(width / w, height / h)
-  const ox = (width - w * scale) / 2
-  const oy = (height - h * scale) / 2
-  return { x: ox + (x_m - EXTENDED_COURT.x_min) * scale, y: oy + (EXTENDED_COURT.y_max - y_m) * scale, scale }
+): CanvasPoint {
+  return areaToCanvas(EXTENDED_COURT, x_m, y_m, width, height)
+}
+
+/** Map court metres to minimap pixels (y flipped). */
+export function minimapToCanvas(
+  x_m: number,
+  y_m: number,
+  width: number,
+  height: number,
+): CanvasPoint {
+  return areaToCanvas(MINIMAP_AREA, x_m, y_m, width, height)
 }
 
 export const COURT_LINES: [number, number, number, number][] = [

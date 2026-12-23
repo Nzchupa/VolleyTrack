@@ -4,12 +4,20 @@ import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 
 import { Minimap } from '@/features/player/Minimap'
+import { EmptyState } from '@/components/EmptyState'
 import { ErrorState } from '@/components/ErrorState'
+import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { Select } from '@/components/ui/select'
 import { ralliesApi, videosApi } from '@/lib/api'
 
-export function FormationTab({ eventId }: { eventId: string }) {
+interface FormationTabProps {
+  eventId: string
+  /** Opens the videos of the event, where the missing step is done. */
+  onOpenVideos: () => void
+}
+
+export function FormationTab({ eventId, onOpenVideos }: FormationTabProps) {
   const { t } = useTranslation()
   const videos = useQuery({ queryKey: ['videos', eventId], queryFn: () => videosApi.list(eventId) })
   const firstVideo = videos.data?.[0]
@@ -34,9 +42,9 @@ export function FormationTab({ eventId }: { eventId: string }) {
 
   if (!rallies.data?.length) {
     return (
-      <div className="mt-4 rounded-lg border border-dashed border-border p-6 text-sm text-muted-foreground">
-        {t('rallies.empty')}
-      </div>
+      <EmptyState text={t('rallies.empty')}>
+        <Button onClick={onOpenVideos}>{t('event.toVideos')}</Button>
+      </EmptyState>
     )
   }
 

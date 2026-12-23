@@ -5,6 +5,7 @@ import { Pencil, Plus, Trash2, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { EmptyState } from '@/components/EmptyState'
 import { ErrorState } from '@/components/ErrorState'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -84,7 +85,7 @@ export default function TeamsPage() {
 
   return (
     <div>
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <h1 className="text-2xl font-bold md:text-3xl">{t('pages.teams.title')}</h1>
         <Button onClick={openCreate}>
           <Plus size={16} />
@@ -95,7 +96,7 @@ export default function TeamsPage() {
       {teams.isPending ? (
         <p className="mt-6 text-muted-foreground">{t('common.loading')}</p>
       ) : teams.data && teams.data.length > 0 ? (
-        <div className="mt-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="mt-6 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {teams.data.map((team) => (
             <TeamCard
               key={team.id}
@@ -108,7 +109,12 @@ export default function TeamsPage() {
       ) : teams.isError ? (
         <ErrorState error={teams.error} onRetry={() => void teams.refetch()} />
       ) : (
-        <EmptyState text={t('pages.teams.empty')} />
+        <EmptyState text={t('pages.teams.empty')}>
+          <Button onClick={openCreate}>
+            <Plus size={16} />
+            {t('pages.teams.action')}
+          </Button>
+        </EmptyState>
       )}
 
       <Dialog open={open} onClose={close} title={editing ? t('teams.edit') : t('teams.create')}>
@@ -211,7 +217,7 @@ function TeamCard({ team, onEdit, onDelete }: { team: Team; onEdit: () => void; 
           className="h-3 w-3 shrink-0 rounded-full border border-border"
           style={{ backgroundColor: team.color_primary }}
         />
-        <span className="flex-1 truncate font-semibold">{team.name}</span>
+        <span className="min-w-0 flex-1 truncate font-semibold">{team.name}</span>
         {team.is_mine && <Badge>{t('teams.isMine')}</Badge>}
         <button type="button" onClick={onEdit} className="rounded-md p-1 hover:bg-accent" aria-label={t('common.edit')}>
           <Pencil size={16} />
@@ -257,13 +263,5 @@ function TeamCard({ team, onEdit, onDelete }: { team: Team; onEdit: () => void; 
         </form>
       </div>
     </Card>
-  )
-}
-
-function EmptyState({ text }: { text: string }) {
-  return (
-    <div className="mt-6 flex items-center justify-center rounded-lg border border-dashed border-border p-10 text-center">
-      <p className="text-muted-foreground">{text}</p>
-    </div>
   )
 }

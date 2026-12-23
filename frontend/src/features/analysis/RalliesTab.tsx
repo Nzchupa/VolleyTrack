@@ -1,9 +1,12 @@
 import { useState } from 'react'
 
 import { useQuery } from '@tanstack/react-query'
+import { Play } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
+import { EmptyState } from '@/components/EmptyState'
 import { ErrorState } from '@/components/ErrorState'
+import { Button } from '@/components/ui/button'
 import { Minimap } from '@/features/player/Minimap'
 import { PointButtons } from '@/features/score/PointButtons'
 import { scoreApi, teamsApi, type BallHint } from '@/lib/api'
@@ -34,7 +37,15 @@ function BallCell({
   )
 }
 
-export function RalliesTab({ eventId }: { eventId: string }) {
+interface RalliesTabProps {
+  eventId: string
+  /** Opens the videos of the event, where the missing step is done. */
+  onOpenVideos: () => void
+  /** Opens a video in the player at a time in seconds. */
+  onWatch: (videoId: string, time: number) => void
+}
+
+export function RalliesTab({ eventId, onOpenVideos, onWatch }: RalliesTabProps) {
   const { t } = useTranslation()
   const [selected, setSelected] = useState<string | null>(null)
 
@@ -58,9 +69,9 @@ export function RalliesTab({ eventId }: { eventId: string }) {
 
   if (rallies.length === 0) {
     return (
-      <div className="mt-4 rounded-lg border border-dashed border-border p-6 text-sm text-muted-foreground">
-        {t('rallies.empty')}
-      </div>
+      <EmptyState text={t('rallies.empty')}>
+        <Button onClick={onOpenVideos}>{t('event.toVideos')}</Button>
+      </EmptyState>
     )
   }
 
@@ -82,6 +93,9 @@ export function RalliesTab({ eventId }: { eventId: string }) {
           <thead>
             <tr className="border-b border-border text-left text-muted-foreground">
               <th className="p-2">{t('rallies.no')}</th>
+              <th className="p-2">
+                <span className="sr-only">{t('rallies.watch')}</span>
+              </th>
               <th className="p-2">{t('rallies.start')}</th>
               <th className="p-2">{t('rallies.duration')}</th>
               <th className="p-2">{t('rallies.serving')}</th>
@@ -107,6 +121,19 @@ export function RalliesTab({ eventId }: { eventId: string }) {
                 }
               >
                 <td className="p-2">{index + 1}</td>
+                <td className="p-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      onWatch(rally.video_id, rally.frame_start / rally.fps)
+                    }}
+                  >
+                    <Play size={14} />
+                    {t('rallies.watch')}
+                  </Button>
+                </td>
                 <td className="p-2 tabular-nums">{mmss(rally.frame_start / rally.fps)}</td>
                 <td className="p-2 tabular-nums">
                   {((rally.frame_end - rally.frame_start) / rally.fps).toFixed(1)} с

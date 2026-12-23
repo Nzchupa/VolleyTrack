@@ -1,14 +1,18 @@
 import { useEffect, useRef, useState } from 'react'
 
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Pause, Play, StepBack, StepForward } from 'lucide-react'
+import { Pause, Play, SkipBack, SkipForward, StepBack, StepForward } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
-import { overlayApi, type TrackDisplay } from '@/lib/api'
+import { overlayApi, teamsApi, type TrackDisplay } from '@/lib/api'
+import { cssVar, readableOn } from '@/lib/canvas'
 
+import type { PickedTrack } from './AssignForm'
+import { formatClock } from './exportRequest'
 import {
   ballTrail,
+  boxAt,
   boxesAt,
   frameAt,
   indexBall,
@@ -38,10 +42,40 @@ interface VideoPlayerProps {
   /** Also draw people judged off the court (bench, spectators, referee). */
   allPeople?: boolean
   onAllPeopleChange?: (value: boolean) => void
+  /** Track drawn as selected. */
+  selectedId?: string | null
+  /** A click on a box picks the player, elsewhere null; without it a click only plays. */
+  onPick?: (picked: PickedTrack | null) => void
+  /** Start times of the rallies, for the "previous/next rally" buttons. */
+  rallyStarts?: number[]
+  /** Time where the video came to rest: paused, or moved while paused. */
+  onSettle?: (time: number) => void
 }
 
-function cssVar(name: string): string {
-  return getComputedStyle(document.documentElement).getPropertyValue(name).trim()
+// Reach of a tap around a box, in CSS pixels: far players are only ~15 px wide.
+// DE: Reichweite eines Tipps um eine Box in CSS-Pixeln; entfernte Spieler sind nur ~15 px breit.
+const TAP_REACH_PX = 6
+const JUMP_S = 5
+
+/** Fields that use the arrow keys or typing themselves. */
+function keepsKeys(target: EventTarget | null): boolean {
+  return (
+    target instanceof HTMLElement &&
+    target.closest('input:not([type=checkbox]), select, textarea') !== null
+  )
+}
+
+/**
+ * Where the picture lies in the player. The video is letterboxed (object-fit: contain)
+ * inside the 16:9 box, so boxes map into the drawn picture, not into the whole canvas.
+ * DE: Lage des Bildes im Player. Das Video ist eingepasst (contain), Boxen gehören daher ins
+ * sichtbare Bild, nicht in die ganze Fläche.
+ */
+function pictureIn(video: HTMLVideoElement, width: number, height: number) {
+  const vw = video.videoWidth || 1
+  const vh = video.videoHeight || 1
+  const scale = Math.min(width / vw, height / vh)
+  return { scale, ox: (width - vw * scale) / 2, oy: (height - vh * scale) / 2 }
 }
 
 export function VideoPlayer({
@@ -51,6 +85,10 @@ export function VideoPlayer({
   seekTo,
   allPeople = false,
   onAllPeopleChange,
+  selectedId = null,
+  onPick,
+  rallyStarts,
+  onSettle,
 }: VideoPlayerProps) {
   const { t } = useTranslation()
   const videoRef = useRef<HTMLVideoElement>(null)
@@ -62,6 +100,8 @@ export function VideoPlayer({
   const [showBall, setShowBall] = useState(true)
   const [showSkeletons, setShowSkeletons] = useState(false)
   const [currentTime, setCurrentTime] = useState(0)
+  const [duration, setDuration] = useState(0)
+  const teams = useQuery({ queryKey: ['teams'], queryFn: teamsApi.list })
 
   const queryClient = useQueryClient()
   const windowStart = Math.floor(currentTime / WINDOW_S) * WINDOW_S
@@ -80,14 +120,20 @@ export function VideoPlayer({
   const indexRef = useRef<OverlayIndex>(new Map())
   const tracksRef = useRef<Record<string, TrackDisplay>>({})
   const ballRef = useRef<BallIndex>(new Map())
-  const optionsRef = useRef({ showBoxes, showIds, showSkeletons, showBall, fps })
+  const optionsRef = useRef({ showBoxes, showIds, showSkeletons, showBall, fps, selectedId })
+  const teamColorRef = useRef(new Map<string, string>())
+  const settleRef = useRef(onSettle)
+  settleRef.current = onSettle
   useEffect(() => {
     indexRef.current = indexOverlay(overlay.data)
     tracksRef.current = overlay.data?.tracks ?? {}
     ballRef.current = indexBall(overlay.data)
-    optionsRef.current = { showBoxes, showIds, showSkeletons, showBall, fps }
+    optionsRef.current = { showBoxes, showIds, showSkeletons, showBall, fps, selectedId }
+    teamColorRef.current = new Map(
+      (teams.data ?? []).map((team) => [team.id, team.color_primary]),
+    )
     drawOverlay(videoRef.current?.currentTime ?? 0)
-  }, [overlay.data, fps, showBoxes, showIds, showSkeletons, showBall])
+  }, [overlay.data, teams.data, fps, selectedId, showBoxes, showIds, showSkeletons, showBall])
 
   // Prefetch the next window so boxes do not vanish while it loads at the boundary.
   // DE: Nächstes Fenster vorladen, damit Boxen an der Grenze nicht verschwinden.
@@ -132,9 +178,15 @@ export function VideoPlayer({
       }
     }
     const redraw = () => drawOverlay(video.currentTime)
+    const onSeeked = () => {
+      redraw()
+      if (video.paused) {
+        settleRef.current?.(video.currentTime)
+      }
+    }
     loop()
     video.addEventListener('timeupdate', onTime)
-    video.addEventListener('seeked', redraw)
+    video.addEventListener('seeked', onSeeked)
     video.addEventListener('loadeddata', redraw)
     window.addEventListener('resize', redraw)
     return () => {
@@ -145,7 +197,7 @@ export function VideoPlayer({
         cancelAnimationFrame(handle)
       }
       video.removeEventListener('timeupdate', onTime)
-      video.removeEventListener('seeked', redraw)
+      video.removeEventListener('seeked', onSeeked)
       video.removeEventListener('loadeddata', redraw)
       window.removeEventListener('resize', redraw)
     }
@@ -164,7 +216,7 @@ export function VideoPlayer({
     if (!canvas || !video) {
       return
     }
-    const { showBoxes, showIds, showSkeletons, showBall, fps } = optionsRef.current
+    const { showBoxes, showIds, showSkeletons, showBall, fps, selectedId } = optionsRef.current
     const ctx = canvas.getContext('2d')
     if (!ctx) {
       return
@@ -185,19 +237,18 @@ export function VideoPlayer({
     if (boxes.length === 0 && trail.length === 0) {
       return
     }
-    const vw = video.videoWidth || 1
-    const vh = video.videoHeight || 1
-    // The video is letterboxed (object-fit: contain) inside the 16:9 box; map boxes into
-    // the drawn picture, not the whole canvas, or non-16:9 videos get shifted boxes.
-    // DE: Das Video ist eingepasst (contain); Boxen ins sichtbare Bild abbilden.
-    const scale = Math.min(width / vw, height / vh)
-    const ox = (width - vw * scale) / 2
-    const oy = (height - vh * scale) / 2
+    const { scale, ox, oy } = pictureIn(video, width, height)
     const accent = cssVar('--accent')
+    const unknown = cssVar('--box-unknown')
 
     for (const [trackId, x1, y1, x2, y2, interpolated, keypoints] of boxes) {
-      ctx.strokeStyle = accent
-      ctx.lineWidth = 2
+      const selected = trackId === selectedId
+      const teamId = tracksRef.current[trackId]?.team_id
+      // Team colours are the owner's data (team library), not UI styling.
+      // DE: Teamfarben sind Nutzerdaten (Teambibliothek), kein UI-Styling.
+      const color = selected ? accent : ((teamId && teamColorRef.current.get(teamId)) || unknown)
+      ctx.strokeStyle = color
+      ctx.lineWidth = selected ? 3 : 2
       // Dashed = filled in between detections, not seen by the detector on this frame.
       // DE: Gestrichelt = zwischen Erkennungen ergänzt, in diesem Frame nicht erkannt.
       ctx.setLineDash(interpolated ? [6, 4] : [])
@@ -220,10 +271,17 @@ export function VideoPlayer({
         // Jersey number if assigned, else the stable slot (A3), never the raw tracker id.
         // DE: Rückennummer, sonst der stabile Slot (A3), nie die rohe Tracker-ID.
         const label = tracksRef.current[trackId]?.label ?? `#${trackId}`
-        ctx.fillStyle = accent
-        ctx.font = 'bold 13px system-ui, sans-serif'
+        ctx.font = 'bold 12px system-ui, sans-serif'
         ctx.setLineDash([])
-        ctx.fillText(label, ox + x1 * scale, oy + y1 * scale - 4)
+        // On a plate of the team's colour: a dark blue number was lost in the picture.
+        // DE: Auf einer Plakette in Teamfarbe; eine dunkelblaue Nummer ging im Bild unter.
+        const plate = ctx.measureText(label).width + 6
+        const left = ox + x1 * scale
+        const top = oy + y1 * scale - 16
+        ctx.fillStyle = color
+        ctx.fillRect(left - 1, top, plate, 15)
+        ctx.fillStyle = selected ? cssVar('--on-accent') : readableOn(color)
+        ctx.fillText(label, left + 2, top + 11.5)
       }
       ctx.globalAlpha = 1
     }
@@ -257,6 +315,81 @@ export function VideoPlayer({
     }
   }
 
+  function onPictureClick(event: React.MouseEvent<HTMLVideoElement>) {
+    const video = event.currentTarget
+    if (onPick) {
+      const rect = video.getBoundingClientRect()
+      const { scale, ox, oy } = pictureIn(video, rect.width, rect.height)
+      const x = (event.clientX - rect.left - ox) / scale
+      const y = (event.clientY - rect.top - oy) / scale
+      const reach = TAP_REACH_PX / scale
+      const boxes = showBoxes || showIds ? boxesAt(indexRef.current, frameAt(video.currentTime, fps)) : []
+      const hit =
+        boxAt(boxes, x, y) ??
+        boxAt(
+          boxes.map(([id, x1, y1, x2, y2]) => [id, x1 - reach, y1 - reach, x2 + reach, y2 + reach]),
+          x,
+          y,
+        )
+      const info = hit && tracksRef.current[hit[0]]
+      if (info) {
+        video.pause()
+        onPick({ id: hit[0], info })
+        return
+      }
+      onPick(null)
+    }
+    togglePlay()
+  }
+
+  function jump(seconds: number) {
+    const video = videoRef.current
+    if (video) {
+      video.currentTime = Math.max(0, Math.min(video.duration || 0, video.currentTime + seconds))
+    }
+  }
+
+  // The next start, or the previous one; shortly after a start "previous" means the one before.
+  // DE: Der nächste Beginn oder der vorige; kurz nach einem Beginn meint „voriger“ den davor.
+  const nextRally = rallyStarts?.find((start) => start > currentTime + 0.1)
+  const previousRally = rallyStarts?.filter((start) => start < currentTime - 1).at(-1)
+  function goTo(time: number | undefined) {
+    if (time !== undefined && videoRef.current) {
+      videoRef.current.currentTime = time
+    }
+  }
+
+  // No dependencies: the handler must see the current time and rallies.
+  // DE: Ohne Abhängigkeiten: der Handler braucht die aktuelle Zeit und Ballwechsel.
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      const modified = event.ctrlKey || event.metaKey || event.altKey
+      if (modified || keepsKeys(event.target) || document.querySelector('[role=dialog]')) {
+        return
+      }
+      if (event.code === 'Space') {
+        // A focused button or checkbox is pressed by the space bar itself.
+        // DE: Fokussierte Knöpfe und Kästchen reagieren selbst auf die Leertaste.
+        if (event.target instanceof HTMLElement && event.target.closest('button, a, input, summary')) {
+          return
+        }
+        togglePlay()
+      } else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+        const direction = event.key === 'ArrowLeft' ? -1 : 1
+        if (event.shiftKey) {
+          jump(direction * JUMP_S)
+        } else {
+          step(direction)
+        }
+      } else {
+        return
+      }
+      event.preventDefault()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  })
+
   function togglePlay() {
     const video = videoRef.current
     if (!video) {
@@ -264,10 +397,8 @@ export function VideoPlayer({
     }
     if (video.paused) {
       void video.play()
-      setPlaying(true)
     } else {
       video.pause()
-      setPlaying(false)
     }
   }
 
@@ -277,7 +408,6 @@ export function VideoPlayer({
       return
     }
     video.pause()
-    setPlaying(false)
     // Seek to the middle of the target frame so the browser cannot land on its neighbour.
     // DE: In die Mitte des Zielframes springen, damit der Browser nicht beim Nachbarn landet.
     const frame = Math.max(0, frameAt(video.currentTime, fps) + direction)
@@ -291,23 +421,79 @@ export function VideoPlayer({
           ref={videoRef}
           src={`/api/videos/${videoId}/stream`}
           className="h-full w-full"
-          onClick={togglePlay}
+          playsInline
+          onClick={onPictureClick}
+          onLoadedMetadata={(event) => setDuration(event.currentTarget.duration)}
+          // The video itself says whether it plays: it also stops at its end or by a media key.
+          // DE: Das Video meldet selbst, ob es läuft: es stoppt auch am Ende oder per Medientaste.
+          onPlay={() => setPlaying(true)}
+          onPause={(event) => {
+            setPlaying(false)
+            onSettle?.(event.currentTarget.currentTime)
+          }}
+          onEnded={() => setPlaying(false)}
         />
         <canvas ref={canvasRef} className="pointer-events-none absolute inset-0 h-full w-full" />
       </div>
 
       <div className="mt-2 flex flex-wrap items-center gap-2">
-        <Button variant="outline" size="sm" onClick={togglePlay}>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={togglePlay}
+          aria-label={t(playing ? 'player.pause' : 'player.play')}
+          title={t(playing ? 'player.pause' : 'player.play')}
+        >
           {playing ? <Pause size={16} /> : <Play size={16} />}
         </Button>
-        <Button variant="outline" size="sm" onClick={() => step(-1)}>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => step(-1)}
+          aria-label={t('player.frameBack')}
+          title={t('player.frameBack')}
+        >
           <StepBack size={16} />
         </Button>
-        <Button variant="outline" size="sm" onClick={() => step(1)}>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => step(1)}
+          aria-label={t('player.frameForward')}
+          title={t('player.frameForward')}
+        >
           <StepForward size={16} />
         </Button>
+        {rallyStarts && rallyStarts.length > 0 && (
+          <>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => goTo(previousRally)}
+              disabled={previousRally === undefined}
+              aria-label={t('player.previousRally')}
+              title={t('player.previousRally')}
+            >
+              <SkipBack size={16} />
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => goTo(nextRally)}
+              disabled={nextRally === undefined}
+              aria-label={t('player.nextRally')}
+              title={t('player.nextRally')}
+            >
+              <SkipForward size={16} />
+            </Button>
+          </>
+        )}
+        <span className="text-sm tabular-nums">
+          {formatClock(currentTime)} / {formatClock(duration)}
+        </span>
         <select
           className="h-9 rounded-md border border-input bg-secondary px-2 text-sm"
+          aria-label={t('player.speed')}
           value={speed}
           onChange={(event) => {
             const value = Number(event.target.value)

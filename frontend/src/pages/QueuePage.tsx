@@ -3,14 +3,21 @@ import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { RotateCcw, Trash2, XCircle } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
+import { Link } from 'react-router-dom'
 import { toast } from 'sonner'
 
 import { BackButton } from '@/components/BackButton'
+import { EmptyState } from '@/components/EmptyState'
 import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
+import { Card } from '@/components/ui/card'
 import { Progress } from '@/components/ui/progress'
-import { jobErrorText } from '@/features/jobs/jobError'
+import { useRemaining } from '@/features/jobs/eta'
+import { groupJobs, isActive } from '@/features/jobs/groupJobs'
+import { JobError } from '@/features/jobs/JobError'
+import { stageText } from '@/features/jobs/stageText'
 import { jobsApi, type Job } from '@/lib/api'
+import { durationText } from '@/lib/format'
 
 const STATUS_VARIANT: Record<string, 'default' | 'secondary' | 'muted' | 'destructive'> = {
   queued: 'muted',
@@ -80,7 +87,6 @@ export default function QueuePage() {
     onError: (error) => toast.error(error.message),
   })
 
-  const isActive = (job: Job) => job.status === 'queued' || job.status === 'running'
   const hasFinished = (jobs.data ?? []).some((job) => !isActive(job))
 
   const retry = useMutation({
@@ -89,10 +95,62 @@ export default function QueuePage() {
     onError: (error) => toast.error(error.message),
   })
 
+  const remaining = useRemaining(jobs.data ?? [])
+
+  const row = (job: Job) => {
+    const left = remaining(job)
+    return (
+      <div key={job.id}>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="min-w-0 basis-full text-sm font-medium sm:flex-1 sm:basis-0">
+            {t(`job.kind.${job.kind}`, job.kind)}
+            {job.preset ? ` · ${t(`preset.${job.preset}`, job.preset)}` : ''}
+          </span>
+          <Badge variant={STATUS_VARIANT[job.status] ?? 'muted'}>
+            {t(`job.status.${job.status}`, { defaultValue: job.status })}
+          </Badge>
+          {(job.status === 'failed' || job.status === 'cancelled') && (
+            <Button size="sm" variant="outline" onClick={() => retry.mutate(job.id)}>
+              <RotateCcw size={16} />
+              {t('job.retry')}
+            </Button>
+          )}
+          {isActive(job) ? (
+            <Button size="sm" variant="ghost" onClick={() => cancel.mutate(job.id)}>
+              <XCircle size={16} />
+              {t('job.cancel')}
+            </Button>
+          ) : (
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => remove.mutate(job.id)}
+              aria-label={t('job.remove')}
+              title={t('job.remove')}
+            >
+              <Trash2 size={16} />
+            </Button>
+          )}
+        </div>
+        {job.status === 'running' && <Progress value={job.progress * 100} className="mt-2" />}
+        {(job.status === 'running' || job.status === 'done') && (
+          <p className="mt-1 flex flex-wrap justify-between gap-x-3 text-xs text-muted-foreground tabular-nums">
+            <span>
+              {job.status === 'running' && `${Math.floor(job.progress * 100)} % · `}
+              {stageText(t, job.stage)}
+            </span>
+            {left !== null && <span>{t('job.left', { time: durationText(t, left) })}</span>}
+          </p>
+        )}
+        <JobError job={job} />
+      </div>
+    )
+  }
+
   return (
     <div>
       <BackButton fallback="/" />
-      <div className="flex items-center justify-between gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
         <h1 className="text-2xl font-bold md:text-3xl">{t('pages.queue.title')}</h1>
         <Button
           variant="outline"
@@ -111,61 +169,44 @@ export default function QueuePage() {
         </p>
       )}
       {jobs.data && jobs.data.length > 0 ? (
-        <div className="mt-4 space-y-2">
-          {jobs.data.map((job) => (
-            <div key={job.id} className="rounded-lg border border-border bg-card p-3">
-              <div className="flex items-center gap-2">
-                <span className="flex-1 font-medium">
-                  {t(`job.kind.${job.kind}`, job.kind)}
-                  {job.preset ? ` · ${job.preset}` : ''}
-                </span>
-                <Badge variant={STATUS_VARIANT[job.status] ?? 'muted'}>
-                  {t(`job.status.${job.status}`, { defaultValue: job.status })}
-                </Badge>
-                <button
-                  type="button"
-                  onClick={() => cancel.mutate(job.id)}
-                  className="rounded p-1 hover:bg-accent disabled:opacity-30"
-                  disabled={!isActive(job)}
-                  aria-label={t('job.cancel')}
-                >
-                  <XCircle size={16} />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => retry.mutate(job.id)}
-                  className="rounded p-1 hover:bg-accent disabled:opacity-30"
-                  disabled={job.status !== 'failed' && job.status !== 'cancelled'}
-                  aria-label={t('job.retry')}
-                >
-                  <RotateCcw size={16} />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => remove.mutate(job.id)}
-                  className="rounded p-1 hover:bg-accent disabled:opacity-30"
-                  disabled={isActive(job)}
-                  aria-label={t('job.remove')}
-                >
-                  <Trash2 size={16} />
-                </button>
+        <div className="mt-4 space-y-3">
+          {groupJobs(jobs.data).map((group) => (
+            <Card key={group.videoId}>
+              <div className="min-w-0">
+                {group.eventId ? (
+                  <Link
+                    to={`/events/${group.eventId}`}
+                    className="font-semibold break-words hover:underline"
+                  >
+                    {group.eventTitle}
+                  </Link>
+                ) : null}
+                <p className="text-sm break-words text-muted-foreground">{group.videoName}</p>
               </div>
-              <Progress value={job.progress * 100} className="mt-2" />
-              <p className="mt-1 text-xs text-muted-foreground">{job.stage ?? ''}</p>
-              {job.error && (
-                <p className="mt-1 text-sm break-words text-destructive">
-                  {jobErrorText(t, job.error)}
-                </p>
+              {group.open.length > 0 ? (
+                <div className="mt-3 space-y-3">{group.open.map(row)}</div>
+              ) : (
+                <p className="mt-2 text-sm">{t('job.allDone')}</p>
               )}
-            </div>
+              {group.past.length > 0 && (
+                <details className="mt-3">
+                  <summary className="cursor-pointer text-sm text-muted-foreground">
+                    {t('job.past', { count: group.past.length })}
+                  </summary>
+                  <div className="mt-3 space-y-3">{group.past.map(row)}</div>
+                </details>
+              )}
+            </Card>
           ))}
         </div>
       ) : jobs.isError ? null : jobs.isPending ? (
         <p className="mt-6 text-muted-foreground">{t('common.loading')}</p>
       ) : (
-        <div className="mt-6 flex items-center justify-center rounded-lg border border-dashed border-border p-10 text-center">
-          <p className="text-muted-foreground">{t('pages.queue.empty')}</p>
-        </div>
+        <EmptyState text={t('pages.queue.empty')}>
+          <Link to="/" className={buttonVariants()}>
+            {t('pages.queue.toEvents')}
+          </Link>
+        </EmptyState>
       )}
     </div>
   )

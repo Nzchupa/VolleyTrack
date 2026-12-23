@@ -79,7 +79,7 @@ export function Layout() {
             end={to === '/'}
             className={({ isActive }) =>
               cn(
-                'flex flex-1 flex-col items-center gap-1 py-2 text-xs',
+                'flex flex-auto flex-col items-center gap-1 px-1 py-2 text-xs',
                 isActive ? 'text-accent-text' : 'text-muted-foreground',
               )
             }

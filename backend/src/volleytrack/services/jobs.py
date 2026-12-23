@@ -11,7 +11,7 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from volleytrack.core.storage import Storage
-from volleytrack.db.models import Job, User, Video, utcnow
+from volleytrack.db.models import Event, Job, User, Video, utcnow
 from volleytrack.db.repositories import videos as videos_repo
 
 # "ball" runs right after "detect" so both GPU passes stay together; "stats" uses it.
@@ -49,6 +49,25 @@ def list_jobs(db: Session, user: User, *, status: str | None = None) -> list[Job
     if status is not None:
         statement = statement.where(Job.status == status)
     return list(db.scalars(statement))
+
+
+def list_jobs_with_names(
+    db: Session, user: User, *, status: str | None = None
+) -> list[tuple[Job, str, str, str]]:
+    """Jobs with event id, event title and video file name.
+
+    DE: Jobs mit Event-ID, Eventtitel und Videodateiname.
+    """
+    statement = (
+        select(Job, Video.event_id, Event.title, Video.original_filename)
+        .join(Video, Video.id == Job.video_id)
+        .join(Event, Event.id == Video.event_id)
+        .where(Job.owner_id == user.id)
+        .order_by(Job.created_at)
+    )
+    if status is not None:
+        statement = statement.where(Job.status == status)
+    return [tuple(row) for row in db.execute(statement)]
 
 
 def get_job(db: Session, user: User, job_id: str) -> Job | None:

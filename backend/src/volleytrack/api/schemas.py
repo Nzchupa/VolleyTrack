@@ -177,3 +177,8 @@ class JobOut(BaseModel):
     progress: float
     stage: str | None
     error: str | None
+    # Where the job belongs, for the queue; only set in job lists.
+    # DE: Wozu der Job gehört, für die Warteschlange; nur in Job-Listen gesetzt.
+    event_id: str | None = None
+    event_title: str | None = None
+    video_name: str | None = None

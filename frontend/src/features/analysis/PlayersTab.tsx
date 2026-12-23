@@ -5,14 +5,22 @@ import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router-dom'
 
 import { heatmapApi, statsApi, teamsApi, videosApi } from '@/lib/api'
+import { EmptyState } from '@/components/EmptyState'
 import { ErrorState } from '@/components/ErrorState'
+import { Button } from '@/components/ui/button'
 import { HeatmapCanvas } from './HeatmapCanvas'
 
 // Tracks seen for less than this are usually fragments (a player lost and found again,
 // people walking past); they are hidden by default so the table stays readable.
 const SHORT_TRACK_S = 10
 
-export function PlayersTab({ eventId }: { eventId: string }) {
+interface PlayersTabProps {
+  eventId: string
+  /** Opens the videos of the event, where the missing step is done. */
+  onOpenVideos: () => void
+}
+
+export function PlayersTab({ eventId, onOpenVideos }: PlayersTabProps) {
   const { t } = useTranslation()
   const [selectedKey, setSelectedKey] = useState<string | null>(null)
   const [showShort, setShowShort] = useState(false)
@@ -47,9 +55,9 @@ export function PlayersTab({ eventId }: { eventId: string }) {
 
   if (all.length === 0) {
     return (
-      <div className="mt-4 rounded-lg border border-dashed border-border p-6 text-sm text-muted-foreground">
-        {t('players.empty')}
-      </div>
+      <EmptyState text={t('players.empty')}>
+        <Button onClick={onOpenVideos}>{t('event.toVideos')}</Button>
+      </EmptyState>
     )
   }
 

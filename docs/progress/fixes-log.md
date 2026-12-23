@@ -379,3 +379,64 @@ cd ../frontend && pnpm lint && pnpm typecheck && pnpm test && pnpm build        
 - "Команди": add number 7 twice, the second time says that the number is taken.
 - Stop the app window with the API, open "Події": an error with "Спробувати ще", not "Ще немає подій".
 - Calibration: drag the slider quickly; "Кадр завантажується…" until the picture matches the number.
+
+## Design review 2026-12-22, package 1: interface bugs
+
+Numbers are those of the design report. Б1, Б2, Б3, Б7 and Б8 were already fixed by PRs 29–32.
+
+- Б4 "Події" on a phone: the title has its own line and no longer runs under the badge and buttons.
+- Б5 Heatmap: colours of `docs/DESIGN.md`, transparent where the player hardly was, no grid of squares.
+- Б6 Minimap: 2–3 m around the court are visible, so servers and players on the lines are not cut;
+  the net is thicker than the lines.
+- Б9 Lineup panel: a long team name wraps instead of pushing "Видалити" out of the card.
+- Б10 "Порівняння": readable tooltip in both themes, "Зона 1…6" and "Макс. швидкість, км/год" instead
+  of `z1` and `speed`; series colours are tokens per theme.
+- Б11 Maps, heatmap and calibration frame redraw at once when the theme changes.
+- Б12 Timeline: the rally under the playhead has "Видалити розіграш" with a confirmation (it was a
+  10 px button shown only on mouse hover, deleting at once).
+- Б13 The play button returns to "play" when the video ends or is stopped by a media key.
+- Б14 No sideways scrolling at 375 px; "Налаштування" fits in the bottom menu.
+- Б15 The mouse wheel over the calibration frame only zooms, the page stays.
+- Д1 The open tab and the current page in the bottom menu are green.
+
+### How to verify
+- "Гравці" → click a player: heatmap only where the player was. Switch the theme: it follows at once.
+- Player: seek into a rally, "Видалити розіграш" appears under the timeline and asks first.
+- Calibration in a low window: turn the wheel over the frame, the page must not move.
+
+## Design review 2026-12-22, package 2: what to do next
+
+- З1 The event shows "Що потрібно для статистики" until all is done: videos, teams, calibration,
+  processing, numbers (n of 12), rallies. The next step has the green button that leads there.
+- З2 "Черга": one card per video with its event (link) and file name, Ukrainian step and preset names,
+  percent, time left. Finished steps are folded under "Попередні кроки". The time left is measured
+  while the page is open, so it appears after about 8 seconds.
+- З14 Empty screens say what is missing and have a button for it. A search without results is no
+  longer "Ще немає подій".
+- З15 A failed step says what failed in words, the raw message is under "Технічні подробиці"
+  (unreadable file, video card out of memory, disk full have their own texts).
+- З10 (part) "Редагувати" also in the event header.
+- API: job lists (`/jobs`, `/ws/jobs`) also carry `event_id`, `event_title` and `video_name`. No schema
+  change.
+
+### How to verify
+- Open a match with an uncalibrated video: "Калібрувати" is green; after saving, "Обробити" is.
+- Start "Обробити", open "Черга": event name, step with percent, soon "ще приблизно …".
+
+## Design review 2026-12-22, package 3: player and track editor
+
+- З3 The track editor has the video. Choosing a track (list, ↑ ↓ or a click on the player) jumps to it;
+  "Розділити" cuts at the frame on screen; a join button marks the tracks that can be merged with the
+  chosen one; "Журнал змін" lists every manual change and takes back any single one.
+- Shortcuts of `docs/DESIGN.md` §7 (A, M, S, Del, Ctrl+Z, ← →, space), independent of the keyboard layout.
+  Shift + ← → jumps 5 seconds.
+- З4 Player: time and length, previous/next rally, space and arrows.
+- З5 "Розіграші" → "Дивитися" opens the rally in its video.
+- З6 The address keeps the tab, the open video and its time: reload and "Назад" return there.
+- З8 A click on a player in the video opens the number form right under the player.
+- Д2 Boxes and numbers in the team's colour, the chosen player in green, players without a team in gray.
+- Editor: "Видалити" turns into "Відновити" for a deleted track (one button instead of two).
+
+### How to verify
+- Player: click a player, type a number, Enter. The label on the video changes.
+- Editor: choose a track, stop where it jumps to another person, press S. Then undo it in "Журнал змін".

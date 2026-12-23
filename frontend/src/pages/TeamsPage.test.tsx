@@ -15,6 +15,6 @@ describe('TeamsPage', () => {
       </Providers>,
     )
 
-    expect(await screen.findByText('Ще немає команд')).toBeInTheDocument()
+    expect(await screen.findByText(/Ще немає команд/)).toBeInTheDocument()
   })
 })

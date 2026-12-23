@@ -123,6 +123,9 @@ export interface Job {
   progress: number
   stage: string | null
   error: string | null
+  event_id?: string | null
+  event_title?: string | null
+  video_name?: string | null
 }
 
 function uploadVideo(
@@ -469,6 +472,7 @@ export const tracksApi = {
   edits: (videoId: string) => request<TrackEdit[]>(`/videos/${videoId}/track-edits`),
   undoLast: (videoId: string) =>
     request<TrackEdit>(`/videos/${videoId}/track-edits/undo-last`, { method: 'POST' }),
+  undo: (editId: string) => request<TrackEdit>(`/track-edits/${editId}/undo`, { method: 'POST' }),
   list: (videoId: string) => request<TrackInfo[]>(`/videos/${videoId}/tracks`),
   assign: (videoId: string, trackNo: number, teamId: string, number: number) =>
     request<{ op: string; track_no: number; player_id: string }>(`/videos/${videoId}/track-edits`, {

@@ -23,6 +23,7 @@ its blue/orange colours are obsolete — use the tokens below.
 | `--warning` | `#F59E0B` | `#B45309` | unreliable segments, calibration error |
 | `--info` | `#38BDF8` | `#0369A1` | info badges |
 | `--ball` | `#FACC15` | `#FACC15` | ball marker + trail on the video (same in both themes, drawn over the picture) |
+| `--box-unknown` | `#E5E7EB` | `#E5E7EB` | box of a player without a team, drawn over the picture |
 | `--focus` | `#22C55E` | `#15803D` | 2 px focus outline, 2 px offset |
 
 Court rendering (minimap, heatmaps, calibration diagram, formation):
@@ -39,7 +40,11 @@ Teams: use each team's `color_primary` from the database for dots, boxes and lab
 auto contrast (white or `#04130A`, whichever has higher contrast). If two teams' colours are closer than
 ΔE 20, render team B with a white outline ring. Fallback colours: team A `#22C55E`, team B `#60A5FA`.
 
-Heatmap scale (sequential, transparent at zero): `transparent → #14532D → #22C55E → #FDE047 → #F97316`.
+Heatmap scale (sequential, transparent at zero): `transparent → #14532D → #22C55E → #FDE047 → #F97316`
+(tokens `--heat-1` … `--heat-4`).
+
+Chart series (Порівняння): `--chart-1` … `--chart-8`, one set per theme. The order is fixed: neighbours
+were checked for colour-blind readers, so do not sort or insert colours.
 
 Canvas code must read colours from CSS variables (`getComputedStyle`) and redraw on theme change.
 

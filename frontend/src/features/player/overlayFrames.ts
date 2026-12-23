@@ -34,6 +34,19 @@ export function boxesAt(index: OverlayIndex, frameIdx: number): OverlayBox[] {
   return []
 }
 
+/**
+ * Box under a point of the picture; of overlapping ones the smallest, which is the player
+ * further away and otherwise impossible to hit.
+ * DE: Box unter einem Bildpunkt; bei Überlappung die kleinste, also der entferntere Spieler,
+ * der sonst nicht zu treffen wäre.
+ */
+export function boxAt(boxes: OverlayBox[], x: number, y: number): OverlayBox | null {
+  const area = ([, x1, y1, x2, y2]: OverlayBox) => (x2 - x1) * (y2 - y1)
+  return boxes
+    .filter(([, x1, y1, x2, y2]) => x >= x1 && x <= x2 && y >= y1 && y <= y2)
+    .reduce<OverlayBox | null>((best, box) => (best && area(best) <= area(box) ? best : box), null)
+}
+
 // COCO-17 bones drawn for the skeleton overlay (keypoint index pairs).
 // DE: COCO-17-Knochen für das Skelett-Overlay (Punktindex-Paare).
 export const SKELETON_EDGES: [number, number][] = [

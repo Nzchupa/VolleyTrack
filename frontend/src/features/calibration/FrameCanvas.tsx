@@ -2,7 +2,9 @@ import { useEffect, useRef, useState } from 'react'
 
 import { useTranslation } from 'react-i18next'
 
+import { useTheme } from '@/app/theme'
 import { ErrorState } from '@/components/ErrorState'
+import { cssVar } from '@/lib/canvas'
 
 // While the slider moves, only the frame it rests on is fetched.
 // DE: Während der Regler läuft, wird nur das Bild geladen, auf dem er stehen bleibt.
@@ -39,10 +41,6 @@ interface Transform {
   oy: number
 }
 
-function cssVar(name: string): string {
-  return getComputedStyle(document.documentElement).getPropertyValue(name).trim()
-}
-
 export function FrameCanvas({
   src,
   placedPoints,
@@ -54,6 +52,7 @@ export function FrameCanvas({
 }: FrameCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const { t } = useTranslation()
+  const { resolvedTheme } = useTheme()
   const [loaded, setLoaded] = useState<{ src: string; image: HTMLImageElement } | null>(null)
   const [failedSrc, setFailedSrc] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
@@ -158,7 +157,7 @@ export function FrameCanvas({
       ctx.textAlign = 'start'
     }
     ctx.restore()
-  }, [image, transform, placedPoints, lines, markers])
+  }, [image, transform, placedPoints, lines, markers, resolvedTheme])
 
   // Fit once per image size: another frame of the same video keeps the zoom.
   // DE: Einmal je Bildgröße einpassen: ein anderes Bild desselben Videos behält den Zoom.
@@ -180,18 +179,30 @@ export function FrameCanvas({
     })
   }, [naturalWidth, naturalHeight])
 
-  function onWheel(event: React.WheelEvent) {
-    event.preventDefault()
-    const rect = canvasRef.current!.getBoundingClientRect()
-    const mx = event.clientX - rect.left
-    const my = event.clientY - rect.top
-    const factor = event.deltaY < 0 ? 1.1 : 1 / 1.1
-    setTransform((prev) => {
-      const scale = Math.min(8, Math.max(0.05, prev.scale * factor))
-      const k = scale / prev.scale
-      return { scale, ox: mx - (mx - prev.ox) * k, oy: my - (my - prev.oy) * k }
-    })
-  }
+  // React listens to wheel passively, so preventDefault() there is ignored and the page
+  // scrolled away while zooming.
+  // DE: React hört passiv auf wheel; preventDefault() wirkt dort nicht und die Seite
+  // scrollte beim Zoomen mit.
+  useEffect(() => {
+    const canvas = canvasRef.current
+    if (!canvas) {
+      return
+    }
+    const onWheel = (event: WheelEvent) => {
+      event.preventDefault()
+      const rect = canvas.getBoundingClientRect()
+      const mx = event.clientX - rect.left
+      const my = event.clientY - rect.top
+      const factor = event.deltaY < 0 ? 1.1 : 1 / 1.1
+      setTransform((prev) => {
+        const scale = Math.min(8, Math.max(0.05, prev.scale * factor))
+        const k = scale / prev.scale
+        return { scale, ox: mx - (mx - prev.ox) * k, oy: my - (my - prev.oy) * k }
+      })
+    }
+    canvas.addEventListener('wheel', onWheel, { passive: false })
+    return () => canvas.removeEventListener('wheel', onWheel)
+  }, [])
 
   function onMouseDown(event: React.MouseEvent) {
     dragRef.current = { x: event.clientX, y: event.clientY, moved: false }
@@ -232,7 +243,6 @@ export function FrameCanvas({
           ref={canvasRef}
           aria-busy={!ready && !failed}
           className={`aspect-video w-full rounded-lg ${ready ? 'cursor-crosshair' : 'cursor-wait opacity-60'}`}
-          onWheel={onWheel}
           onMouseDown={onMouseDown}
           onMouseMove={onMouseMove}
           onMouseUp={onMouseUp}

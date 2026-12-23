@@ -38,7 +38,7 @@ describe('TrackEditorPage', () => {
         return json([track(1, 0, 99, 'A1'), track(2, 50, 160, 'A2'), track(3, 125, 200, 'A1')])
       }
       if (url.endsWith('/track-edits')) {
-        return json([{ id: 'e1', op: 'assign', payload: {} }])
+        return json([{ id: 'e1', op: 'assign', payload: { track_no: 1, number: 7 } }])
       }
       if (url.endsWith('/teams')) {
         return json([{ id: 'team', name: 'Наші', color_primary: '#ffffff', is_mine: true }])
@@ -95,5 +95,20 @@ describe('TrackEditorPage', () => {
     fireEvent.keyDown(number, { key: 'Enter' })
     await waitFor(() => expect(posts).toHaveLength(1))
     expect(posts[0].body).toMatchObject({ op: 'assign_slot' })
+  })
+
+  it('splits at the frame on screen with S, whatever the keyboard layout', async () => {
+    fireEvent.keyDown(document.body, { key: 'і', code: 'KeyS' })
+    expect(posts).toHaveLength(0) // the video stands at the track's first frame
+    fireEvent.change(screen.getByLabelText('Час відео'), { target: { value: '40' } })
+    fireEvent.keyDown(document.body, { key: 'і', code: 'KeyS' })
+    await waitFor(() => expect(posts).toHaveLength(1))
+    expect(posts[0].body).toEqual({ op: 'split', payload: { track_no: 1, frame_idx: 40 } })
+  })
+
+  it('takes back one change from the journal', async () => {
+    fireEvent.click(await screen.findByRole('button', { name: /^Скасувати: №/, hidden: true }))
+    await waitFor(() => expect(posts).toHaveLength(1))
+    expect(posts[0].url).toMatch(/\/track-edits\/e1\/undo$/)
   })
 })

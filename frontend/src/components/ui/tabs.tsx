@@ -24,7 +24,7 @@ function Tabs({ tabs, value, onChange }: TabsProps) {
           className={cn(
             'border-b-2 px-3 py-2 text-sm',
             value === tab.value
-              ? 'border-accent text-foreground'
+              ? 'border-primary font-medium text-foreground'
               : 'border-transparent text-muted-foreground hover:text-foreground',
           )}
         >

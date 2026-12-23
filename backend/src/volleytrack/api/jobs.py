@@ -25,9 +25,21 @@ CurrentUser = Annotated[User, Depends(get_current_user)]
 StorageDep = Annotated[Storage, Depends(get_storage)]
 
 
+def _job_list(db: Session, user: User, *, status: str | None = None) -> list[schemas.JobOut]:
+    """Jobs with the names of their event and video (DE: Jobs mit Event- und Videonamen)."""
+    return [
+        schemas.JobOut.model_validate(job).model_copy(
+            update={"event_id": event_id, "event_title": event_title, "video_name": video_name}
+        )
+        for job, event_id, event_title, video_name in jobs_service.list_jobs_with_names(
+            db, user, status=status
+        )
+    ]
+
+
 @router.get("/jobs", response_model=list[schemas.JobOut])
-def list_jobs(db: Db, user: CurrentUser, status: str | None = None) -> list:
-    return jobs_service.list_jobs(db, user, status=status)
+def list_jobs(db: Db, user: CurrentUser, status: str | None = None) -> list[schemas.JobOut]:
+    return _job_list(db, user, status=status)
 
 
 @router.get("/jobs/{job_id}", response_model=schemas.JobOut)
@@ -75,20 +87,7 @@ async def ws_jobs(websocket: WebSocket, user: CurrentUser) -> None:
         while True:
             session = get_session_factory()()
             try:
-                jobs = jobs_service.list_jobs(session, user)
-                payload = [
-                    {
-                        "id": j.id,
-                        "video_id": j.video_id,
-                        "kind": j.kind,
-                        "preset": j.preset,
-                        "status": j.status,
-                        "progress": j.progress,
-                        "stage": j.stage,
-                        "error": j.error,
-                    }
-                    for j in jobs
-                ]
+                payload = [job.model_dump() for job in _job_list(session, user)]
                 await websocket.send_json(payload)
             finally:
                 session.close()
