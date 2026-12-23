@@ -35,6 +35,7 @@ class RuleParams:
     served_mps: float = 7.0
     over_net_m: float = 2.5
     unseen_from_net_m: float = 4.0
+    toss_fits: float = 3.0
     unseen_serve: float = 3.0
     no_serve: float = 5.0  # the rally is seen only from later on
     not_over: float = 5.0  # a serve that the own side touches next
@@ -157,7 +158,12 @@ def _next(old: Reading, k: int, contact: Contact, contacts, params: RuleParams):
         return
     if old.phase == "before":
         behind = [p for p in contact.people if p.from_net_m >= params.serve_from_net_m]
-        yield replace(old, cost=old.cost + (params.toss if behind else params.before))
+        # Somebody behind the court is often in the picture near the ball; it is in their hands
+        # only when the ball is there too.
+        # DE: Hinter dem Feld steht oft jemand im Bild nahe am Ball; in den Händen hat er ihn
+        # nur, wenn auch der Ball dort ist.
+        held = any(_player_cost(p, contact, params) <= params.toss_fits for p in behind)
+        yield replace(old, cost=old.cost + (params.toss if held else params.before))
         for person in behind:
             cost = old.cost + _player_cost(person, contact, params, 2 * params.far_m)
             yield Reading(
