@@ -748,7 +748,7 @@ Measured:
 
 - Drawn match: the four winning attacks land within 0.5 m of the drawn place. Attacks start within 0.2 m
   across the court and up to 0.8 m along it.
-- Real clips (owner's hall and VCO), compared by eye with the picture: 14 receptions, 10 rated. In 9 of the 10
+- Real clips (owner's hall and VCO), compared by eye with the picture: 15 receptions, 11 rated. In 9 of the 11
   the setter could be judged by eye, 8 had the right grade. The limit of 3.5 m was set while looking at these
   clips, so this is a first impression, not a proof.
 - Not measured: a whole match, the targets of attacks in real clips.
