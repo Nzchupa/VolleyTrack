@@ -11,6 +11,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from volleytrack.cv import drawn_match
 from volleytrack.cv.drawn_match import STAND, calibration_points
 from volleytrack.cv.flight import GRAVITY_MPS2, camera_from_court, find_flights
 from volleytrack.cv.geometry import COURT_POINTS, fit_court
@@ -222,3 +223,35 @@ def test_gap_is_measured_from_the_arms() -> None:
     assert ball_gap(np.array([100.0, 40.0]), box, kp)[0] == pytest.approx(0.0, abs=0.01)
     # Inside the box but far from the arms: not theirs (DE: in der Box, fern der Arme).
     assert ball_gap(np.array([140.0, 150.0]), box, kp)[0] > 0.3
+
+
+@pytest.mark.parametrize("seed", [0, 1, 3])
+def test_the_first_bounce_ends_the_rally_whatever_the_noise(seed: int) -> None:
+    """The drawn match with missing and shaky sightings (DE: mit Lücken und Rauschen)."""
+    rng = np.random.default_rng(seed)
+    half = drawn_match.second_set()
+    width, height = drawn_match.WIDTH, drawn_match.HEIGHT
+    clicks = calibration_points(STAND)
+    court = fit_court(
+        list(clicks.values()), [COURT_POINTS[n][:2] for n in clicks], width=width, height=height
+    ).court
+    rows = []
+    for track, path in enumerate(half.paths.values()):
+        for frame, (x_m, y_m) in enumerate(path):
+            u, v, px_per_m = STAND.project(x_m, y_m)
+            rows.append((frame, track, u - 0.25 * px_per_m, v - 1.85 * px_per_m,
+                         u + 0.25 * px_per_m, v))  # fmt: skip
+    table = np.array(sorted(rows))
+    people = PeopleIndex(
+        table[:, 0].astype(int), table[:, 1].astype(int), table[:, 2:], None, court, fps=25
+    )
+    for rally in half.rallies:
+        frames = np.arange(rally.serve_frame - 45, rally.landing_frame + 40)
+        frames = frames[~np.isnan(half.ball[frames, 0]) & (rng.random(len(frames)) > 0.05)]
+        pixels = np.array([STAND.project(*half.ball[f])[:2] for f in frames])
+        pixels += rng.normal(0, 1.0, pixels.shape)
+        _, ending = rally_touches(
+            frames / 25, pixels, court, width_px=width, height_px=height, people_at=people
+        )
+        assert ending.t_s * 25 == pytest.approx(rally.landing_frame, abs=4)
+        assert ending.winner_side == int(rally.winner != half.near)
