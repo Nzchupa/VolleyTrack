@@ -1,15 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowDown, ArrowUp, Download, Pencil, Play, Trash2, Upload } from 'lucide-react'
+import { Download, Pencil, Trash2, Upload } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner'
 
 import { BackButton } from '@/components/BackButton'
+import { confirmAction } from '@/components/confirm'
 import { EmptyState } from '@/components/EmptyState'
 import { ErrorState } from '@/components/ErrorState'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Progress } from '@/components/ui/progress'
 import { Select } from '@/components/ui/select'
@@ -20,10 +20,13 @@ import { RalliesTab } from '@/features/analysis/RalliesTab'
 import { CloudConfirmDialog } from '@/features/cloud/CloudConfirmDialog'
 import { EventDialog } from '@/features/events/EventDialog'
 import { ReadinessCard } from '@/features/events/ReadinessCard'
-import { ProcessingRing } from '@/features/jobs/ProcessingRing'
+import { VideoRow } from '@/features/events/VideoRow'
 import { PlayerView } from '@/features/player/PlayerView'
-import { startUpload, useUpload } from '@/features/upload/uploads'
-import { downloadExport, eventsApi, jobsApi, settingsApi, videosApi, type Event, type Video } from '@/lib/api'
+import { useUploads } from '@/features/upload/uploads'
+import { useUploadVideos } from '@/features/upload/useUploadVideos'
+import { downloadExport, eventsApi, jobsApi, settingsApi, teamsApi, videosApi, type Event, type Video } from '@/lib/api'
+import { formatDate } from '@/lib/format'
+import { cn } from '@/lib/utils'
 
 const TABS = ['videos', 'players', 'formation', 'rallies'] as const
 
@@ -63,6 +66,12 @@ export default function EventPage() {
 
   const event = useQuery({ queryKey: ['event', eventId], queryFn: () => eventsApi.get(eventId!) })
 
+  const teams = useQuery({ queryKey: ['teams'], queryFn: teamsApi.list })
+  const teamNames = [event.data?.team_a_id, event.data?.team_b_id]
+    .map((id) => teams.data?.find((team) => team.id === id)?.name)
+    .filter(Boolean)
+    .join(' — ')
+
   const remove = useMutation({
     mutationFn: () => eventsApi.remove(eventId!),
     onSuccess: () => {
@@ -83,7 +92,7 @@ export default function EventPage() {
         <div>
           <h1 className="text-2xl font-bold md:text-3xl">{event.data?.title ?? '…'}</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            {[event.data?.date, event.data?.location].filter(Boolean).join(' · ') || '—'}
+            {[teamNames, event.data?.date && formatDate(event.data.date), event.data?.location].filter(Boolean).join(' · ') || '—'}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -100,7 +109,11 @@ export default function EventPage() {
           </Button>
           <Button
             variant="ghost"
-            onClick={() => window.confirm(t('confirm.deleteEvent')) && remove.mutate()}
+            onClick={async () => {
+              if (await confirmAction(t('confirm.deleteEvent'), t('common.delete'))) {
+                remove.mutate()
+              }
+            }}
             disabled={remove.isPending}
           >
             <Trash2 size={16} />
@@ -127,7 +140,9 @@ export default function EventPage() {
         />
       )}
       {tab === 'players' && <PlayersTab eventId={eventId!} onOpenVideos={openVideos} />}
-      {tab === 'formation' && <FormationTab eventId={eventId!} onOpenVideos={openVideos} />}
+      {tab === 'formation' && (
+        <FormationTab eventId={eventId!} onOpenVideos={openVideos} onWatch={openVideo} />
+      )}
       {tab === 'rallies' && (
         <RalliesTab eventId={eventId!} onOpenVideos={openVideos} onWatch={openVideo} />
       )}
@@ -139,15 +154,6 @@ export default function EventPage() {
       />
     </div>
   )
-}
-
-const STATUS_VARIANT: Record<string, 'default' | 'secondary' | 'muted' | 'destructive'> = {
-  imported: 'muted',
-  proxy_ready: 'secondary',
-  calibrated: 'secondary',
-  processing: 'default',
-  processed: 'default',
-  failed: 'destructive',
 }
 
 const DERIVED_QUERIES = [
@@ -186,7 +192,9 @@ function VideoTab({
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const fileRef = useRef<HTMLInputElement>(null)
-  const uploading = useUpload(eventId)
+  const uploads = useUploads(eventId)
+  const uploadVideos = useUploadVideos()
+  const [dropping, setDropping] = useState(false)
   const [preset, setPreset] = useState('balanced')
   // A cloud run costs money: it starts only after the estimate dialog (D39).
   // DE: Ein Cloud-Lauf kostet Geld: er startet erst nach dem Schätzungsdialog.
@@ -241,20 +249,6 @@ function VideoTab({
       setPreset(value)
     }
   }, [settings.data])
-
-  const upload = useMutation({
-    mutationFn: (file: File) => startUpload(eventId, file),
-    onSuccess: (video) => {
-      if (!video) {
-        toast.info(t('event.uploadCancelled'))
-        return
-      }
-      queryClient.invalidateQueries({ queryKey: ['videos', eventId] })
-      queryClient.invalidateQueries({ queryKey: ['jobs'] })
-      toast.success(t('common.saved'))
-    },
-    onError: (error) => toast.error(error.message),
-  })
 
   const remove = useMutation({
     mutationFn: (id: string) => videosApi.remove(id),
@@ -341,7 +335,27 @@ function VideoTab({
   }
 
   return (
-    <div className="mt-4 space-y-4">
+    <div
+      className={cn('mt-4 space-y-4 rounded-lg', dropping && 'outline-dashed outline-2 outline-ring')}
+      onDragOver={(drag) => {
+        if (drag.dataTransfer.types.includes('Files')) {
+          drag.preventDefault()
+          setDropping(true)
+        }
+      }}
+      onDragLeave={(drag) => {
+        if (!drag.currentTarget.contains(drag.relatedTarget as Node | null)) {
+          setDropping(false)
+        }
+      }}
+      onDrop={(drag) => {
+        if (drag.dataTransfer.files.length > 0) {
+          drag.preventDefault()
+          uploadVideos(eventId, drag.dataTransfer.files)
+        }
+        setDropping(false)
+      }}
+    >
       {/* Without videos the empty state below already names the first step.
           DE: Ohne Videos nennt schon der Leerzustand unten den ersten Schritt. */}
       {event && videos.data && videos.data.length > 0 && (
@@ -356,7 +370,7 @@ function VideoTab({
         />
       )}
       <div className="flex items-center gap-2">
-        <Button disabled={uploading !== undefined} onClick={() => fileRef.current?.click()}>
+        <Button onClick={() => fileRef.current?.click()}>
           <Upload size={16} />
           {t('event.upload')}
         </Button>
@@ -364,21 +378,20 @@ function VideoTab({
           ref={fileRef}
           type="file"
           accept="video/*"
+          multiple
           className="hidden"
           onChange={(event) => {
-            const file = event.target.files?.[0]
-            if (file) {
-              upload.mutate(file)
-            }
+            uploadVideos(eventId, event.target.files ?? [])
             event.target.value = ''
           }}
         />
-        <Select className="w-40 min-w-0" value={preset} onChange={(event) => setPreset(event.target.value)}>
+        <Select className="w-40 min-w-0" aria-label={t('event.preset')} value={preset} onChange={(event) => setPreset(event.target.value)}>
           <option value="fast">{t('preset.fast')}</option>
           <option value="balanced">{t('preset.balanced')}</option>
           <option value="accurate">{t('preset.accurate')}</option>
           <option value="cloud">{t('preset.cloud')}</option>
         </Select>
+        <span className="hidden text-sm text-muted-foreground lg:inline">{t('event.dropHint')}</span>
       </div>
 
       <CloudConfirmDialog
@@ -394,20 +407,26 @@ function VideoTab({
         }}
       />
 
-      {uploading && (
-        <div className="space-y-2 rounded-lg border border-border bg-card p-3">
-          <div className="flex items-center gap-3 text-sm">
-            <span className="min-w-0 flex-1 truncate">{uploading.name}</span>
-            <span className="text-muted-foreground">
-              {uploading.progress < 100
-                ? `${Math.floor(uploading.progress)} %`
-                : t('event.uploadStoring')}
-            </span>
-            <Button size="sm" variant="outline" onClick={uploading.cancel}>
-              {t('common.cancel')}
-            </Button>
-          </div>
-          <Progress value={uploading.progress} />
+      {uploads.length > 0 && (
+        <div className="space-y-3 rounded-lg border border-border bg-card p-3">
+          {uploads.map((item) => (
+            <div key={item.id} className="space-y-2">
+              <div className="flex items-center gap-3 text-sm">
+                <span className="min-w-0 flex-1 truncate">{item.name}</span>
+                <span className="text-muted-foreground tabular-nums">
+                  {item.progress === null
+                    ? t('event.uploadWaiting')
+                    : item.progress < 100
+                      ? `${Math.floor(item.progress)} %`
+                      : t('event.uploadStoring')}
+                </span>
+                <Button size="sm" variant="outline" onClick={item.cancel}>
+                  {t('common.cancel')}
+                </Button>
+              </div>
+              {item.progress !== null && <Progress value={item.progress} />}
+            </div>
+          ))}
           <p className="text-xs text-muted-foreground">{t('event.uploadHint')}</p>
         </div>
       )}
@@ -417,109 +436,32 @@ function VideoTab({
           {[...videos.data]
             .sort((a, b) => a.order_index - b.order_index)
             .map((video, index, list) => (
-              <div
+              <VideoRow
                 key={video.id}
-                className="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-card p-3"
-              >
-                <div className="flex flex-col">
-                  <button
-                    type="button"
-                    disabled={index === 0 || reorder.isPending}
-                    onClick={() => move(video, -1)}
-                    className="rounded p-0.5 hover:bg-accent disabled:opacity-30"
-                    aria-label={t('event.moveUp')}
-                  >
-                    <ArrowUp size={14} />
-                  </button>
-                  <button
-                    type="button"
-                    disabled={index === list.length - 1 || reorder.isPending}
-                    onClick={() => move(video, 1)}
-                    className="rounded p-0.5 hover:bg-accent disabled:opacity-30"
-                    aria-label={t('event.moveDown')}
-                  >
-                    <ArrowDown size={14} />
-                  </button>
-                </div>
-                <div className="min-w-0 flex-1 basis-32">
-                  <div className="truncate text-sm font-medium">{video.original_filename}</div>
-                  <div className="text-xs text-muted-foreground">
-                    {video.width}×{video.height}
-                    {video.duration_s ? ` · ${video.duration_s.toFixed(1)} s` : ''}
-                  </div>
-                </div>
-                {jobsFor(video.id).length > 0 && <ProcessingRing jobs={jobsFor(video.id)} />}
-                <Badge variant={STATUS_VARIANT[video.status] ?? 'muted'}>
-                  {t(`event.videoStatus.${video.status}`, { defaultValue: video.status })}
-                </Badge>
-                <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
-                <button
-                  type="button"
-                  onClick={() => onOpenVideo(video.id)}
-                  className="rounded-md p-1 hover:bg-accent"
-                  aria-label={t('event.play')}
-                >
-                  <Play size={16} />
-                </button>
-                <Link
-                  to={`/events/${eventId}/videos/${video.id}/calibrate`}
-                  className="inline-flex h-9 items-center rounded-md bg-secondary px-3 text-sm hover:bg-secondary/80"
-                >
-                  {t('event.calibrate')}
-                </Link>
-                <Link
-                  to={`/events/${eventId}/videos/${video.id}/editor`}
-                  className="inline-flex h-9 items-center rounded-md bg-secondary px-3 text-sm hover:bg-secondary/80"
-                >
-                  {t('event.editor')}
-                </Link>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  disabled={
-                    video.status === 'imported' ||
-                    video.status === 'proxy_ready' ||
-                    isProcessing(video.id)
+                eventId={eventId}
+                video={video}
+                jobs={jobsFor(video.id)}
+                processing={isProcessing(video.id)}
+                onPlay={() => onOpenVideo(video.id)}
+                onProcess={() => start(video.id, 'process')}
+                onFindBall={() => start(video.id, 'ball')}
+                onMoveUp={
+                  index > 0 && !reorder.isPending ? () => move(video, -1) : undefined
+                }
+                onMoveDown={
+                  index < list.length - 1 && !reorder.isPending ? () => move(video, 1) : undefined
+                }
+                onDeleteMedia={async () => {
+                  if (await confirmAction(t('event.confirmDeleteMedia'), t('event.deleteMedia'))) {
+                    deleteMedia.mutate(video.id)
                   }
-                  title={isProcessing(video.id) ? t('event.processing') : undefined}
-                  onClick={() => start(video.id, 'process')}
-                >
-                  {t('event.process')}
-                </Button>
-                {video.status === 'processed' && !video.media_deleted && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    title={t('event.findBallHint')}
-                    disabled={isProcessing(video.id)}
-                    onClick={() => start(video.id, 'ball')}
-                  >
-                    {t('event.findBall')}
-                  </Button>
-                )}
-                {!video.media_deleted && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => {
-                      if (window.confirm(t('event.confirmDeleteMedia'))) {
-                        deleteMedia.mutate(video.id)
-                      }
-                    }}
-                  >
-                    {t('event.deleteMedia')}
-                  </Button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => window.confirm(t('confirm.deleteVideo')) && remove.mutate(video.id)}
-                  className="rounded-md p-1 hover:bg-accent"
-                  aria-label={t('common.delete')}
-                >
-                  <Trash2 size={16} />
-                </button>
-                </div>
-              </div>
+                }}
+                onDelete={async () => {
+                  if (await confirmAction(t('confirm.deleteVideo'), t('common.delete'))) {
+                    remove.mutate(video.id)
+                  }
+                }}
+              />
             ))}
         </div>
       ) : videos.isPending ? (
@@ -528,7 +470,7 @@ function VideoTab({
         <ErrorState error={videos.error} onRetry={() => void videos.refetch()} />
       ) : (
         <EmptyState text={t('event.noVideos')}>
-          <Button disabled={uploading !== undefined} onClick={() => fileRef.current?.click()}>
+          <Button onClick={() => fileRef.current?.click()}>
             <Upload size={16} />
             {t('event.upload')}
           </Button>

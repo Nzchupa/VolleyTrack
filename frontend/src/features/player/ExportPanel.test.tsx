@@ -3,7 +3,9 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { Providers } from '@/app/providers'
 import { ExportPanel } from './ExportPanel'
-import { buildExportRequest, formatClock } from './exportRequest'
+import { formatClock } from '@/lib/format'
+
+import { buildExportRequest } from './exportRequest'
 
 const base = {
   overlay: 'both' as const,

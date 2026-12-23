@@ -85,8 +85,8 @@ export function Eyedropper({ open, onClose, onPick }: EyedropperProps) {
     <Dialog open={open} onClose={onClose} title={t('teams.eyedropper')}>
       <div className="space-y-4">
         <div className="space-y-2">
-          <Label>{t('eyedropper.video')}</Label>
-          <Select value={videoId} onChange={(event) => setVideoId(event.target.value)}>
+          <Label htmlFor="eyedropper-video">{t('eyedropper.video')}</Label>
+          <Select id="eyedropper-video" value={videoId} onChange={(event) => setVideoId(event.target.value)}>
             <option value="">—</option>
             {videos.data?.map((item) => (
               <option key={item.id} value={item.id}>
@@ -98,8 +98,9 @@ export function Eyedropper({ open, onClose, onPick }: EyedropperProps) {
 
         {video && (
           <div className="space-y-2">
-            <Label>{t('eyedropper.frame')}</Label>
+            <Label htmlFor="eyedropper-frame">{t('eyedropper.frame')}</Label>
             <input
+              id="eyedropper-frame"
               type="range"
               min={0}
               max={maxFrames}

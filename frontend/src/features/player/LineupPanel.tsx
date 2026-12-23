@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { lineupsApi, teamsApi, type Lineup } from "@/lib/api";
+import { formatClock } from "@/lib/format";
 
 import { frameAt } from "./overlayFrames";
 
@@ -169,7 +170,7 @@ export function LineupPanel({ videoId, fps, currentTime }: LineupPanelProps) {
             {teamName(lineup.team_id)} ·{" "}
             {lineup.from_frame > 0
               ? t("lineup.fromTime", {
-                  time: (lineup.from_frame / fps).toFixed(0),
+                  time: formatClock(lineup.from_frame / fps),
                 })
               : t("lineup.fromStart")}
           </button>
@@ -222,7 +223,7 @@ export function LineupPanel({ videoId, fps, currentTime }: LineupPanelProps) {
                       max={99}
                       inputMode="numeric"
                       aria-label={t("lineup.zone", { zone })}
-                      className="h-9 px-1 text-center"
+                      className="px-1 text-center"
                       value={zones[zone]}
                       onChange={(event) =>
                         setZones({ ...zones, [zone]: event.target.value })
@@ -240,7 +241,7 @@ export function LineupPanel({ videoId, fps, currentTime }: LineupPanelProps) {
               min={1}
               max={99}
               inputMode="numeric"
-              className="h-9 w-20 text-center"
+              className="w-20 text-center"
               value={libero}
               onChange={(event) => setLibero(event.target.value)}
             />
@@ -253,7 +254,7 @@ export function LineupPanel({ videoId, fps, currentTime }: LineupPanelProps) {
                 setStartFrame(event.target.checked ? now : null)
               }
             />
-            {t("lineup.laterSet", { time: ((startFrame ?? now) / fps).toFixed(0) })}
+            {t("lineup.laterSet", { time: formatClock((startFrame ?? now) / fps) })}
           </label>
           {startFrame !== null && startFrame !== now && (
             <Button

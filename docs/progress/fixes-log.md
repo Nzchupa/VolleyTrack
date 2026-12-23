@@ -440,3 +440,31 @@ Numbers are those of the design report. Б1, Б2, Б3, Б7 and Б8 were already 
 ### How to verify
 - Player: click a player, type a number, Enter. The label on the video changes.
 - Editor: choose a track, stop where it jumps to another person, press S. Then undo it in "Журнал змін".
+
+## Design review 2026-12-22, package 4: look, accessibility, comfort
+
+- З7 Calibration: every placed point has ×; unsaved changes are named and asked about before leaving
+  (Назад, links, closing the tab); the court diagram shows in green what the camera sees.
+- З9 "Розстановка" covers the rallies of all videos, can show one serving team only, steps with ‹ ›
+  and opens the rally in the player.
+- З10 Teams in the event header; the event list shows the number of videos and how many are processed.
+- З11 Several files at once or by drag and drop, sent one after another in the order of their names.
+- З12 "Нова подія" in three steps: event, teams (a new one can be added right there), videos.
+- З13 "Порівняння": choose the team and up to 8 players; a player keeps the colour.
+- Д3 Fonts bundled, Roboto Condensed for headings (D42). Д4 Dates, decimals, times and sizes through
+  `lib/format.ts`. Д5 Input borders 3:1. Д6 Green checkboxes and sliders. Д7 Targets of 44 px below
+  1024 px. Д8 Dialogs: Esc, focus kept inside and given back; own confirmation instead of the
+  browser's. Д9 Tables and track list by keyboard, names for all fields. Д10 Theme menu.
+  Д11 One main button per video, the rest in a ⋮ menu; tables become cards on a phone. Д12 1440 px.
+- API: `GET /events` also carries `video_counts` (videos per status). No schema change.
+
+### Assumptions and known issues
+- The browser's own back button does not ask about unsaved calibration points: the router in use
+  cannot hold it back.
+- The date field shows the format of the browser's language, not always dd.mm.yyyy.
+- Checked with synthetic videos only, not with a real match.
+
+### How to verify
+- "Нова подія" → fill in, add a team, choose two files: both upload in turn on the event page.
+- Calibration: remove a point with ×, press "Назад": the app asks first.
+- Turn the internet off and reload: the headings keep their font.

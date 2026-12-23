@@ -31,6 +31,10 @@ def list_events(
     )
 
 
+def video_counts(db: Session, user: User) -> dict[str, dict[str, int]]:
+    return events_repo.video_counts(db, user.id)
+
+
 def get_event(db: Session, user: User, event_id: str) -> Event | None:
     return events_repo.get_event(db, user.id, event_id)
 

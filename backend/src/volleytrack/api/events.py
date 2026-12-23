@@ -34,9 +34,16 @@ def list_events(
     from_date: Annotated[date | None, Query(alias="from")] = None,
     to_date: Annotated[date | None, Query(alias="to")] = None,
 ) -> list:
-    return events_service.list_events(
+    events = events_service.list_events(
         db, user, kind=kind, query=q, from_date=from_date, to_date=to_date
     )
+    counts = events_service.video_counts(db, user)
+    return [
+        schemas.EventOut.model_validate(event).model_copy(
+            update={"video_counts": counts.get(event.id, {})}
+        )
+        for event in events
+    ]
 
 
 @router.post("/events", response_model=schemas.EventOut, status_code=status.HTTP_201_CREATED)
