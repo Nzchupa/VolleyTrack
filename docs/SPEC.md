@@ -563,6 +563,14 @@ For the coach, at most two A4 pages, printable on one sheet.
 - A restored video whose files are gone is marked `media_deleted`: statistics without playback.
 - Backups hold the data of all users, so only an admin may use them.
 
+### 5.14 Demo event (D51)
+`POST /demo` returns the user's demo event and makes it on the first call: two teams, a match and one
+video of about 1.5 minutes that the worker draws itself (`cv/drawn_match.py`, marked by `demo.json` in
+the video folder). Calibration, clicked players with numbers, tagged actions and two notes are stored as if
+the owner had entered them; everything else is computed by the normal pipeline. The drawn people and the
+ball are found by colour, whatever preset is chosen, so neither a GPU nor a model is needed. It is an
+ordinary event otherwise and is deleted like one (its two teams stay until deleted).
+
 ## 6. API (FastAPI, prefix `/api`, JSON, all owner-scoped)
 
 ```
@@ -584,6 +592,7 @@ GET               /teams/{id}/numbers/{n}/profile   one player over all events (
 GET               /events/{id}/actions       ?set_no=&rally_id=  tagged actions per player (§5.9a)
 GET               /events/{id}/export.xlsx
 GET               /events/{id}/report.pdf    (§5.11a)
+POST              /demo                      the demo event, made on the first call (§5.14)
 
 POST   /events/{id}/videos                   multipart streaming upload -> video + proxy job
 GET    /videos/{id}
@@ -739,6 +748,11 @@ Jobs list: video, kind, preset, status, progress bar with stage text and ETA, ca
 Theme, default preset, include unreliable segments, advanced thresholds (collapsed), storage usage per
 event with "Видалити медіа" shortcuts, data folder path (read-only), app version.
 "Резервні копії" (§5.13): make, restore, download, add from file, delete.
+
+### 9.9 Довідка (`/help`)
+- The guide: first match step by step, how to film, what there is after processing, how exact the numbers
+  are, what to do when something is wrong, where the data is, keys. Text in `uk.json` under `help`.
+- Linked at the foot of the sidebar and in the phone header. Opens the demo event, like the empty "Події".
 
 ## 10. Non-functional
 

@@ -4,17 +4,19 @@ A pinhole camera behind the near end line films two teams of coloured figures, a
 coach, a spare ball and the ball in play. The rallies follow the rules (serve, three touches,
 landing, side-out, rotation, side switch between sets). ``PixelDetector`` finds the figures by
 their colour in the decoded picture, so the whole path from the uploaded file to the numbers
-runs on real pixels, without a model or a GPU.
+runs on real pixels, without a model or a GPU. Used by the end-to-end tests and the demo event.
 DE: Ein gezeichnetes Volleyballspiel, von dem alles bekannt ist: wer wo stand, wer punktete.
 Eine Lochkamera filmt zwei Teams farbiger Figuren, Schiedsrichter, Trainer, einen Ersatzball
 und den Spielball. ``PixelDetector`` findet die Figuren über ihre Farbe im decodierten Bild; so
 läuft der ganze Weg von der Datei bis zu den Zahlen auf echten Pixeln, ohne Modell und GPU.
+Genutzt von den Ende-zu-Ende-Tests und dem Demo-Event.
 """
 
 from __future__ import annotations
 
 import math
 import subprocess
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -107,6 +109,7 @@ class RallyTruth:
     serve_frame: int
     landing_frame: int
     landing_m: tuple[float, float]
+    zones: dict[str, dict[int, int]]  # team → zone → number while it was played
 
 
 @dataclass
@@ -209,7 +212,14 @@ def play(plans: list[RallyPlan], near: str, zones: dict[str, dict[int, int]]) ->
     for plan, contacts, start_s in zip(plans, touches, serves, strict=True):
         serve, landing = round(start_s * FPS), round((start_s + contacts[-1][0]) * FPS)
         half.rallies.append(
-            RallyTruth(plan.server, plan.winner, serve, landing, contacts[-1][1][:2])
+            RallyTruth(
+                plan.server,
+                plan.winner,
+                serve,
+                landing,
+                contacts[-1][1][:2],
+                zones={team: dict(places) for team, places in now.items()},
+            )  # fmt: skip
         )
         for team, places in now.items():
             for zone, number in places.items():
@@ -300,13 +310,25 @@ def _background(camera: Camera) -> np.ndarray:
     return picture
 
 
-def _figure(picture: np.ndarray, camera: Camera, x_m: float, y_m: float, color: str) -> None:
+def _figure(
+    picture: np.ndarray, camera: Camera, x_m: float, y_m: float, color: str, number: int | None
+) -> None:
     x, y, scale = camera.project(x_m, y_m)
     top = camera.project(x_m, y_m, BODY_M[1])[1]
     half = BODY_M[0] * scale / 2
     corners = (round(x - half), round(top)), (round(x + half), round(y))
     cv2.rectangle(picture, *corners, _bgr(COLORS[color]), -1)
     cv2.rectangle(picture, *corners, OUTLINE, 2)
+    if number is not None:
+        # Smaller than the body, so the colour around it stays one patch for the detector.
+        # DE: Kleiner als der Körper, damit die Farbe darum ein Fleck für den Detektor bleibt.
+        size = half * 2 / 32
+        (w, h), _ = cv2.getTextSize(str(number), cv2.FONT_HERSHEY_SIMPLEX, size, 1)
+        at = round(x - w / 2), round(top + (y - top) * 0.35 + h / 2)
+        cv2.putText(
+            picture, str(number), at, cv2.FONT_HERSHEY_SIMPLEX, size, (255, 255, 255), 1,
+            cv2.LINE_AA,
+        )  # fmt: skip
 
 
 def _draw_ball(picture: np.ndarray, camera: Camera, place: np.ndarray) -> None:
@@ -318,33 +340,57 @@ def _draw_ball(picture: np.ndarray, camera: Camera, place: np.ndarray) -> None:
     cv2.circle(picture, centre, radius, _bgr(COLORS["ball"]), -1, cv2.LINE_AA, 4)
 
 
-def draw_frame(half: Half, frame: int, camera: Camera, background: np.ndarray) -> np.ndarray:
+def draw_frame(
+    half: Half, frame: int, camera: Camera, background: np.ndarray, *, numbers: bool = False
+) -> np.ndarray:
     picture = background.copy()
-    figures = [(*path[frame], team) for (team, _), path in half.paths.items()]
-    figures += [(*place, "staff") for place in STAFF]
+    figures = [
+        (*path[frame], team, number if numbers else None)
+        for (team, number), path in half.paths.items()
+    ]
+    figures += [(*place, "staff", None) for place in STAFF]
     ball = half.ball[frame]
     drawn = False
-    for x_m, y_m, color in sorted(figures, key=lambda f: -f[1]):  # far to near
+    for x_m, y_m, color, number in sorted(figures, key=lambda f: -f[1]):  # far to near
         if not drawn and not np.isnan(ball[0]) and ball[1] > y_m:
             _draw_ball(picture, camera, ball)
             drawn = True
-        _figure(picture, camera, x_m, y_m, color)
+        _figure(picture, camera, x_m, y_m, color, number)
     if not drawn and not np.isnan(ball[0]):
         _draw_ball(picture, camera, ball)
     _draw_ball(picture, camera, np.array([*SPARE_BALL, BALL_R_M]))
     return picture
 
 
-def write_video(half: Half, path: Path, camera: Camera = STAND) -> Path:
+def write_video(
+    half: Half,
+    path: Path,
+    camera: Camera = STAND,
+    *,
+    numbers: bool = False,
+    progress: Callable[[int, int], None] | None = None,
+) -> Path:
+    """Draw the match as an MP4; ``numbers`` writes the jersey numbers on the figures.
+
+    DE: Das Spiel als MP4 zeichnen; ``numbers`` schreibt die Rückennummern auf die Figuren.
+    """
     background = _background(camera)
     cmd = ["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "bgr24",
            "-s", f"{WIDTH}x{HEIGHT}", "-r", str(FPS), "-i", "-", "-c:v", "libx264",
            "-preset", "ultrafast", "-crf", "18", "-pix_fmt", "yuv420p", str(path)]  # fmt: skip
     process = subprocess.Popen(cmd, stdin=subprocess.PIPE)
     assert process.stdin is not None
-    for frame in range(half.frames):
-        process.stdin.write(draw_frame(half, frame, camera, background).tobytes())
-    process.stdin.close()
+    try:
+        for frame in range(half.frames):
+            picture = draw_frame(half, frame, camera, background, numbers=numbers)
+            process.stdin.write(picture.tobytes())
+            if progress is not None:
+                progress(frame + 1, half.frames)
+        process.stdin.close()
+    except BaseException:
+        process.kill()
+        process.wait()
+        raise
     if process.wait() != 0:
         raise RuntimeError("ffmpeg could not write the drawn match")
     return path

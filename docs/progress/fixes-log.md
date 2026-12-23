@@ -619,3 +619,14 @@ the effect of the change, not the accuracy of a real match.
 
 ### How to verify
 - Open a processed match, press "Звіт PDF", print it on both sides of one sheet.
+
+## Guide and demo event 2026-12-23
+
+- New page "Довідка" and the button "Відкрити демо-матч" (there and on the empty "Події"): a drawn match of
+  1.5 minutes, processed in about a minute without a GPU, with score, actions and notes (SPEC §5.14, §9.9).
+- The drawing moved from the end-to-end tests to `cv/drawn_match.py`; the tests use the same code.
+- Known: the two demo teams stay after the event is deleted. The demo shows how the app works, not how well
+  it recognises real players.
+
+### How to verify
+- Open "Довідка", press "Відкрити демо-матч", wait until "Оброблено", look at every tab.

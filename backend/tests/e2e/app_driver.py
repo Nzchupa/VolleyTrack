@@ -8,11 +8,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-import synthetic_match as sm
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from volleytrack.core.storage import LocalStorage
+from volleytrack.cv import drawn_match as sm
 from volleytrack.db import session as db_session_module
 from volleytrack.db.models import Job
 from volleytrack.main import create_app

@@ -11,6 +11,7 @@ from volleytrack.api import (
     anchors,
     backups,
     calibration,
+    demo,
     events,
     exports,
     health,
@@ -45,3 +46,4 @@ api_router.include_router(notes.router)
 api_router.include_router(settings.router)
 api_router.include_router(stats.router)
 api_router.include_router(backups.router)
+api_router.include_router(demo.router)

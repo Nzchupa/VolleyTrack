@@ -12,10 +12,10 @@ import zipfile
 from contextlib import closing
 
 import pytest
-import synthetic_match as sm
 from app_driver import App
 from test_match import OtherOrder, enter_lineups, players
 
+from volleytrack.cv import drawn_match as sm
 from volleytrack.worker import processor as processor_module
 
 pytestmark = pytest.mark.e2e

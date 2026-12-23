@@ -2,6 +2,7 @@ import { useTranslation } from 'react-i18next'
 import { NavLink, Outlet } from 'react-router-dom'
 import {
   CalendarDays,
+  CircleHelp,
   GitCompare,
   ListTodo,
   Settings,
@@ -10,6 +11,7 @@ import {
 } from 'lucide-react'
 
 import { ThemeToggle } from '@/app/theme'
+import { buttonVariants } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 
 interface NavItem {
@@ -25,6 +27,22 @@ const NAV: NavItem[] = [
   { to: '/queue', key: 'nav.queue', icon: ListTodo },
   { to: '/settings', key: 'nav.settings', icon: Settings },
 ]
+
+/** Outside the main navigation: the bottom bar of a phone has no room for a sixth item. */
+function HelpLink() {
+  const { t } = useTranslation()
+  return (
+    <NavLink
+      to="/help"
+      className={({ isActive }) =>
+        cn(buttonVariants({ variant: 'ghost', size: 'sm' }), isActive && 'text-accent-text')
+      }
+    >
+      <CircleHelp size={18} strokeWidth={1.75} aria-hidden />
+      {t('nav.help')}
+    </NavLink>
+  )
+}
 
 export function Layout() {
   const { t } = useTranslation()
@@ -53,7 +71,8 @@ export function Layout() {
             </NavLink>
           ))}
         </nav>
-        <div className="border-t border-border pt-2">
+        <div className="flex flex-col items-start gap-1 border-t border-border pt-2">
+          <HelpLink />
           <ThemeToggle side="top" />
         </div>
       </aside>
@@ -63,7 +82,10 @@ export function Layout() {
         {/* Mobile header */}
         <header className="flex items-center justify-between border-b border-border px-4 py-3 lg:hidden">
           <span className="font-display text-xl font-bold">{t('app.name')}</span>
-          <ThemeToggle />
+          <div className="flex items-center gap-1">
+            <HelpLink />
+            <ThemeToggle />
+          </div>
         </header>
         <main className="mx-auto w-full max-w-[1440px] flex-1 px-4 py-6 pb-24 md:px-6 lg:pb-6">
           <Outlet />

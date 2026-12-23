@@ -169,7 +169,7 @@ def _highlights(rows: list[dict], rallies: list[dict]) -> list[tuple[str, str, s
 
 def _player_table(page: _Page, rows: list[dict], with_actions: bool, limit: int) -> None:
     if not rows:
-        page.text("Гравців з номерами ще немає. Вкажи номери на калібруванні або в редакторі.")
+        page.text("Гравців з номерами ще немає. Вкажіть номери на калібруванні або в редакторі.")
         return
     shown = rows[:limit]
     body = []
@@ -207,7 +207,7 @@ def _hints(groups: list[list[dict]], tagged: list[dict], unnumbered: int) -> lis
     rows = [row for group in groups for row in group]
     hints = ["Дистанція і швидкість рахуються лише там, де гравця видно або його шлях оцінено."]
     if any(row["stats"] and _outdated(row) for row in rows):
-        hints.append("* Пораховано старою версією, числа завищені. Запусти «Обробити» ще раз.")
+        hints.append("* Пораховано старою версією, числа завищені. Натисніть «Обробити» ще раз.")
     if unnumbered:
         hints.append(f"Без номера і тому не в таблиці: {unnumbered}.")
     if tagged:
@@ -222,7 +222,7 @@ def _rotations(page: _Page, table: dict) -> None:
     rows = table["total"] or (played[0]["rows"] if len(played) == 1 else None)
     page.heading("Очки за розстановками", "хто стоїть у зоні 1")
     if rows is None:
-        page.text("Щоб скласти сети разом, вкажи розстановку на початку кожного сету.")
+        page.text("Щоб скласти сети разом, вкажіть розстановку на початку кожного сету.")
         return
     head = ["у зоні 1", "виграно", "програно", "різниця", "на своїй подачі", "на прийомі"]
     body = []

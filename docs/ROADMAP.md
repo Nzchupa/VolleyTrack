@@ -174,7 +174,7 @@ clip and finds nearly all of its players; every rally of the clip still has its 
 - [x] Notes on moments; selected rallies and notes as one MP4 (D49).
 - [x] Player profile over a season (SPEC §5.10a).
 - [x] PDF report of a match for the coach (D50).
-- [ ] Guide in Ukrainian and a demo event for the first start.
+- [x] Guide in Ukrainian and a demo event for the first start (D51).
 
 ### M9 — Hardening and v1.0
 #### Part M9a — 2-hour run, error and empty states

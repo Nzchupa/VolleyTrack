@@ -13,11 +13,11 @@ import re
 import cv2
 import numpy as np
 import pytest
-import synthetic_match as sm
 from app_driver import App, Footage
 from openpyxl import load_workbook
 from sqlalchemy import func, select
 
+from volleytrack.cv import drawn_match as sm
 from volleytrack.db import session as db_session_module
 from volleytrack.db.models import Base
 from volleytrack.worker import processor as processor_module

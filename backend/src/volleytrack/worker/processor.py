@@ -23,6 +23,7 @@ from sqlalchemy.orm.exc import StaleDataError
 from volleytrack.core.config import get_settings
 from volleytrack.core.storage import Storage, write_text_atomic
 from volleytrack.cv import ball as ball_cv
+from volleytrack.cv import drawn_match
 from volleytrack.cv.anchors import MATCH_WINDOW_S, Anchor, match_anchors_to_tracks
 from volleytrack.cv.camera_motion import (
     CAMERA_MOTION_VERSION,
@@ -93,6 +94,7 @@ from volleytrack.db.models import (
     utcnow,
 )
 from volleytrack.services import anchors as anchors_service
+from volleytrack.services import demo as demo_service
 from volleytrack.services import identities as identities_service
 from volleytrack.services import jobs as jobs_service
 from volleytrack.services import rallies as rallies_service
@@ -191,6 +193,8 @@ class LocalGPUProcessor:
         # DE: ID einmal lesen: nach einem Rollback ist die Instanz abgelaufen.
         job_id, job_kind = job.id, job.kind
         try:
+            if job.preset and demo_service.is_demo(self.storage, video):
+                job.preset = demo_service.PRESET
             handler(db, job, video)
             # Re-check so a cancel during the run is not overwritten.
             # DE: Erneut prüfen, damit ein Abbruch während des Laufs nicht überschrieben wird.
@@ -287,6 +291,10 @@ class LocalGPUProcessor:
         return self.storage.path_for(f"{video.storage_dir}/{key}")
 
     def _process_proxy(self, db: Session, job: Job, video: Video) -> None:
+        if demo_service.is_demo(self.storage, video):
+            demo_service.draw(
+                self.storage, video, self._stage_progress(db, job, "drawing", 0.0, 0.5)
+            )
         transcode_proxy(
             self.storage.path_for(original_key(video)),
             self._path(video, "proxy.mp4"),
@@ -354,11 +362,15 @@ class LocalGPUProcessor:
             job.stage = f"detecting {frames_done}/{total}"
             db.commit()
 
-        detector: Detector = UltralyticsDetector(model_name=plan.model, imgsz=plan.imgsz)
+        # The people of the demo match are drawn, so they are found by colour, without a model.
+        # DE: Die Personen des Demo-Spiels sind gezeichnet und werden über die Farbe gefunden.
+        demo = demo_service.is_demo(self.storage, video)
+        make_detector = drawn_match.PixelDetector if demo else UltralyticsDetector
+        detector: Detector = make_detector(model_name=plan.model, imgsz=plan.imgsz)
         if plan.crop is not None and plan.crop_imgsz is not None:
             detector = CropDetector(
                 detector,
-                UltralyticsDetector(model_name=plan.model, imgsz=plan.crop_imgsz),
+                make_detector(model_name=plan.model, imgsz=plan.crop_imgsz),
                 plan.crop,
             )
         summary = detect_video(
@@ -542,9 +554,9 @@ class LocalGPUProcessor:
             done_file.unlink(missing_ok=True)
             return
         done_file.unlink(missing_ok=True)
-        detector = ball_cv.UltralyticsBallDetector(
-            model_name=plan.model, imgsz=plan.imgsz, class_id=plan.class_id
-        )
+        demo = demo_service.is_demo(self.storage, video)
+        make_detector = drawn_match.PixelBallDetector if demo else ball_cv.UltralyticsBallDetector
+        detector = make_detector(model_name=plan.model, imgsz=plan.imgsz, class_id=plan.class_id)
         summary = detect_video(
             self._path(video, "proxy.mp4"),
             self._path(video, "ball_detections"),

@@ -13,6 +13,9 @@ The codebase is already **multi-user ready** (owner-scoped everywhere) because v
 - Visual design: [`docs/DESIGN.md`](docs/DESIGN.md)
 - Decisions: [`docs/DECISIONS.md`](docs/DECISIONS.md)
 
+**Українською:** інструкція є в самій програмі, сторінка «Довідка». Там само кнопка «Відкрити демо-матч»:
+короткий намальований матч, на якому можна спробувати все без власного відео й без відеокарти.
+
 ## Stack
 
 | Layer | Choice |

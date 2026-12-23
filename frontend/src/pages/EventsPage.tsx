@@ -14,6 +14,7 @@ import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
+import { DemoButton } from '@/features/events/DemoButton'
 import { EventDialog } from '@/features/events/EventDialog'
 import { EventWizard } from '@/features/events/EventWizard'
 import { eventsApi, teamsApi, type Event } from '@/lib/api'
@@ -158,10 +159,13 @@ export default function EventsPage() {
         </EmptyState>
       ) : (
         <EmptyState text={t('pages.events.empty')}>
-          <Button onClick={openCreate}>
-            <Plus size={16} />
-            {t('pages.events.action')}
-          </Button>
+          <div className="flex flex-wrap justify-center gap-2">
+            <Button onClick={openCreate}>
+              <Plus size={16} />
+              {t('pages.events.action')}
+            </Button>
+            <DemoButton />
+          </div>
         </EmptyState>
       )}
 

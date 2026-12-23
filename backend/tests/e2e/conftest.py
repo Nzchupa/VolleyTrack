@@ -1,6 +1,6 @@
 """The real app on a drawn match: migrated database, HTTP API, worker loop, real files.
 
-Only the neural networks are replaced (see ``synthetic_match.PixelDetector``). One match is
+Only the neural networks are replaced (see ``drawn_match.PixelDetector``). One match is
 processed once per test run; every test gets its own copy of the data folder, so tests may
 change and delete what they like.
 DE: Die echte App mit einem gezeichneten Spiel; ersetzt sind nur die neuronalen Netze. Das
@@ -18,11 +18,11 @@ from pathlib import Path
 import alembic.command
 import alembic.config
 import pytest
-import synthetic_match as sm
 from app_driver import App, Footage
 
 from volleytrack.core.config import get_settings
 from volleytrack.cv import ball as ball_cv
+from volleytrack.cv import drawn_match as sm
 from volleytrack.cv import eco
 from volleytrack.db import session as db_session_module
 from volleytrack.worker import processor as processor_module

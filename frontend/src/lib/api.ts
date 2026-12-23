@@ -101,6 +101,8 @@ export const eventsApi = {
   update: (id: string, data: Partial<EventInput>) =>
     request<Event>(`/events/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
   remove: (id: string) => request<void>(`/events/${id}`, { method: 'DELETE' }),
+  /** The demo event, made on the first call. */
+  demo: () => request<Event>('/demo', { method: 'POST' }),
 }
 
 export interface Video {
