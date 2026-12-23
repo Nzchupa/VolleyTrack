@@ -187,3 +187,22 @@ def test_found_actions_fill_the_gaps_between_the_tags(api, match) -> None:
     assert rows[(theirs, 6)]["serves"] == 1 and (theirs, 5) not in rows
     client.delete(f"/api/actions/{wrong['id']}")
     assert _rows(client, event_id)[0][(ours, 2)]["sets"] == 1
+
+
+def test_a_late_key_means_the_touch_before_it(api, match) -> None:
+    client = api.client
+    event_id, video_id, ours, theirs, rallies = match
+    found = [
+        _found(150, "set", ours, 2),
+        _found(180, "attack", ours, 3),
+        _found(190, "dig", theirs),
+    ]
+    _write_plays(api, video_id, {rallies[0]: found})
+    _tag(client, video_id, 180 + int(2 * FPS), "attack", ours, 8)
+    rows, _ = _rows(client, event_id)
+    assert (rows[(ours, 8)]["attacks"], rows[(theirs, 5)]["digs"], rows[(ours, 2)]["sets"]) == (
+        1,
+        1,
+        1,
+    )
+    assert (ours, 3) not in rows

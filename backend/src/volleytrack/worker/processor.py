@@ -1212,6 +1212,7 @@ class LocalGPUProcessor:
             # DE: Der Flug des Balls weiß mehr als sein tiefster Punkt im Bild.
             if hints.get(rally.id) and (plays.get(rally.id) or {}).get("ending"):
                 _use_ending(hints[rally.id], plays[rally.id])
+        _reach_landings(stored, plays, video.fps or 25.0)
         write_text_atomic(self._path(video, "ball_hints.json"), json.dumps(hints, indent=2))
         write_text_atomic(self._path(video, plays_service.TOUCHES_FILE), json.dumps(plays))
         for rally in stored:
@@ -1341,6 +1342,20 @@ class LocalGPUProcessor:
                     "identity": identities[track.track_no],
                 }
         return meta
+
+
+def _reach_landings(rallies: list[Rally], plays: dict[str, dict], fps: float) -> None:
+    """An automatic rally lasts at least until the ball is down (rallies in order).
+
+    DE: Ein automatischer Ballwechsel dauert mindestens, bis der Ball unten ist.
+    """
+    limits = [r.frame_start for r in rallies[1:]] + [None]
+    for rally, limit in zip(rallies, limits, strict=True):
+        ending = (plays.get(rally.id) or {}).get("ending")
+        if rally.source != "auto" or not ending or not ending["seen"]:
+            continue
+        end = ending["frame"] + round(0.5 * fps)
+        rally.frame_end = max(rally.frame_end, end if limit is None else min(end, limit - 1))
 
 
 def _use_ending(hint: dict, play: dict) -> None:

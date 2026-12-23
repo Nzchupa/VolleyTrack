@@ -111,6 +111,7 @@ class RallyTruth:
     landing_frame: int
     landing_m: tuple[float, float]
     zones: dict[str, dict[int, int]]  # team → zone → number while it was played
+    touches: list[tuple[int, str]] = field(default_factory=list)  # frame, team
 
 
 @dataclass
@@ -230,6 +231,7 @@ def play(plans: list[RallyPlan], near: str, zones: dict[str, dict[int, int]]) ->
                 landing,
                 contacts[-1][1][:2],
                 zones={team: dict(places) for team, places in now.items()},
+                touches=[(serve, plan.server)],
             )  # fmt: skip
         )
         for team, places in now.items():
@@ -246,11 +248,9 @@ def play(plans: list[RallyPlan], near: str, zones: dict[str, dict[int, int]]) ->
         # Back row, setter and wing play the ball, over and over (DE: Annahme, Pass, Angriff).
         for k, (after_s, (x, y, _z)) in enumerate(contacts[1:-1]):
             team = near if y < 9.0 else ("B" if near == "A" else "A")
-            _reach(
-                half.paths[(team, now[team][(6, 3, 4)[k % 3]])],
-                serve + round(after_s * FPS),
-                (x, y),
-            )
+            frame = serve + round(after_s * FPS)
+            _reach(half.paths[(team, now[team][(6, 3, 4)[k % 3]])], frame, (x, y))
+            half.rallies[-1].touches.append((frame, team))
         _fly(half.ball, contacts, serve)
         if plan.winner != plan.server:  # side-out: the winner rotates
             old = now[plan.winner]

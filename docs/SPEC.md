@@ -75,7 +75,8 @@ lineups        id, owner_id, video_id, team_id, from_frame INT (set start, 0 = v
 player_anchors id, owner_id, video_id, frame_idx INT, x_px REAL, y_px REAL (feet),
                side ('near'|'far'), team_id NULL, number INT NULL, libero BOOL   (D38, §5.6c)
 action_tags    id, owner_id, video_id, frame_idx INT, team_id, number INT NULL,
-               kind ('serve'|'reception'|'attack'|'block'|'ace'|'error')   (D48, §5.9a)
+               kind ('serve'|'reception'|'set'|'attack'|'tip'|'block'|'dig'|'over'|'ace'|'error'
+               |'none')   (D48, D54, §5.9a)
 settings       owner_id, key, value JSON, PK(owner_id, key)
 notes          id, owner_id, video_id, frame_idx INT, text, created_at, updated_at
 ```
@@ -101,6 +102,7 @@ data/
    ├─ ball_detections/part-*.parquet …        raw ball candidates (≤ 5 per frame), immutable
    ├─ ball_track.parquet                      derived: one ball per frame, smoothed
    ├─ ball_hints.json                         derived: per rally id, ball hint (§5.8)
+   ├─ touches.json                            derived: per rally id, touches, ending, winner (§5.8b)
    ├─ tracks_raw.parquet                      tracker output, immutable
    ├─ looks.parquet                           looks and numbers of the tracked people (§5.5a)
    ├─ team_colors.parquet                     per-track colour samples
@@ -453,8 +455,9 @@ Result: `positions.parquet`.
 
 ### 5.8a Score (point winner per rally)
 - Every rally can carry the team that won it (`point_team_id`, team A or B of the event). In v1 it is
-  entered by hand with one click (`point_source = 'manual'`). The stats step fills it from a sure
-  ball hint (bounce seen, `confidence = 'high'`, §5.8) as `'auto'`; an unsure hint leaves it empty. A
+  entered by hand with one click (`point_source = 'manual'`). The stats step fills it from the
+  ball flight and the next serve (§5.8b), else from a sure ball hint (bounce seen, `confidence =
+  'high'`, §5.8), as `'auto'`; without either it stays empty. A
   manual value is never overwritten by an automatic one. The scoreboard shows the ball hint under the
   buttons.
 - The score is **derived, never stored**: rallies of all the event's videos in video order
@@ -465,7 +468,7 @@ Result: `positions.parquet`.
   counting the current set (e.g. trainings to 30). A starting lineup saved from a frame > 0 (§5.6b)
   also starts a new set at the next rally unless that rally says `false`.
 - Serving team per rally: manual (`serving_source = 'manual'`) > winner of the previous rally in the set
-  > auto end-line heuristic (§5.8). A team that wins a rally served by the other team rotates once
+  > serve seen in the flight (§5.8b) > auto end-line heuristic (§5.8). A team that wins a rally served by the other team rotates once
   (side-out); rotation resets at every set start. With a lineup for the serving team, the server's
   jersey number = the lineup's zone (rotation mod 6) + 1 player.
 - Re-processing recreates auto rallies; point winner, manual server and set override move to the new
@@ -473,6 +476,36 @@ Result: `positions.parquet`.
 - `GET /events/{id}/score` returns per rally: set_no, points/sets before and after, serving team and
   its source, server number, rotation; per set: points, winner, finished; and sets won. Without team A
   and B it lists the rallies with `needs_teams = true`.
+
+### 5.8b Touches, landing and winner from the ball flight (D54)
+Runs in the stats step when the video has a calibration, a ball track and people (`cv/flight.py`,
+`cv/touches.py`, `cv/rules.py`, `services/plays.py`). Seconds of CPU per rally, no network.
+- **Camera:** position and focal length follow from the calibrated floor. No plausible camera → step skipped.
+- **Flight:** the ball flies freely between two touches, so its picture curve and gravity give the flight
+  in metres. The sightings of a rally (interpolated ones left out) are cut into such flights; every turn
+  between two flights is a touch or the floor. Consecutive flights are fitted together.
+- **Who:** people close to the ball in the picture (forearms of the skeleton, else the box) and at a
+  matching depth. The half of a player is the half of their team in this rally.
+- **Rules** choose the cheapest reading of the whole rally: serve from behind the end line over the net;
+  at most three touches per side, the block not counted; nobody twice in a row except after a block; a
+  ball leaving the floor is slower than it came. Rules cost, they do not forbid: sightings are missing or
+  false now and then.
+- **Names:** `serve`; `reception` = first touch after the serve; `dig` = first touch after any other ball
+  from the other side; `set` = later touch that stays on the own side; `attack` = ball sent over from
+  above 2.15 m at ≥ 10.5 m/s, `tip` = the same but slower; `block`; `over` = any other ball sent over the net.
+- **Ending:** `in`; `out`; `block_out` (last touch was a block); `touch_out` (last touch was a reception,
+  dig or set); `net`. If the ball is lost before the floor, its last flight is followed down
+  (`seen = false`). A landing within 1.2 m of the net names no winner: depth is too uncertain there.
+- **Winner:** the side opposite to the landing, or opposite to the last touch for a ball out. Then the
+  serve of the next rally is checked, since the winner serves: agreement → confidence 0.95; no landing →
+  the next server's team (0.7); contradiction → the next server's team, marked unsure (0.4). Not across a
+  set start or a pause over 45 s.
+- A serve seen flying over the net sets `serving_team_id` (before the end-line heuristic of §5.8).
+- `touches.json`: rally id → `touches` (frame, kind, team_id, track_no, number, identity, stand_m, side,
+  x_m, y_m, z_m, speed_mps, confidence), `ending` (frame, result, x_m, y_m, side, seen) or null, `winner`
+  (team_id, by = `landing`|`next_serve`|`both`, confidence). `ball_hints.json` takes over landing, `result`
+  and `winner_by`.
+- Limits: `docs/BALL.md` §4.
 
 ### 5.9 Statistics (definitions — use exactly these)
 All per final Player (team + number) and also per unassigned track. One sample per player and frame,
@@ -511,14 +544,21 @@ also when several of their tracks overlap; max speed and sprints within unbroken
 - **Event stats** = aggregate over the event's videos (time-weighted), excluding unreliable segments by
   default.
 
-### 5.9a Actions tagged by hand (D48)
+### 5.9a Actions: found by the program, corrected by hand (D48, D54)
+- Two sources are merged on every read: the touches of §5.8b (`source = 'auto'`, with confidence, place and
+  speed) and the owner's tags (`'manual'`). A tag replaces every found action within 0.7 s, or else the
+  last one of the same kind and team up to 2.5 s before it (a key pressed late); a tagged serve
+  or ace replaces the found serve anywhere in the rally; the kind `none` says that nothing happened and is
+  not counted. Found actions are never written to the database.
 - A tag = moment, kind, team and jersey number as entered (number empty = only the team is known). It is
   not tied to a track: processing, track edits and new numbers for a track never change a tag.
 - Rally of a tag: the one on at that frame, else the closest within 3 s; else none (counts for the
   whole event only). Worked out on read, so moved borders count at once.
-- Per player, for the event, a set or a rally: serves (aces included), aces, receptions, attacks,
-  blocks, errors, points won. An ace is always a point; an attack or block is one when it is the last
-  tag of a rally won by its team. Rallies that end with an attack or block but have no winner are
+- Per player, for the event, a set or a rally: serves (aces included), aces, receptions, sets, digs,
+  attacks (tips included), tips, blocks, errors, points won. An ace is always a point; an attack, tip or
+  block is one when its team won the rally and the other side at most touched the ball once more in vain
+  (reception, dig, block). A found serve that won the point the same way is an ace. `auto` = how many
+  counted actions nobody has checked yet. Rallies that end with an attack or block but have no winner are
   reported. Tags never set the point winner.
 
 ### 5.9b Notes (D49)
@@ -628,7 +668,7 @@ GET               /events/{id}/score         derived score per rally and set (§
 GET               /events/{id}/notes         notes of all videos with their rally (§5.9b)
 GET/POST          /events/{id}/reels         {rally_ids, note_ids, captions, overlay, …} (§5.12a)
 GET               /teams/{id}/numbers/{n}/profile   one player over all events (§5.10a)
-GET               /events/{id}/actions       ?set_no=&rally_id=  tagged actions per player (§5.9a)
+GET               /events/{id}/actions       ?set_no=&rally_id=  actions per player (§5.9a), `auto` = found ones
 GET               /events/{id}/export.xlsx
 GET               /events/{id}/report.pdf    (§5.11a)
 POST              /demo                      the demo event, made on the first call (§5.14)
@@ -652,7 +692,8 @@ GET    /jobs                                 ?status=
 GET    /jobs/{id}
 POST   /jobs/{id}/cancel
 POST   /jobs/{id}/retry
-GET/POST /videos/{id}/actions                {frame_idx, kind, team_id, number?} (§5.9a)
+GET/POST /videos/{id}/actions                {frame_idx, kind, team_id, number?} (§5.9a); GET also lists
+                                             found actions (`source: auto`, id `auto:…`)
 DELETE /actions/{id}
 POST /videos/{id}/notes                      {frame_idx, text} (§5.9b)
 PATCH/DELETE /notes/{id}                     {text}
@@ -742,8 +783,9 @@ Tabs:
   rally's point winner; serving team and set boundary can be overridden), timeline with rallies (drag
   boundaries, add/delete; a stripe in the point winner's colour) and camera-motion segments
   highlighted, playback speed 0.5/1/2×, frame step. **Лише розіграші** skips the pauses (from 1 s before
-  a rally to 2 s after it) and stops after the last one. **Дії гравців**: keys 1–6 or buttons tag an
-  action; the player is clicked before or after, meanwhile the video waits. **Нотатки**: key N stops the
+  a rally to 2 s after it) and stops after the last one. **Дії гравців**: keys 1–9 or buttons tag an
+  action; the player is clicked before or after, meanwhile the video waits. Actions found by the program
+  are listed as "авто" ("не певно" below 0.6) with a tick to confirm and a cross to remove. **Нотатки**: key N stops the
   video and opens a text field for this moment. Under the timeline: **Експорт MP4** button (dialog
   with the §5.12 options, custom range starts at the playhead) and the video's exports with progress,
   cancel, download and delete.
