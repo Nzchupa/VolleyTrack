@@ -30,6 +30,7 @@ class RuleParams:
     gap_most: float = 3.0
     skip: float = 5.0  # a clear turn that was no touch
     unseen: float = 4.0  # somebody the camera does not see
+    wrong_way: float = 2.0
     before: float = 4.0  # a turn before the serve
     toss: float = 0.8  # the same at the hands of somebody behind the court
     served_mps: float = 7.0
@@ -51,11 +52,12 @@ class RuleParams:
     hidden_attack: float = -0.5
     after: float = 2.0  # a turn in the air after the end
     over_s: float = 3.0  # a dead ball is picked up and put away soon
-    plays_on: float = 1.0  # every second the ball is still thrown about after that
+    plays_on: float = 2.0  # every second the ball is still thrown about after that
     no_floor: float = 1.5
     no_play: float = 25.0  # a whole rally without a touch
     floor_unit: float = 12.0  # so much worse a flight costs 1 when it has to end on the floor
     fall_mps: float = 2.5
+    like_floor: float = 2.0  # a touch where the ball moves just as if it had bounced
     bounce: float = 0.85  # the ball leaves the floor slower than it came
     high_m: float = 2.15
     block_s: float = 0.6
@@ -222,8 +224,17 @@ def _touched(old, k, contact, person, side, contacts, params: RuleParams) -> Rea
     if person is None:
         wrong = max((NET_Y_M - contact.place[1]) * (1 if side else -1), 0.0) / params.far_m
         cost = params.unseen + min(wrong**2, params.far_most)
+        # A hard ball flies away from the side of whoever hit it.
+        # DE: Ein harter Ball fliegt von der Seite weg, auf der er geschlagen wurde.
+        away_mps = contact.leaves[1] * (-1 if side else 1)
+        if np.isfinite(away_mps) and away_mps < -params.served_mps:
+            cost += params.wrong_way
     else:
         cost = _player_cost(person, contact, params)
+    if np.isfinite(contact.speed_out[2]):
+        # People play a ball up or away, they seldom let it hop on like the floor does.
+        # DE: Menschen spielen den Ball hoch oder weg, selten springt er weiter wie vom Boden.
+        cost += max(params.like_floor * (1.0 - floor_reading(contact, params)), 0.0)
     last = old.plays[-1] if old.plays else None
     since = np.inf if last is None else contact.t_s - contacts[last.contact].t_s
     same = person is not None and last is not None and _track(last.person) == person.track
@@ -303,9 +314,16 @@ def _joust(old, k, contact, params: RuleParams):
 
 def _on_floor(old, k, contact, params: RuleParams):
     """The ball comes down here and the rally is over (DE: der Ball kommt hier auf)."""
+    cost = floor_reading(contact, params)
+    if old.plays and np.isfinite(cost):
+        yield replace(old, cost=old.cost + cost, phase="over", floor=k)
+
+
+def floor_reading(contact: Contact, params: RuleParams) -> float:
+    """How badly the turn fits a ball on the floor (DE: wie schlecht die Wende zum Boden passt)."""
     down, up = contact.speed_in, contact.speed_out
-    if not old.plays or not np.isfinite(down[2]) or down[2] > -params.fall_mps:
-        return
+    if not np.isfinite(down[2]) or down[2] > -params.fall_mps:
+        return np.inf
     cost = max(contact.floor_cost, 0.0) / params.floor_unit
     if np.isfinite(up[2]):
         # A ball that leaves faster than it came was played, not bounced.
@@ -313,4 +331,4 @@ def _on_floor(old, k, contact, params: RuleParams):
         cost += 8.0 * max(up[2] / -down[2] - params.bounce, 0.0) / 0.2
         turned = np.linalg.norm(up[:2] - down[:2]) / max(np.linalg.norm(down[:2]), 3.0)
         cost += 2.0 * max(turned - 0.7, 0.0)
-    yield replace(old, cost=old.cost + cost, phase="over", floor=k)
+    return cost
