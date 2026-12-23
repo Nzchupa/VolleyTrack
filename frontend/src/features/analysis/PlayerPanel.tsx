@@ -66,8 +66,11 @@ export function PlayerPanel({
     [t('actions.column.serves'), actions.serves],
     [t('actions.aces'), actions.aces],
     [t('actions.column.receptions'), actions.receptions],
+    [t('actions.column.sets'), actions.sets],
     [t('actions.column.attacks'), actions.attacks],
+    [t('actions.column.tips'), actions.tips],
     [t('actions.column.blocks'), actions.blocks],
+    [t('actions.column.digs'), actions.digs],
     [t('actions.column.errors'), actions.errors],
   ]
 

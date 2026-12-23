@@ -709,6 +709,34 @@ the effect of the change, not the accuracy of a real match.
 ### How to verify
 - Open an event, press "Статистика", then a set, a best player and a column heading in "Гравці".
 
+## Actions, landing and winner from the ball flight 2026-12-23
+
+- The program names serves, receptions, sets, attacks, tips, blocks and digs by itself, says where the ball
+  came down (in, out, out off the block; about 0.5 m off in the drawn match) and who won the rally (D54, SPEC §5.8b, §5.9a). The owner's tags and
+  points always win; "Дії" and the panel under the video show both.
+- Keys 1–9 instead of 1–6: set, tip and dig came on top, the old six stay where they were.
+- No migration, no new package, no GPU time; about 2–3 s of CPU per rally in the cloud container.
+- The figures of the drawn match now run to the ball they play, else nobody could be found at a touch.
+
+Measured on rallies labelled by hand from the pictures (by Claude, some moments are hard to tell even for a
+person), with the nine-frame ball network and the skeletons of `yolo11s-pose`:
+
+| Clips | Actions | Found | Right team and name | Not there |
+|---|---|---|---|---|
+| Owner's hall, 11 rallies (rules were tuned on some, the rest looked at while fixing) | 63 | 55 | 48 (76 %) | 5 |
+| VCO, 3 rallies, never used before | 19 | 18 | 12 (63 %) | 2 |
+
+- Winner by the landing alone: known in 7 rallies, right in 4, wrong in 1, left open in 2. The check with the
+  next serve could not be measured, the clips are too short.
+- Weak spots: a clear serve and the first three touches are mostly right; long rallies and a ball out of
+  sight for more than 1.5 s are not.
+- Not measured: a whole match, the owner's laptop.
+
+### How to verify
+- Open a processed video, press "Обробити" (or "Знайти м'яч" if the ball was found before PR 45), then play
+  a rally: the panel "Дії гравців" lists the actions marked "авто"; tab "Розіграші" shows who won and why.
+- `uv run pytest tests/unit/test_touches.py tests/unit/test_plays.py`
+
 ## Jump height and serve speed 2026-12-23
 
 - "Гравці" shows the best jump (cm) and the fastest serve (km/h) of every player; the player's card lists each

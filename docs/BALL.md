@@ -73,12 +73,14 @@ A YOLO model still works: `BALL_MODEL=….pt` with `BALL_CLASS_ID` (the old beha
 
 ## 4. Known limits
 
-- The ball is tracked in image pixels only. Court metres are computed only at the landing point,
-  where the ball touches the floor.
+- Metres in the air come from the fitted flight (SPEC §5.8b). Along the court they are rough, above all
+  for short flights and a low camera: about half a metre at best at the landing. A ball close to a line needs
+  the owner's eye.
 - A ball fully hidden behind a player is not seen; gaps in one flight up to 1 s are filled along its
   parabola and marked as estimated.
-- A dig looks like a floor bounce in the image. The bounce closest to the rally end is used, so a
-  dig in the last 1.5 s can be mistaken for the landing.
-- Block touches are not detected, so an "out" can name the wrong team.
+- Actions break off when the ball is out of sight for more than about 1.5 s, or in long rallies with many
+  people around the ball. Which of two blockers touched the ball is a guess.
+- Not recognised: net faults, foot faults, four touches, double contact. Such rallies get their winner
+  only from the next serve.
 - A ball held still for more than about 4 s (before a serve, on the floor during a timeout) is
   treated as a static object and dropped.

@@ -43,6 +43,13 @@ class Camera:
         points = np.asarray(points_m, dtype=np.float64).reshape(-1, 3)
         return np.column_stack([points, np.ones(len(points))]) @ self.matrix[2]
 
+    def at_height(self, pixel, z_m: float) -> np.ndarray:
+        """Where the ray through a pixel is ``z_m`` high (DE: Ort des Sehstrahls in Höhe z)."""
+        # Two equations, linear in x and y once the height is known.
+        rows = self.matrix[:2] - np.asarray(pixel, dtype=np.float64)[:, None] * self.matrix[2]
+        x_m, y_m = np.linalg.solve(rows[:, :2], -(rows[:, 2] * z_m + rows[:, 3]))
+        return np.array([x_m, y_m, z_m])
+
 
 # A calibration that no real camera could have made fits worse than this share of the width.
 # DE: Eine Kalibrierung, die keine echte Kamera haben kann, passt schlechter als dieser Anteil.

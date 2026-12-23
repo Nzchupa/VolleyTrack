@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session
 
 from volleytrack.core.storage import Storage
 from volleytrack.db.models import ActionTag, Rally, User, Video
+from volleytrack.db.repositories import events as events_repo
 from volleytrack.db.repositories import teams as teams_repo
 from volleytrack.db.repositories import videos as videos_repo
 from volleytrack.services import plays as plays_service
@@ -40,6 +41,10 @@ RALLY_SLACK_S = 3.0
 # A tag this close to a find of the program speaks about the same touch.
 # DE: Eine Markierung so nah an einem Fund des Programms meint dieselbe Berührung.
 SAME_TOUCH_S = 0.7
+# A key pressed late: the last find of the same kind and team before the tag is that touch.
+# DE: Späte Taste: der letzte Fund derselben Art und Mannschaft davor ist diese Berührung.
+LATE_TAG_S = 2.5
+SAME_KIND = {"tip": "attack", "dig": "reception", "ace": "serve"}
 # A rally has one serve, so a tagged one replaces the found one wherever it is.
 # DE: Ein Ballwechsel hat einen Aufschlag; ein markierter ersetzt den gefundenen überall.
 SERVES = ("serve", "ace")
@@ -123,11 +128,17 @@ def list_actions(
             .order_by(Rally.frame_start)
         )
     ]
-    return _actions(_tags(db, user, [video_id]), storage, video, rallies)
+    event = events_repo.get_event(db, user.id, video.event_id)
+    teams = (event.team_a_id, event.team_b_id) if event else ()
+    return _actions(_tags(db, user, [video_id]), storage, video, rallies, teams)
 
 
 def _actions(
-    tags: Sequence[ActionTag], storage: Storage | None, video: Video, rallies: Sequence[dict]
+    tags: Sequence[ActionTag],
+    storage: Storage | None,
+    video: Video,
+    rallies: Sequence[dict],
+    teams: Sequence[str | None],
 ) -> list[Action]:
     fps = _fps(video)
     near = SAME_TOUCH_S * fps
@@ -146,14 +157,16 @@ def _actions(
             )
         )
     served = {a.rally_id for a in out if a.kind in SERVES}
-    frames = [a.frame_idx for a in out]
+    tagged = list(out)
     plays = plays_service.load(storage, video) if storage is not None else {}
     for rally in rallies:
         found = []
         for index, touch in enumerate((plays.get(rally["id"]) or {}).get("touches", [])):
-            if touch["team_id"] is None or (touch["kind"] in SERVES and rally["id"] in served):
+            # The file may name a team that was deleted or changed since.
+            # DE: Die Datei kann ein seither gelöschtes oder geändertes Team nennen.
+            if touch["team_id"] is None or touch["team_id"] not in teams:
                 continue
-            if any(abs(frame - touch["frame"]) <= near for frame in frames):
+            if touch["kind"] in SERVES and rally["id"] in served:
                 continue
             found.append(
                 Action(
@@ -169,6 +182,17 @@ def _actions(
                     },
                 )
             )
+        for tag in tagged:
+            same = [a for a in found if abs(tag.frame_idx - a.frame_idx) <= near]
+            if not same:
+                late = [
+                    a
+                    for a in found
+                    if 0 < tag.frame_idx - a.frame_idx <= LATE_TAG_S * fps
+                    and (_kind(a), a.team_id) == (_kind(tag), tag.team_id)
+                ]
+                same = late[-1:]
+            found = [a for a in found if a not in same]
         out.extend(found)
     out.sort(key=lambda a: a.frame_idx)
     winners = {r["id"]: r["point_team_id"] for r in rallies}
@@ -176,10 +200,15 @@ def _actions(
     for action in out:
         by_rally.setdefault(action.rally_id, []).append(action)
     for rally_id, mine in by_rally.items():
-        hit = _winning_hit(mine, winners.get(rally_id)) if rally_id else None
+        winner = winners.get(rally_id) if rally_id else None
+        hit = _winning_hit(mine, winner) if winner else None
         if hit is not None and hit.kind == "serve" and hit.source == "auto":
             hit.kind = "ace"
     return out
+
+
+def _kind(action: Action) -> str:
+    return SAME_KIND.get(action.kind, action.kind)
 
 
 def _winning_hit(actions: Sequence[Action], winner: str | None) -> Action | None:
@@ -291,10 +320,11 @@ def event_actions(
     tags: dict[str, list[ActionTag]] = {video.id: [] for video in videos}
     for tag in _tags(db, user, list(rallies)):
         tags[tag.video_id].append(tag)
+    teams = (score["team_a_id"], score["team_b_id"])
     actions = [
         action
         for video in videos
-        for action in _actions(tags[video.id], storage, video, rallies[video.id])
+        for action in _actions(tags[video.id], storage, video, rallies[video.id], teams)
     ]
     rally_of = {rally["id"]: rally for own in rallies.values() for rally in own}
     by_rally: dict[str, list[Action]] = {}
@@ -331,7 +361,7 @@ def event_actions(
         row = players[(hit.team_id, hit.number)]
         row[WINNING[hit.kind]] += 1
         row["points"] += 1
-    order = {team_id: i for i, team_id in enumerate((score["team_a_id"], score["team_b_id"]))}
+    order = {team_id: i for i, team_id in enumerate(teams)}
     return {
         "event_id": event_id,
         "players": sorted(
