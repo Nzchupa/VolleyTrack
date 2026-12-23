@@ -148,7 +148,7 @@ def test_excel_and_comparison(match: App, footage: Footage) -> None:
     event = match.ids["event"]
     book = load_workbook(io.BytesIO(match.get(f"/events/{event}/export.xlsx").content))
     assert book.sheetnames == ["Подія", "Гравці", "Розіграші", "Розстановка", "Сети",
-                               "Ефективність", "Довідка"]  # fmt: skip
+                               "Ефективність", "Дії", "Довідка"]  # fmt: skip
     assert book["Гравці"].max_row == 1 + 12
     assert [row[8] for row in book["Розіграші"].iter_rows(min_row=2, values_only=True)] == [
         "1:0", "1:1", "2:1", "0:1", "1:1",
@@ -219,6 +219,67 @@ def test_processing_again_keeps_the_owners_work(match: App, footage: Footage, mo
     expect_distances(players(match), list(footage.truth))
     score = match.get(f"/events/{match.ids['event']}/score")
     assert [s["points"] for s in score["sets"]] == [[3, 0], [1, 1]]
+
+
+def tag_first_set(app: App, footage: Footage) -> None:
+    """Every rally of file 1 as its server and winner played it: serve, then attack or ace.
+
+    DE: Jeder Ballwechsel von Datei 1: Aufschlag, dann Angriff, oder gleich ein Ass.
+    """
+    video = app.ids["video1"]
+    for i, real in enumerate(footage.truth[0].rallies):
+        # The first point is an ace; the key is pressed up to 2 s after the landing.
+        # DE: Der erste Punkt ist ein Ass; die Taste kommt bis zu 2 s nach dem Aufprall.
+        after = real.landing_frame + 2 * sm.FPS
+        moments = (
+            [("ace", real.server, after)]
+            if i == 0
+            else [("serve", real.server, real.serve_frame), ("attack", real.winner, after)]
+        )
+        for kind, team, frame in moments:
+            number = 7 if team == "A" else 8
+            body = {"kind": kind, "team_id": app.ids[team], "number": number}
+            app.post(f"/videos/{video}/actions", frame_idx=int(frame), **body)
+
+
+def test_tagged_actions(match: App, footage: Footage, monkeypatch) -> None:
+    enter_lineups(match)
+    tag_first_set(match, footage)
+    event, video = match.ids["event"], match.ids["video1"]
+    names = {match.ids["A"]: "A", match.ids["B"]: "B"}
+
+    def counts(**scope) -> dict:
+        found = match.get(f"/events/{event}/actions", **scope)
+        assert found["unknown_points"] == 0
+        return {(names[p["team_id"]], p["number"]): p for p in found["players"]}
+
+    truth = footage.truth[0].rallies
+    before = counts()
+    for team, number in (("A", 7), ("B", 8)):
+        player = before[(team, number)]
+        won = [i for i, r in enumerate(truth) if r.winner == team]
+        assert player["serves"] == sum(r.server == team for r in truth)
+        assert player["points"] == len(won)
+        assert player["attack_points"] == player["attacks"] == len([i for i in won if i > 0])
+    assert before[("A", 7)]["aces"] == 1
+    assert counts(set_no=1) == before
+    assert counts(set_no=2) == {}
+    second = match.get(f"/videos/{video}/rallies")[1]
+    assert sum(p["serves"] for p in counts(rally_id=second["id"]).values()) == 1
+    book = load_workbook(io.BytesIO(match.get(f"/events/{event}/export.xlsx").content))
+    assert book["Дії"].max_row == 1 + 2
+
+    # The owner's tags stay through corrections and a new processing with other tracks.
+    # DE: Die Markierungen überstehen Korrekturen und eine neue Verarbeitung.
+    tags = match.get(f"/videos/{video}/actions")
+    for track in match.get(f"/videos/{video}/tracks")[:3]:
+        edit = {"op": "delete", "payload": {"track_no": track["track_no"]}}
+        match.post(f"/videos/{video}/track-edits", **edit)
+    monkeypatch.setattr(processor_module, "UltralyticsDetector", OtherOrder)
+    match.post(f"/videos/{video}/process", preset="accurate")
+    match.work()
+    assert match.get(f"/videos/{video}/actions") == tags
+    assert counts() == before
 
 
 def test_power_cut_during_detection(match: App, monkeypatch) -> None:
@@ -306,8 +367,9 @@ def test_media_deleted_numbers_stay(match: App) -> None:
     match.get(f"/events/{match.ids['event']}/export.xlsx")
 
 
-def test_deleted_event_leaves_nothing(match: App) -> None:
+def test_deleted_event_leaves_nothing(match: App, footage: Footage) -> None:
     enter_lineups(match)
+    tag_first_set(match, footage)
     match.call("DELETE", f"/events/{match.ids['event']}")
     for team in "AB":
         match.call("DELETE", f"/teams/{match.ids[team]}")

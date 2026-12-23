@@ -310,3 +310,29 @@ class PlayerAnchor(Base, TimestampMixin):
     team_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("teams.id"), nullable=True)
     number: Mapped[int | None] = mapped_column(Integer, nullable=True)
     libero: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+
+
+class ActionTag(Base, TimestampMixin):
+    """What a player did at a moment of the video, tagged by the owner (SPEC §5.9a).
+
+    Team and jersey number are stored as entered, not as a link to a track: tracks get new
+    numbers with every processing, the owner's word stays. ``number`` is None when the owner
+    only knows the team.
+    DE: Was ein Spieler in einem Moment des Videos tat, vom Besitzer markiert. Team und
+    Rückennummer stehen wie eingegeben hier, nicht als Verweis auf einen Track: Tracks werden
+    bei jeder Verarbeitung neu nummeriert, die Eingabe bleibt. ``number`` = None: nur Team.
+    """
+
+    __tablename__ = "action_tags"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    owner_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id"), nullable=False, index=True
+    )
+    video_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("videos.id"), nullable=False, index=True
+    )
+    frame_idx: Mapped[int] = mapped_column(Integer, nullable=False)
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    team_id: Mapped[str] = mapped_column(String(36), ForeignKey("teams.id"), nullable=False)
+    number: Mapped[int | None] = mapped_column(Integer, nullable=True)

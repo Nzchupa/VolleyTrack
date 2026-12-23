@@ -9,6 +9,7 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from volleytrack.db.models import (
+    ActionTag,
     Calibration,
     Event,
     Lineup,
@@ -80,6 +81,11 @@ def delete_team(db: Session, user: User, team_id: str) -> bool:
         )
     db.execute(
         Lineup.__table__.delete().where(Lineup.team_id == team.id, Lineup.owner_id == user.id)
+    )
+    db.execute(
+        ActionTag.__table__.delete().where(
+            ActionTag.team_id == team.id, ActionTag.owner_id == user.id
+        )
     )
     # Anchors keep their click and number; they just lose the team.
     # DE: Anker behalten Klick und Nummer, verlieren nur das Team.

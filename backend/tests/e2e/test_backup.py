@@ -32,6 +32,7 @@ def state(app: App) -> dict:
         "score": app.get(f"/events/{event}/score"),
         "tracks": [app.get(f"/videos/{v}/tracks") for v in videos],
         "edits": [app.get(f"/videos/{v}/track-edits") for v in videos],
+        "actions": [app.get(f"/videos/{v}/actions") for v in videos],
         "overlay": [app.get(f"/videos/{v}/overlay", from_s=3, to_s=4) for v in videos],
     }
 
@@ -39,7 +40,10 @@ def state(app: App) -> dict:
 def test_back_to_the_state_of_the_backup(match: App, monkeypatch) -> None:
     app = match
     enter_lineups(app)
+    tag = {"kind": "ace", "team_id": app.ids["A"], "number": 7}
+    app.post(f"/videos/{app.ids['video1']}/actions", frame_idx=100, **tag)
     before = state(app)
+    assert len(before["actions"][0]) == 1
     backup = app.post("/backups")
     assert (backup["events"], backup["videos"], backup["teams"]) == (1, 2, 2)
     with zipfile.ZipFile(app.data_dir / "backups" / f"{backup['id']}.zip") as archive:
@@ -52,6 +56,7 @@ def test_back_to_the_state_of_the_backup(match: App, monkeypatch) -> None:
     app.work()
     app.patch(f"/teams/{app.ids['A']}", name="Інша назва")
     app.post("/events", title="Після копії")
+    app.call("DELETE", f"/actions/{before['actions'][0][0]['id']}")
     app.call("DELETE", f"/videos/{app.ids['video2']}")
     changed = [
         app.get("/teams"),
@@ -136,6 +141,7 @@ def test_old_and_foreign_and_broken_files(empty_app: App, tmp_path) -> None:
     # Made before the last migration: updated while restoring.
     # DE: Vor der letzten Migration entstanden: wird beim Wiederherstellen aktualisiert.
     old = upload(
+        "DROP TABLE action_tags;"
         "ALTER TABLE videos DROP COLUMN side_switches;"
         "UPDATE alembic_version SET version_num = 'd5e6f7a8b9c0';",
         201,

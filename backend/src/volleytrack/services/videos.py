@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from volleytrack.core.storage import Storage
 from volleytrack.cv.ingest import ffprobe
 from volleytrack.db.models import (
+    ActionTag,
     Calibration,
     CameraMotion,
     Job,
@@ -127,6 +128,7 @@ VIDEO_CHILD_MODELS = (
     CameraMotion,
     Lineup,
     PlayerAnchor,
+    ActionTag,
 )
 
 
