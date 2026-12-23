@@ -90,9 +90,16 @@ def camera_from_court(court: Court, width: float, height: float) -> Camera | Non
             return np.inf, k, np.zeros((3, 4))
         if not ok:
             return np.inf, k, np.zeros((3, 4))
-        rvec, tvec = cv2.solvePnPRefineLM(model, seen, k, None, rvec, tvec)
+        # On a perfect fit the refinement can divide by zero, on some processors only; the
+        # first solution is good enough then. DE: Bei perfekter Passung kann die Verfeinerung
+        # durch null teilen, je nach Prozessor; dann genügt die erste Lösung.
+        finer = cv2.solvePnPRefineLM(model, seen, k, None, rvec.copy(), tvec.copy())
+        if all(np.isfinite(part).all() for part in finer):
+            rvec, tvec = finer
         shown = cv2.projectPoints(model, rvec, tvec, k, None)[0].reshape(-1, 2)
         error = float(np.sqrt(((shown - seen) ** 2).sum(axis=1).mean()))
+        # The first solution can be NaN too (DE: auch die erste Lösung kann NaN sein).
+        error = error if np.isfinite(error) else np.inf
         return error, k, np.column_stack([cv2.Rodrigues(rvec)[0], tvec])
 
     focals = np.geomspace(0.3 * width, 5.0 * width, 40)
