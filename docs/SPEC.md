@@ -728,7 +728,7 @@ Navigation (sidebar on desktop, bottom bar on mobile): **Події**, **Ком�
 
 ### 9.1 Події (list)
 Cards/rows: date, title, kind badge (Матч/Тренування), teams with colour dots, number of videos,
-processing status. Filters: kind, team, date range, search. Button **Нова подія** → dialog (kind, title,
+processing status, button **Статистика** (opens "Огляд") once a video is processed. Filters: kind, team, date range, search. Button **Нова подія** → dialog (kind, title,
 date, location, team A/B from team list or "створити нову").
 
 ### 9.2 Подія (detail)
@@ -747,13 +747,21 @@ Tabs:
   video and opens a text field for this moment. Under the timeline: **Експорт MP4** button (dialog
   with the §5.12 options, custom range starts at the playhead) and the video's exports with progress,
   cancel, download and delete.
-- **Гравці** — table of players (team, number, stats from §5.9); select a player → heatmap with
-  invisible area masked + zone grid + numbers.
-- **Дії** — table of the tagged actions per player, for the event, a set or a rally (§5.9a).
+- **Огляд** — the event or one set at a glance: score; best players (points, attacks, distance, top
+  speed) of "Моя команда", or of both teams without one, players mostly guessed left out of the last two;
+  both teams side by side (rallies won, won on own serve and on reception, aces, attack and block points,
+  errors, distance, top speed); per set the lead after every rally, a click plays the rally. Says how many
+  rallies have no winner yet.
+- **Гравці** — players grouped by team, own team first; every column sorts (best first, reversed, by
+  number). A player opens a card with movement, tagged actions, zone grid and heatmap: beside the table
+  from 1024 px, under the row below that.
+- **Дії** — the same table with the tagged actions per player (§5.9a); a player opens their card.
+- Set buttons above "Огляд", "Гравці", "Дії" and "Розіграші" keep their choice between the tabs; "Гравці"
+  and "Дії" can also show one rally.
 - **Розстановка** — court with serve-formation points per player; filter by serving team and rotation
   key; per-rally scrubber.
-- **Розіграші** — list of all the event's rallies in video order (no., start, duration, serving team,
-  set, score, point winner buttons) with the set score above; click → mini-court replay.
+- **Розіграші** — list of all the event's rallies in video order, under a heading per set (no., start, duration, serving team,
+  score, point winner buttons) with the set score above; click → mini-court replay.
 - **Нарізка** — rallies and notes with checkboxes (all, with notes), look of the video, "Зібрати відео",
   finished videos to download (§5.12a).
 

@@ -4,15 +4,20 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router-dom'
 
-import { heatmapApi, statsApi, teamsApi, videosApi } from '@/lib/api'
-import { formatNumber } from '@/lib/format'
-import { cn } from '@/lib/utils'
 import { EmptyState } from '@/components/EmptyState'
 import { ErrorState } from '@/components/ErrorState'
 import { Button, buttonVariants } from '@/components/ui/button'
-import { HeatmapCanvas } from './HeatmapCanvas'
-import { parseScope, reliability, type Reliability } from './scope'
+import { Card } from '@/components/ui/card'
+import { actionsApi, statsApi, videosApi, type PlayerActions, type PlayerStats } from '@/lib/api'
+import { formatNumber } from '@/lib/format'
+import { useMediaQuery } from '@/lib/useMediaQuery'
+
+import { PlayerPanel } from './PlayerPanel'
+import { parseScope, reliability } from './scope'
 import { ScopeSelect } from './ScopeSelect'
+import { SeenShare } from './SeenShare'
+import { sortRows, StatsTable, type StatsColumn, type StatsRow } from './StatsTable'
+import { useEventTeams } from './useEventTeams'
 
 // Tracks seen for less than this are usually fragments (a player lost and found again,
 // people walking past); they are hidden by default so the table stays readable.
@@ -20,25 +25,36 @@ const SHORT_TRACK_S = 10
 // A rally only lasts seconds. DE: Ein Ballwechsel dauert nur Sekunden.
 const SHORT_IN_RALLY_S = 1
 
-const MARK: Record<Reliability, string> = {
-  good: 'bg-primary',
-  fair: 'bg-warning',
-  poor: 'bg-destructive',
-}
-
 interface PlayersTabProps {
   eventId: string
   /** Set or rally shown, as in the address (see scope.ts). */
   part: string
   onPartChange: (part: string) => void
+  /** Key of the player whose details are open. */
+  playerKey: string | null
+  onPlayerChange: (key: string | null) => void
   /** Opens the videos of the event, where the missing step is done. */
   onOpenVideos: () => void
 }
 
-export function PlayersTab({ eventId, part, onPartChange, onOpenVideos }: PlayersTabProps) {
+interface Row extends StatsRow {
+  stats: PlayerStats
+  actions: PlayerActions | null
+}
+
+export function PlayersTab({
+  eventId,
+  part,
+  onPartChange,
+  playerKey,
+  onPlayerChange,
+  onOpenVideos,
+}: PlayersTabProps) {
   const { t } = useTranslation()
-  const [selectedKey, setSelectedKey] = useState<string | null>(null)
   const [showShort, setShowShort] = useState(false)
+  // Where the details fit beside the table; otherwise they open under the row.
+  // DE: Wo die Details neben die Tabelle passen; sonst öffnen sie unter der Zeile.
+  const wide = useMediaQuery('(min-width: 1024px)')
 
   const scope = parseScope(part)
   const shortS = scope.rally_id ? SHORT_IN_RALLY_S : SHORT_TRACK_S
@@ -47,26 +63,13 @@ export function PlayersTab({ eventId, part, onPartChange, onOpenVideos }: Player
     queryFn: () => statsApi.event(eventId, scope),
     placeholderData: keepPreviousData,
   })
-  const videos = useQuery({ queryKey: ['videos', eventId], queryFn: () => videosApi.list(eventId) })
-  const teams = useQuery({ queryKey: ['teams'], queryFn: teamsApi.list })
-
-  const all = Object.values(stats.data?.players ?? {}).sort((a, b) => b.visible_s - a.visible_s)
-  const shortCount = all.filter((player) => player.number == null && player.visible_s < shortS).length
-  const players = showShort
-    ? all
-    : all.filter((player) => player.number != null || player.visible_s >= shortS)
-  const anyAssigned = all.some((player) => player.number != null)
-  const selected = all.find((player) => player.key === selectedKey)
-  const editorVideo = videos.data?.find((video) => video.status === 'processed') ?? videos.data?.[0]
-  const teamName = (id: string | null) => teams.data?.find((team) => team.id === id)?.name ?? '—'
-
-  const heatmap = useQuery({
-    queryKey: ['heatmap', eventId, selected?.key, part],
-    queryFn: () => heatmapApi.get(eventId, selected!.key, scope),
-    // Until the new part has loaded, the player may not be in it.
-    // DE: Bis der neue Abschnitt geladen ist, kommt der Spieler darin vielleicht nicht vor.
-    enabled: !!selected && !stats.isPlaceholderData,
+  const actions = useQuery({
+    queryKey: ['event-actions', eventId, part],
+    queryFn: () => actionsApi.event(eventId, scope),
+    placeholderData: keepPreviousData,
   })
+  const videos = useQuery({ queryKey: ['videos', eventId], queryFn: () => videosApi.list(eventId) })
+  const teams = useEventTeams(eventId)
 
   if (stats.isPending) {
     return <p className="mt-4 text-sm text-muted-foreground">{t('common.loading')}</p>
@@ -82,6 +85,21 @@ export function PlayersTab({ eventId, part, onPartChange, onOpenVideos }: Player
       </div>
     )
   }
+
+  const tagged = actions.data?.players ?? []
+  const all: Row[] = Object.values(stats.data?.players ?? {})
+    .sort((a, b) => b.visible_s - a.visible_s)
+    .map((player) => ({
+      key: player.key,
+      label: player.label,
+      number: player.number,
+      teamId: player.team_id,
+      stats: player,
+      actions:
+        (player.number != null &&
+          tagged.find((row) => row.team_id === player.team_id && row.number === player.number)) ||
+        null,
+    }))
 
   if (all.length === 0 && part) {
     return (
@@ -100,8 +118,108 @@ export function PlayersTab({ eventId, part, onPartChange, onOpenVideos }: Player
     )
   }
 
+  const isShort = (row: Row) => row.number == null && row.stats.visible_s < shortS
+  const shortCount = all.filter(isShort).length
+  const rows = showShort ? all : all.filter((row) => !isShort(row))
+  const anyAssigned = all.some((row) => row.number != null)
+  const editorVideo = videos.data?.find((video) => video.status === 'processed') ?? videos.data?.[0]
+  // Beside the table there is always somebody, the first of the list until one is picked.
+  // DE: Neben der Tabelle steht immer jemand, bis zur Auswahl der Erste der Liste.
+  const first = teams
+    .map(
+      (team) =>
+        sortRows(
+          rows.filter((row) => row.teamId === team.id),
+          undefined,
+          true,
+        )[0],
+    )
+    .find(Boolean)
+  const selected =
+    all.find((row) => row.key === playerKey) ?? (wide ? (first ?? rows[0]) : undefined)
+
+  const whole = !scope.rally_id
+  const columns: StatsColumn<Row>[] = [
+    {
+      key: 'time',
+      label: t(whole ? 'players.columns.minutes' : 'players.columns.seconds'),
+      hint: t('players.time'),
+      value: ({ stats }) => stats.visible_s,
+      render: ({ stats }) => formatNumber(whole ? stats.visible_s / 60 : stats.visible_s, 1),
+      from: 'sm',
+    },
+    {
+      key: 'distance',
+      label: t('players.columns.distance'),
+      value: ({ stats }) => stats.distance_m,
+      render: ({ stats }) => formatNumber(stats.distance_m),
+      bar: true,
+    },
+    {
+      key: 'perMin',
+      label: t('players.columns.perMin'),
+      hint: t('profile.perMin'),
+      value: ({ stats }) => stats.distance_per_min,
+      render: ({ stats }) => formatNumber(stats.distance_per_min, 1),
+      from: 'sm',
+    },
+    {
+      key: 'speed',
+      label: t('players.columns.maxSpeed'),
+      hint: t('players.maxSpeed'),
+      value: ({ stats }) => stats.max_speed_mps,
+      render: ({ stats }) => formatNumber(stats.max_speed_mps * 3.6, 1),
+    },
+    {
+      key: 'sprints',
+      label: t('players.sprints'),
+      value: ({ stats }) => stats.sprints,
+      render: ({ stats }) => stats.sprints,
+      from: '2xl',
+    },
+    ...(tagged.length > 0
+      ? ([
+          {
+            key: 'points',
+            label: t('players.columns.points'),
+            hint: t('actions.column.points'),
+            value: ({ actions }) => actions?.points ?? 0,
+            render: ({ actions }) => actions?.points ?? 0,
+            bar: true,
+          },
+          {
+            key: 'errors',
+            label: t('actions.column.errors'),
+            value: ({ actions }) => actions?.errors ?? 0,
+            render: ({ actions }) => actions?.errors ?? 0,
+            from: 'sm',
+          },
+        ] satisfies StatsColumn<Row>[])
+      : []),
+    {
+      key: 'seen',
+      label: t('players.seen'),
+      value: ({ stats }) => reliability(stats.visible_s, stats.estimated_s)?.seen ?? null,
+      render: ({ stats }) => (
+        <SeenShare visibleS={stats.visible_s} estimatedS={stats.estimated_s} />
+      ),
+      from: 'sm',
+    },
+  ]
+
+  const panel = selected && (
+    <PlayerPanel
+      eventId={eventId}
+      part={part}
+      player={selected.stats}
+      teamName={teams.find((team) => team.id === selected.teamId)?.name ?? t('players.noTeam')}
+      actions={selected.actions}
+      ready={!stats.isPlaceholderData}
+    />
+  )
+
   return (
-    <div className="mt-4 space-y-3">
+    <div className="mt-4 space-y-4">
       {!anyAssigned && (
         <div className="flex flex-col items-start gap-3 rounded-lg border border-border bg-card p-3 text-sm sm:flex-row sm:items-center">
           <span className="flex-1">{t('players.unassignedHint')}</span>
@@ -118,118 +236,32 @@ export function PlayersTab({ eventId, part, onPartChange, onOpenVideos }: Player
 
       {select}
 
-      <div className="grid gap-4 lg:grid-cols-[1fr_260px]">
-        <div
-          className={cn('overflow-x-auto', stats.isPlaceholderData && 'opacity-50')}
-          aria-busy={stats.isPlaceholderData}
-        >
-          <table className="table-cards w-full text-sm">
-            <thead>
-              <tr className="border-b border-border text-left text-muted-foreground">
-                <th className="p-2">{t('players.track')}</th>
-                <th className="p-2">{t('players.team')}</th>
-                <th className="p-2">{t('players.time')}</th>
-                <th className="p-2">{t('players.distance')}</th>
-                <th className="p-2">{t('players.maxSpeed')}</th>
-                <th className="p-2">{t('players.sprints')}</th>
-                <th className="p-2">{t('players.seen')}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {players.map((player) => (
-                <tr
-                  key={player.key}
-                  onClick={() => setSelectedKey(player.key)}
-                  className={
-                    selectedKey === player.key
-                      ? 'cursor-pointer bg-primary/10'
-                      : 'cursor-pointer border-b border-border hover:bg-accent'
-                  }
-                >
-                  <td className="p-2" data-label={t('players.track')}>
-                    {/* The row is a mouse shortcut; the button is what the keyboard reaches.
-                        DE: Die Zeile ist nur für die Maus; die Tastatur erreicht den Knopf. */}
-                    <button
-                      type="button"
-                      aria-pressed={selectedKey === player.key}
-                      className="rounded text-left font-medium underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                    >
-                      {player.label}
-                    </button>
-                  </td>
-                  <td className="p-2" data-label={t('players.team')}>{teamName(player.team_id)}</td>
-                  <td className="p-2 tabular-nums" data-label={t('players.time')}>
-                    {scope.rally_id
-                      ? t('format.seconds', { value: formatNumber(player.visible_s, 1) })
-                      : `${formatNumber(player.visible_s / 60, 1)} ${t('players.min')}`}
-                  </td>
-                  <td className="p-2 tabular-nums" data-label={t('players.distance')}>
-                    {t('format.metres', { value: formatNumber(player.distance_m, 1) })}
-                  </td>
-                  <td className="p-2 tabular-nums" data-label={t('players.maxSpeed')}>
-                    {t('format.kmh', { value: formatNumber(player.max_speed_mps * 3.6, 1) })}
-                  </td>
-                  <td className="p-2 tabular-nums" data-label={t('players.sprints')}>
-                    {player.sprints}
-                  </td>
-                  <td className="p-2 tabular-nums" data-label={t('players.seen')}>
-                    <SeenShare visibleS={player.visible_s} estimatedS={player.estimated_s} />
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-            <caption className="caption-bottom p-2 text-left text-xs text-muted-foreground">
-              {t('players.seenNote')}
-              {scope.set_no ? ` ${t('players.setNote')}` : ''}
-            </caption>
-          </table>
+      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_300px]">
+        <div>
+          <StatsTable
+            rows={rows}
+            columns={columns}
+            teams={teams}
+            stale={stats.isPlaceholderData}
+            selectedKey={selected?.key ?? null}
+            onSelect={(row) => onPlayerChange(!wide && row.key === selected?.key ? null : row.key)}
+            details={!wide && panel}
+            caption={`${t('players.sortHint')} ${t('players.seenNote')}${
+              scope.set_no ? ` ${t('players.setNote')}` : ''
+            }`}
+          />
           {shortCount > 0 && (
             <button
               type="button"
               onClick={() => setShowShort((value) => !value)}
-              className="mt-2 text-sm text-muted-foreground underline hover:text-foreground"
+              className="min-h-11 text-sm text-muted-foreground underline hover:text-foreground"
             >
               {showShort ? t('players.hideShort') : t('players.showShort', { count: shortCount })}
             </button>
           )}
         </div>
-
-        <div className="mx-auto w-full max-w-sm">
-          {selected?.number != null && selected.team_id && (
-            <Link
-              to={`/teams/${selected.team_id}/players/${selected.number}`}
-              className={cn(buttonVariants({ size: 'sm', variant: 'outline' }), 'mb-3 w-full')}
-            >
-              {t('profile.link')}
-            </Link>
-          )}
-          {selected && heatmap.data ? (
-            <HeatmapCanvas heatmap={heatmap.data.heatmap} />
-          ) : selected && heatmap.isError ? (
-            <ErrorState error={heatmap.error} onRetry={() => void heatmap.refetch()} />
-          ) : (
-            <p className="text-sm text-muted-foreground">
-              {t(selected ? 'common.loading' : 'players.select')}
-            </p>
-          )}
-        </div>
+        {wide && <Card className="self-start">{panel}</Card>}
       </div>
     </div>
-  )
-}
-
-/** How far the numbers of a player can be trusted: time seen against time guessed. */
-function SeenShare({ visibleS, estimatedS }: { visibleS: number; estimatedS?: number | null }) {
-  const { t } = useTranslation()
-  const mark = reliability(visibleS, estimatedS)
-  if (!mark) {
-    return <span title={t('players.seenUnknown')}>—</span>
-  }
-  return (
-    <span className="inline-flex items-center gap-2 whitespace-nowrap">
-      <span className={cn('h-2 w-2 shrink-0 rounded-full', MARK[mark.level])} aria-hidden />
-      {t('format.percent', { value: formatNumber(mark.seen * 100) })}
-      <span className="text-xs text-muted-foreground">{t(`players.reliability.${mark.level}`)}</span>
-    </span>
   )
 }

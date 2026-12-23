@@ -1,7 +1,7 @@
 import { useState } from 'react'
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Pencil, Plus, Trash2 } from 'lucide-react'
+import { ChartColumn, Pencil, Plus, Trash2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router-dom'
 import { toast } from 'sonner'
@@ -10,7 +10,7 @@ import { confirmAction } from '@/components/confirm'
 import { EmptyState } from '@/components/EmptyState'
 import { ErrorState } from '@/components/ErrorState'
 import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
@@ -19,6 +19,7 @@ import { EventDialog } from '@/features/events/EventDialog'
 import { EventWizard } from '@/features/events/EventWizard'
 import { eventsApi, teamsApi, type Event } from '@/lib/api'
 import { formatDate } from '@/lib/format'
+import { cn } from '@/lib/utils'
 
 export default function EventsPage() {
   const { t } = useTranslation()
@@ -118,6 +119,19 @@ export default function EventsPage() {
               <Badge className="order-1 sm:order-none" variant={event.kind === 'match' ? 'default' : 'secondary'}>
                 {event.kind === 'match' ? t('events.kindMatch') : t('events.kindTraining')}
               </Badge>
+              {(event.video_counts?.processed ?? 0) > 0 && (
+                <Link
+                  to={`/events/${event.id}?tab=overview`}
+                  aria-label={t('events.statsNamed', { name: event.title })}
+                  className={cn(
+                    buttonVariants({ variant: 'outline', size: 'sm' }),
+                    'order-2 basis-full sm:order-none sm:basis-auto',
+                  )}
+                >
+                  <ChartColumn size={16} />
+                  {t('event.openStats')}
+                </Link>
+              )}
               <Button
                 variant="ghost"
                 size="icon"

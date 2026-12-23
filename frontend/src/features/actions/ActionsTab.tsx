@@ -6,9 +6,10 @@ import { ErrorState } from '@/components/ErrorState'
 import { Button } from '@/components/ui/button'
 import { parseScope } from '@/features/analysis/scope'
 import { ScopeSelect } from '@/features/analysis/ScopeSelect'
-import { actionsApi, teamsApi } from '@/lib/api'
+import { StatsTable, type StatsColumn, type StatsRow } from '@/features/analysis/StatsTable'
+import { useEventTeams } from '@/features/analysis/useEventTeams'
+import { actionsApi, type PlayerActions } from '@/lib/api'
 import { formatNumber } from '@/lib/format'
-import { cn } from '@/lib/utils'
 
 interface ActionsTabProps {
   eventId: string
@@ -16,17 +17,27 @@ interface ActionsTabProps {
   part: string
   onPartChange: (part: string) => void
   onOpenVideos: () => void
+  /** Opens everything about one player. */
+  onShowPlayer: (playerKey: string) => void
 }
 
+type Row = StatsRow & PlayerActions
+
 /** Numbers per player from the actions tagged by hand. */
-export function ActionsTab({ eventId, part, onPartChange, onOpenVideos }: ActionsTabProps) {
+export function ActionsTab({
+  eventId,
+  part,
+  onPartChange,
+  onOpenVideos,
+  onShowPlayer,
+}: ActionsTabProps) {
   const { t } = useTranslation()
   const stats = useQuery({
     queryKey: ['event-actions', eventId, part],
     queryFn: () => actionsApi.event(eventId, parseScope(part)),
     placeholderData: keepPreviousData,
   })
-  const teams = useQuery({ queryKey: ['teams'], queryFn: teamsApi.list })
+  const teams = useEventTeams(eventId)
 
   if (stats.isPending) {
     return <p className="mt-4 text-sm text-muted-foreground">{t('common.loading')}</p>
@@ -47,78 +58,70 @@ export function ActionsTab({ eventId, part, onPartChange, onOpenVideos }: Action
     )
   }
 
-  /** "12 · 5 очок (42 %)": how many, and how many of them won the point. */
-  const withPoints = (count: number, points: number) =>
-    points > 0
-      ? t('actions.withPoints', {
-          total: count,
-          count: points,
-          share: formatNumber((points / count) * 100),
-        })
-      : String(count)
-  const columns = ['serves', 'receptions', 'attacks', 'blocks', 'errors', 'points'] as const
+  const rows: Row[] = players.map((player) => ({
+    ...player,
+    key: `player:${player.team_id}:${player.number}`,
+    label: player.number != null ? `№${player.number}` : t('actions.unknownPlayer'),
+    teamId: player.team_id,
+  }))
+  /** How many, and below it how many of them brought the point. */
+  const column = (
+    key: 'serves' | 'receptions' | 'attacks' | 'blocks' | 'errors' | 'points',
+    points?: 'aces' | 'attack_points' | 'block_points',
+  ): StatsColumn<Row> => ({
+    key,
+    label: t(`actions.column.${key}`),
+    value: (row) => row[key],
+    bar: key === 'points',
+    render: (row) => (
+      <>
+        <span className={key === 'points' ? 'font-semibold' : undefined}>{row[key]}</span>
+        {points && row[points] > 0 && (
+          <span className="block whitespace-nowrap text-xs text-muted-foreground">
+            {points === 'aces'
+              ? t('actions.acesOf', { count: row.aces })
+              : t('actions.pointsOf', {
+                  count: row[points],
+                  share: formatNumber((row[points] / row[key]) * 100),
+                })}
+          </span>
+        )}
+      </>
+    ),
+  })
 
   return (
-    <div className="mt-4 space-y-3">
+    <div className="mt-4 space-y-4">
       <ScopeSelect eventId={eventId} value={part} onChange={onPartChange} />
       {players.length === 0 ? (
         <p className="text-sm text-muted-foreground">{t('actions.nothingHere')}</p>
       ) : (
-        <table
-          className={cn('table-cards w-full text-sm', stats.isPlaceholderData && 'opacity-50')}
-          aria-busy={stats.isPlaceholderData}
-        >
-          <thead>
-            <tr className="border-b border-border text-left text-muted-foreground">
-              <th className="p-2">{t('actions.player')}</th>
-              <th className="p-2">{t('players.team')}</th>
-              {columns.map((column) => (
-                <th key={column} className="p-2">
-                  {t(`actions.column.${column}`)}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {players.map((player) => {
-              const cells = {
-                serves:
-                  player.aces > 0
-                    ? t('actions.withAces', { total: player.serves, count: player.aces })
-                    : player.serves,
-                receptions: player.receptions,
-                attacks: withPoints(player.attacks, player.attack_points),
-                blocks: withPoints(player.blocks, player.block_points),
-                errors: player.errors,
-                points: player.points,
-              }
-              return (
-                <tr key={`${player.team_id}:${player.number}`} className="border-b border-border">
-                  <td className="p-2 font-medium" data-label={t('actions.player')}>
-                    {player.number != null ? `№${player.number}` : t('actions.unknownPlayer')}
-                  </td>
-                  <td className="p-2" data-label={t('players.team')}>
-                    {teams.data?.find((team) => team.id === player.team_id)?.name ?? '—'}
-                  </td>
-                  {columns.map((column) => (
-                    <td
-                      key={column}
-                      className={cn('p-2 tabular-nums', column === 'points' && 'font-semibold')}
-                      data-label={t(`actions.column.${column}`)}
-                    >
-                      {cells[column]}
-                    </td>
-                  ))}
-                </tr>
-              )
-            })}
-          </tbody>
-        </table>
+        <StatsTable
+          rows={rows}
+          teams={teams}
+          stale={stats.isPlaceholderData}
+          onSelect={(row) => row.number != null && onShowPlayer(row.key)}
+          columns={[
+            column('points'),
+            column('serves', 'aces'),
+            column('receptions'),
+            column('attacks', 'attack_points'),
+            column('blocks', 'block_points'),
+            column('errors'),
+          ]}
+          caption={
+            <>
+              <span className="sm:hidden">{t('players.swipeHint')} </span>
+              {t('players.sortHint')} {t('actions.note')}
+            </>
+          }
+        />
       )}
       {unknownPoints > 0 && (
-        <p className="text-sm text-warning">{t('actions.unknownPoints', { count: unknownPoints })}</p>
+        <p className="text-sm text-warning">
+          {t('actions.unknownPoints', { count: unknownPoints })}
+        </p>
       )}
-      <p className="text-sm text-muted-foreground">{t('actions.note')}</p>
     </div>
   )
 }
