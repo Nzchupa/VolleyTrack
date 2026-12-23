@@ -403,3 +403,22 @@ Numbers are those of the design report. Б1, Б2, Б3, Б7 and Б8 were already 
 - "Гравці" → click a player: heatmap only where the player was. Switch the theme: it follows at once.
 - Player: seek into a rally, "Видалити розіграш" appears under the timeline and asks first.
 - Calibration in a low window: turn the wheel over the frame, the page must not move.
+
+## Design review 2026-12-22, package 2: what to do next
+
+- З1 The event shows "Що потрібно для статистики" until all is done: videos, teams, calibration,
+  processing, numbers (n of 12), rallies. The next step has the green button that leads there.
+- З2 "Черга": one card per video with its event (link) and file name, Ukrainian step and preset names,
+  percent, time left. Finished steps are folded under "Попередні кроки". The time left is measured
+  while the page is open, so it appears after about 8 seconds.
+- З14 Empty screens say what is missing and have a button for it. A search without results is no
+  longer "Ще немає подій".
+- З15 A failed step says what failed in words, the raw message is under "Технічні подробиці"
+  (unreadable file, video card out of memory, disk full have their own texts).
+- З10 (part) "Редагувати" also in the event header.
+- API: job lists (`/jobs`, `/ws/jobs`) also carry `event_id`, `event_title` and `video_name`. No schema
+  change.
+
+### How to verify
+- Open a match with an uncalibrated video: "Калібрувати" is green; after saving, "Обробити" is.
+- Start "Обробити", open "Черга": event name, step with percent, soon "ще приблизно …".

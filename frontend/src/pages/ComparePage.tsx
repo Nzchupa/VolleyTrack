@@ -2,6 +2,7 @@ import { useState } from 'react'
 
 import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
+import { Link } from 'react-router-dom'
 import {
   Bar,
   BarChart,
@@ -15,7 +16,9 @@ import {
   YAxis,
 } from 'recharts'
 
+import { EmptyState } from '@/components/EmptyState'
 import { ErrorState } from '@/components/ErrorState'
+import { buttonVariants } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { compareApi, eventsApi } from '@/lib/api'
 
@@ -106,17 +109,25 @@ export default function ComparePage() {
       )}
 
       {selected.length < 2 ? (
-        <div className="mt-6 flex items-center justify-center rounded-lg border border-dashed border-border p-10 text-center">
-          <p className="text-muted-foreground">{t('pages.compare.empty')}</p>
-        </div>
+        events.data && events.data.length < 2 ? (
+          <EmptyState text={t('pages.compare.needTwo')}>
+            <Link to="/" className={buttonVariants()}>
+              {t('pages.queue.toEvents')}
+            </Link>
+          </EmptyState>
+        ) : (
+          <EmptyState text={t('pages.compare.empty')} />
+        )
       ) : compare.isError ? (
         <ErrorState error={compare.error} onRetry={() => void compare.refetch()} />
       ) : compare.isPending ? (
         <p className="mt-6 text-muted-foreground">{t('common.loading')}</p>
       ) : players.length === 0 ? (
-        <div className="mt-6 flex items-center justify-center rounded-lg border border-dashed border-border p-10 text-center">
-          <p className="text-muted-foreground">{t('pages.compare.noPlayers')}</p>
-        </div>
+        <EmptyState text={t('pages.compare.noPlayers')}>
+          <Link to={`/events/${selected[0]}`} className={buttonVariants()}>
+            {t('pages.compare.openEvent')}
+          </Link>
+        </EmptyState>
       ) : (
         <div className="mt-6 space-y-4">
           <Card>
