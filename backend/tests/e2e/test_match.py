@@ -286,8 +286,10 @@ def test_tagged_actions(match: App, footage: Footage, monkeypatch) -> None:
     # DE: Die Markierungen überstehen Korrekturen und eine neue Verarbeitung.
     def tagged() -> list[dict]:
         found = match.get(f"/videos/{video}/actions")
-        # A new processing gives the rallies new ids (DE: neue IDs der Ballwechsel).
-        return [a | {"rally_id": None} for a in found if a["source"] == "manual"]
+        # A new processing gives the rallies new ids and finds the ball's places anew.
+        # DE: Neue Verarbeitung: neue IDs der Ballwechsel, Orte des Balls neu gefunden.
+        derived = ("rally_id", "x_m", "y_m", "z_m", "speed_mps", "side")
+        return [a | dict.fromkeys(derived) for a in found if a["source"] == "manual"]
 
     tags = tagged()
     for track in match.get(f"/videos/{video}/tracks")[:3]:
@@ -323,6 +325,34 @@ def test_the_program_finds_the_actions(match: App, footage: Footage) -> None:
                 )
     # Drawn figures have no arms and hide each other (DE: Figuren ohne Arme, teils verdeckt).
     assert good >= 0.7 * total
+
+
+def test_attack_map_and_reception_quality(match: App, footage: Footage) -> None:
+    """Attacks are drawn 2 m from the left line, 1 m off the net, and passes come to (5.2, 7.9).
+
+    DE: Angriffe sind 2 m neben der linken Linie und 1 m vor dem Netz gezeichnet, Pässe kommen
+    nach (5,2; 7,9).
+    """
+    found = match.get(f"/events/{match.ids['event']}/shots")
+    attacks = [s for s in found["shots"] if s["kind"] in ("attack", "tip") and s["from"]]
+    assert len(attacks) >= 5
+    starts = np.array([(s["from"]["x_m"], s["from"]["y_m"]) for s in attacks])
+    # Across the court the picture is exact, along it much less (DE: längs ungenauer als quer).
+    assert np.median(starts[:, 0]) == pytest.approx(2.0, abs=0.3)
+    assert np.median(starts[:, 1]) == pytest.approx(8.0, abs=1.0)
+    # The point falls 4.4 m in front of the end line, at x = 5.5 seen from that side.
+    # DE: Der Punkt fällt 4,4 m vor der Grundlinie, x = 5,5 von dort gesehen.
+    won = [s for s in attacks if s["result"] == "point"]
+    assert len(won) == 4
+    for attack in won:
+        assert attack["to"]["x_m"] == pytest.approx(9 - 5.5, abs=0.8)
+        assert attack["to"]["y_m"] == pytest.approx(18 - 4.4, abs=0.8)
+        assert attack["zone"] == 6
+    serves = [s for s in found["shots"] if s["kind"] in ("serve", "ace") and s["from"]]
+    assert serves and all(s["from"]["y_m"] <= 0 for s in serves)
+    rated = [r["quality"] for r in found["receptions"] if r["quality"] is not None]
+    assert len(rated) >= 3
+    assert rated.count(3) >= 0.7 * len(rated)
 
 
 def test_power_cut_during_detection(match: App, monkeypatch) -> None:

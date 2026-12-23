@@ -15,7 +15,7 @@ bestimmt; verschobene Grenzen und korrigierte Punkte zählen sofort.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Literal, get_args
 
 from sqlalchemy import select
@@ -79,6 +79,8 @@ COUNTED_AS = {
     "error": ("errors",),
 }
 WINNING = {"attack": "attack_points", "tip": "attack_points", "block": "block_points"}
+# What only the program knows about a touch (DE: was nur das Programm über eine Berührung weiß).
+SEEN = ("x_m", "y_m", "z_m", "speed_mps", "side")
 # After the winning hit the other side may still have touched the ball, once and in vain.
 # DE: Nach dem Punktschlag darf die andere Seite den Ball noch einmal vergeblich berühren.
 IN_VAIN = ("reception", "dig", "block")
@@ -103,6 +105,7 @@ class Action:
     y_m: float | None = None
     z_m: float | None = None
     speed_mps: float | None = None
+    side: int | None = None  # half the team played on (0: y < 9 m)
 
 
 def list_actions(
@@ -156,7 +159,7 @@ def _actions(
                 rally_id=rally["id"] if rally else None,
             )
         )
-    served = {a.rally_id for a in out if a.kind in SERVES}
+    served = {a.rally_id: a for a in out if a.kind in SERVES}
     tagged = list(out)
     plays = plays_service.load(storage, video) if storage is not None else {}
     for rally in rallies:
@@ -167,6 +170,7 @@ def _actions(
             if touch["team_id"] is None or touch["team_id"] not in teams:
                 continue
             if touch["kind"] in SERVES and rally["id"] in served:
+                _take_over(served[rally["id"]], touch)
                 continue
             found.append(
                 Action(
@@ -177,8 +181,7 @@ def _actions(
                     rally_id=rally["id"],
                     **{
                         key: touch[key]
-                        for key in ("kind", "team_id", "number", "confidence")
-                        + ("x_m", "y_m", "z_m", "speed_mps")
+                        for key in ("kind", "team_id", "number", "confidence", *SEEN)
                     },
                 )
             )
@@ -192,6 +195,9 @@ def _actions(
                     and (_kind(a), a.team_id) == (_kind(tag), tag.team_id)
                 ]
                 same = late[-1:]
+            if same:
+                closest = min(same, key=lambda a: abs(tag.frame_idx - a.frame_idx))
+                _take_over(tag, asdict(closest))
             found = [a for a in found if a not in same]
         out.extend(found)
     out.sort(key=lambda a: a.frame_idx)
@@ -201,17 +207,28 @@ def _actions(
         by_rally.setdefault(action.rally_id, []).append(action)
     for rally_id, mine in by_rally.items():
         winner = winners.get(rally_id) if rally_id else None
-        hit = _winning_hit(mine, winner) if winner else None
+        hit = winning_hit(mine, winner) if winner else None
         if hit is not None and hit.kind == "serve" and hit.source == "auto":
             hit.kind = "ace"
     return out
+
+
+def _take_over(tag: Action, found: dict) -> None:
+    """A tag says what happened, the found touch it replaces where: a confirmed action keeps it.
+
+    DE: Die Markierung sagt, was geschah, der ersetzte Fund, wo: eine bestätigte Aktion behält
+    ihren Ort.
+    """
+    if tag.x_m is None and tag.team_id == found["team_id"]:
+        for key in SEEN:
+            setattr(tag, key, found[key])
 
 
 def _kind(action: Action) -> str:
     return SAME_KIND.get(action.kind, action.kind)
 
 
-def _winning_hit(actions: Sequence[Action], winner: str | None) -> Action | None:
+def winning_hit(actions: Sequence[Action], winner: str | None) -> Action | None:
     """The serve, attack or block nobody could answer; None if the other side made an error.
 
     Without a known winner: the hit that would have won the point.
@@ -291,25 +308,20 @@ def rally_at(rallies: Sequence[dict], frame_idx: int, slack_frames: float) -> di
     return closest if closest is not None and away(closest) <= slack_frames else None
 
 
-def event_actions(
-    db: Session,
-    user: User,
-    event_id: str,
-    storage: Storage | None = None,
-    *,
-    set_no: int | None = None,
-    rally_id: str | None = None,
-) -> dict | None:
-    """Counts per player (team + number) of an event, one set or one rally.
+@dataclass
+class Played:
+    """All actions of an event with what the score knows (DE: alle Aktionen mit Spielstand)."""
 
-    An attack or block won the point when the other side could not answer it and its team won
-    the rally (``_winning_hit``); an ace always did. ``unknown_points`` counts the rallies that
-    end with an attack or block but have no winner. ``auto``: actions nobody has checked.
-    DE: Anzahlen je Spieler für Event, Satz oder Ballwechsel. Angriff und Block brachten den
-    Punkt, wenn die andere Seite sie nicht beantwortete und ihr Team den Ballwechsel gewann;
-    ein Ass immer. ``unknown_points``: Ballwechsel mit Angriff oder Block am Ende ohne
-    Gewinner. ``auto``: Aktionen, die niemand geprüft hat.
-    """
+    teams: tuple[str | None, str | None]
+    videos: list[Video]
+    actions: list[Action]
+    rallies: dict[str, dict]  # id → rally of the score (number of its set, winner)
+    by_rally: dict[str, list[Action]]
+
+
+def played_actions(
+    db: Session, user: User, event_id: str, storage: Storage | None
+) -> Played | None:
     score = score_service.event_score(db, user, event_id)
     if score is None:
         return None
@@ -326,11 +338,37 @@ def event_actions(
         for video in videos
         for action in _actions(tags[video.id], storage, video, rallies[video.id], teams)
     ]
-    rally_of = {rally["id"]: rally for own in rallies.values() for rally in own}
     by_rally: dict[str, list[Action]] = {}
     for action in actions:
         if action.rally_id is not None:
             by_rally.setdefault(action.rally_id, []).append(action)
+    rally_of = {rally["id"]: rally for own in rallies.values() for rally in own}
+    return Played(teams, videos, actions, rally_of, by_rally)
+
+
+def event_actions(
+    db: Session,
+    user: User,
+    event_id: str,
+    storage: Storage | None = None,
+    *,
+    set_no: int | None = None,
+    rally_id: str | None = None,
+) -> dict | None:
+    """Counts per player (team + number) of an event, one set or one rally.
+
+    An attack or block won the point when the other side could not answer it and its team won
+    the rally (``winning_hit``); an ace always did. ``unknown_points`` counts the rallies that
+    end with an attack or block but have no winner. ``auto``: actions nobody has checked.
+    DE: Anzahlen je Spieler für Event, Satz oder Ballwechsel. Angriff und Block brachten den
+    Punkt, wenn die andere Seite sie nicht beantwortete und ihr Team den Ballwechsel gewann;
+    ein Ass immer. ``unknown_points``: Ballwechsel mit Angriff oder Block am Ende ohne
+    Gewinner. ``auto``: Aktionen, die niemand geprüft hat.
+    """
+    played = played_actions(db, user, event_id, storage)
+    if played is None:
+        return None
+    rally_of = played.rallies
 
     def wanted(rally: dict | None) -> bool:
         if set_no is not None and (rally is None or rally["set_no"] != set_no):
@@ -339,7 +377,7 @@ def event_actions(
 
     players: dict[tuple[str, int | None], dict] = {}
     auto = 0
-    for action in actions:
+    for action in played.actions:
         if action.kind == "none" or not wanted(rally_of.get(action.rally_id or "")):
             continue
         auto += action.source == "auto"
@@ -350,9 +388,9 @@ def event_actions(
         for name in COUNTED_AS[action.kind]:
             row[name] += 1
     unknown_points = 0
-    for key, mine in by_rally.items():
+    for key, mine in played.by_rally.items():
         rally = rally_of[key]
-        hit = _winning_hit(mine, rally["point_team_id"]) if wanted(rally) else None
+        hit = winning_hit(mine, rally["point_team_id"]) if wanted(rally) else None
         if hit is None or hit.kind not in WINNING:
             continue
         if rally["point_team_id"] is None:
@@ -361,7 +399,7 @@ def event_actions(
         row = players[(hit.team_id, hit.number)]
         row[WINNING[hit.kind]] += 1
         row["points"] += 1
-    order = {team_id: i for i, team_id in enumerate(teams)}
+    order = {team_id: i for i, team_id in enumerate(played.teams)}
     return {
         "event_id": event_id,
         "players": sorted(

@@ -206,3 +206,40 @@ def test_a_late_key_means_the_touch_before_it(api, match) -> None:
         1,
     )
     assert (ours, 3) not in rows
+
+
+def test_confirmed_actions_stay_on_the_attack_map(api, match) -> None:
+    client = api.client
+    event_id, video_id, ours, theirs, rallies = match
+    _write_plays(api, video_id, {
+        rallies[0]: [
+            _found(105, "serve", theirs) | {"side": 1, "x_m": 2.0, "y_m": 18.5},
+            _found(135, "reception", ours, 1) | {"x_m": 5.0, "y_m": 3.0},
+            _found(165, "set", ours, 2) | {"x_m": 6.0, "y_m": 8.0},
+            _found(195, "attack", ours, 3) | {"x_m": 1.0, "y_m": 8.5},
+        ],
+        rallies[1]: [_found(410, "serve", ours, 4)],
+    })  # fmt: skip
+    url = f"/api/events/{event_id}/shots"
+    before = client.get(url).json()
+    assert [s["kind"] for s in before["shots"]] == ["serve", "attack", "serve"]
+    assert [r["quality"] for r in before["receptions"]] == [3]
+    # The owner names other players: the places stay those of the found touches.
+    # DE: Der Besitzer nennt andere Spieler: die Orte bleiben die der gefundenen Berührungen.
+    _tag(client, video_id, 100, "serve", theirs, 9)
+    _tag(client, video_id, 170, "set", ours, 12)
+    _tag(client, video_id, 193, "tip", ours, 8)
+    after = client.get(url).json()
+    assert [(s["number"], s["source"]) for s in after["shots"][:2]] == [
+        (9, "manual"),
+        (8, "manual"),
+    ]
+    for old, new in zip(before["shots"][:2], after["shots"], strict=False):
+        assert (old["from"], old["to"]) == (new["from"], new["to"])
+        assert new["from"] is not None
+    assert after["receptions"][0]["quality"] == 3
+
+    assert len(client.get(url, params={"set_no": 2}).json()["shots"]) == 1
+    only = client.get(url, params={"rally_id": rallies[0]}).json()
+    assert {s["rally_id"] for s in only["shots"]} == {rallies[0]}
+    assert client.get("/api/events/nope/shots").status_code == 404
