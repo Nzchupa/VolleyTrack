@@ -1349,13 +1349,14 @@ def _reach_landings(rallies: list[Rally], plays: dict[str, dict], fps: float) ->
 
     DE: Ein automatischer Ballwechsel dauert mindestens, bis der Ball unten ist.
     """
-    limits = [r.frame_start for r in rallies[1:]] + [None]
-    for rally, limit in zip(rallies, limits, strict=True):
+    for k, rally in enumerate(rallies):
         ending = (plays.get(rally.id) or {}).get("ending")
         if rally.source != "auto" or not ending or not ending["seen"]:
             continue
         end = ending["frame"] + round(0.5 * fps)
-        rally.frame_end = max(rally.frame_end, end if limit is None else min(end, limit - 1))
+        if k + 1 < len(rallies):
+            end = min(end, rallies[k + 1].frame_start - 1)
+        rally.frame_end = max(rally.frame_end, end)
 
 
 def _use_ending(hint: dict, play: dict) -> None:

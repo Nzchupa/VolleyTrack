@@ -11,8 +11,9 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from volleytrack.cv.drawn_match import STAND, calibration_points
 from volleytrack.cv.flight import GRAVITY_MPS2, camera_from_court, find_flights
-from volleytrack.cv.geometry import fit_court
+from volleytrack.cv.geometry import COURT_POINTS, fit_court
 from volleytrack.cv.rules import Contact, Person, read_rally
 from volleytrack.cv.touches import PeopleIndex, ball_gap, rally_touches
 
@@ -102,6 +103,21 @@ def test_the_camera_follows_from_the_floor() -> None:
     assert camera.centre == pytest.approx(CENTRE, abs=0.3)
     net = [(0.0, 9.0, 2.43), (9.0, 9.0, 2.43)]
     assert camera.project(net) == pytest.approx(_project(net), abs=6)
+
+
+def test_a_perfect_calibration_has_a_camera_too() -> None:
+    # The refinement once returned NaN for some of these, on some processors for all.
+    # DE: Die Verfeinerung lieferte hier manchmal NaN, auf manchen Prozessoren immer.
+    rng = np.random.default_rng(1)
+    names = calibration_points(STAND)
+    marks = [COURT_POINTS[name][:2] for name in names]
+    for power in range(3, 12):
+        for _ in range(12):
+            clicks = np.array(list(names.values())) + rng.normal(0, 10.0**-power, (len(names), 2))
+            court = fit_court(clicks.tolist(), marks, width=1280, height=720).court
+            camera = camera_from_court(court, 1280, 720)
+            assert camera is not None
+            assert camera.centre == pytest.approx([4.5, -10.0, 8.0], abs=0.1)
 
 
 def test_a_flight_is_measured_in_metres() -> None:
