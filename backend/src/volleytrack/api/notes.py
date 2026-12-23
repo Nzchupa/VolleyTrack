@@ -15,6 +15,7 @@ from volleytrack.core.auth import get_current_user
 from volleytrack.core.storage import Storage, get_storage
 from volleytrack.db.models import Note, User
 from volleytrack.db.session import get_db
+from volleytrack.services import highlights as highlights_service
 from volleytrack.services import notes as notes_service
 from volleytrack.services import reels as reels_service
 from volleytrack.services.video_export import ExportError
@@ -41,6 +42,9 @@ class ReelCreate(BaseModel):
     # Notes outside of every rally become clips of their own.
     # DE: Notizen außerhalb jedes Ballwechsels werden eigene Ausschnitte.
     note_ids: list[str] = Field(default=[], max_length=1000)
+    # Actions of the players, as listed by ``/highlights``; each becomes a short clip.
+    # DE: Aktionen der Spieler aus ``/highlights``; jede wird ein kurzer Ausschnitt.
+    action_ids: list[str] = Field(default=[], max_length=2000)
     captions: bool = True
     overlay: Literal["boxes", "skeletons", "both", "none"] = "none"
     labels: bool = False
@@ -89,6 +93,18 @@ def update_note(note_id: str, body: NoteUpdate, db: Db, user: CurrentUser) -> di
 def delete_note(note_id: str, db: Db, user: CurrentUser) -> None:
     if not notes_service.delete_note(db, user, note_id):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "note not found")
+
+
+@router.get("/events/{event_id}/highlights")
+def highlights(event_id: str, db: Db, user: CurrentUser, storage: StorageDep) -> dict:
+    """How worth seeing every rally is, and all actions a reel can be cut from (§5.12b).
+
+    DE: Wie sehenswert jeder Ballwechsel ist, und alle Aktionen für einen Zusammenschnitt.
+    """
+    data = highlights_service.event_highlights(db, user, storage, event_id)
+    if data is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "event not found")
+    return data
 
 
 @router.get("/events/{event_id}/reels")

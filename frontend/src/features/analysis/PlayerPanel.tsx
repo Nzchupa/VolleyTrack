@@ -95,6 +95,14 @@ export function PlayerPanel({ eventId, part, player, teamName, actions, ready }:
             {t('profile.link')}
           </Link>
         )}
+        {actions && (
+          <Link
+            to={`/events/${eventId}?tab=reel&cut=player&player=${player.key}`}
+            className={cn(buttonVariants({ size: 'sm', variant: 'outline' }), 'w-full')}
+          >
+            {t('reel.cutPlayer')}
+          </Link>
+        )}
       </div>
       <div className="space-y-4">
         <div>

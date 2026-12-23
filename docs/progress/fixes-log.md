@@ -736,3 +736,18 @@ person), with the nine-frame ball network and the skeletons of `yolo11s-pose`:
 - Open a processed video, press "Обробити" (or "Знайти м'яч" if the ball was found before PR 45), then play
   a rally: the panel "Дії гравців" lists the actions marked "авто"; tab "Розіграші" shows who won and why.
 - `uv run pytest tests/unit/test_touches.py tests/unit/test_plays.py`
+
+## Highlights and clips of a player 2026-12-23
+
+- Tab "Нарізка" now suggests the 5, 10 or 20 best rallies and says why, or cuts all attacks (serves,
+  receptions, …) of a player or team into short clips (D58, SPEC §5.12b). What was there before is under
+  "Вибрати самому".
+- Built on the found actions (D54): where those are wrong or miss a number, the clips are too. Unsure ones say so.
+- `actions.match_actions` / `winning_hits` are now shared by the statistics and the highlights.
+- No migration, no new package.
+- Checked with the drawn match only. Whether the best rallies are the ones a person would pick is not measured.
+
+### How to verify
+- Open a processed match, tab "Нарізка": untick what you do not want, press "Зібрати відео", download it.
+- "Дії гравця" → player → "Атаки"; or in "Гравці" press a player, then "Нарізати дії у відео".
+- `uv run pytest tests/integration/test_highlights.py`

@@ -183,6 +183,9 @@ clip and finds nearly all of its players; every rally of the clip still has its 
 - [x] Landing in, out, out off the block; winner checked with the next serve.
 - [x] Found actions shown next to the owner's tags, confirmed or corrected with one click.
 
+### I — Highlights cut by the program (added by the owner, 2026-12-23, D58)
+- [x] Best rallies chosen with a reason; all attacks or other actions of one player as short clips; one MP4.
+
 ### M9 — Hardening and v1.0
 #### Part M9a — 2-hour run, error and empty states
 - [ ] Process a full 2-hour match end-to-end; fix memory/performance issues; record timings.

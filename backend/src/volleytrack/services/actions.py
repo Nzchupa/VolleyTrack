@@ -291,6 +291,52 @@ def rally_at(rallies: Sequence[dict], frame_idx: int, slack_frames: float) -> di
     return closest if closest is not None and away(closest) <= slack_frames else None
 
 
+def match_actions(
+    db: Session, user: User, event_id: str, storage: Storage | None
+) -> tuple[dict, list[Action]] | None:
+    """The derived score of an event and the actions of all its videos in the order of play.
+
+    DE: Der abgeleitete Spielstand eines Events und alle Aktionen in Spielreihenfolge.
+    """
+    score = score_service.event_score(db, user, event_id)
+    if score is None:
+        return None
+    videos = videos_repo.list_videos(db, user.id, event_id)
+    rallies: dict[str, list[dict]] = {video.id: [] for video in videos}
+    for rally in score["rallies"]:
+        rallies[rally["video_id"]].append(rally)
+    tags: dict[str, list[ActionTag]] = {video.id: [] for video in videos}
+    for tag in _tags(db, user, list(rallies)):
+        tags[tag.video_id].append(tag)
+    teams = (score["team_a_id"], score["team_b_id"])
+    actions = [
+        action
+        for video in videos
+        for action in _actions(tags[video.id], storage, video, rallies[video.id], teams)
+    ]
+    return score, actions
+
+
+def winning_hits(score: dict, actions: Sequence[Action]) -> dict[str, Action]:
+    """Rally id → the hit that won it: an ace always, others where the winner is known.
+
+    DE: Ballwechsel-ID → der Punktschlag: ein Ass immer, andere nur bei bekanntem Gewinner.
+    """
+    by_rally: dict[str, list[Action]] = {}
+    for action in actions:
+        if action.rally_id is not None:
+            by_rally.setdefault(action.rally_id, []).append(action)
+    winners = {rally["id"]: rally["point_team_id"] for rally in score["rallies"]}
+    hits = {}
+    for rally_id, mine in by_rally.items():
+        winner = winners.get(rally_id)
+        hit = next((a for a in mine if a.kind == "ace"), None)
+        hit = hit or (_winning_hit(mine, winner) if winner else None)
+        if hit is not None:
+            hits[rally_id] = hit
+    return hits
+
+
 def event_actions(
     db: Session,
     user: User,
@@ -310,23 +356,12 @@ def event_actions(
     ein Ass immer. ``unknown_points``: Ballwechsel mit Angriff oder Block am Ende ohne
     Gewinner. ``auto``: Aktionen, die niemand geprüft hat.
     """
-    score = score_service.event_score(db, user, event_id)
-    if score is None:
+    match = match_actions(db, user, event_id, storage)
+    if match is None:
         return None
-    videos = videos_repo.list_videos(db, user.id, event_id)
-    rallies: dict[str, list[dict]] = {video.id: [] for video in videos}
-    for rally in score["rallies"]:
-        rallies[rally["video_id"]].append(rally)
-    tags: dict[str, list[ActionTag]] = {video.id: [] for video in videos}
-    for tag in _tags(db, user, list(rallies)):
-        tags[tag.video_id].append(tag)
+    score, actions = match
     teams = (score["team_a_id"], score["team_b_id"])
-    actions = [
-        action
-        for video in videos
-        for action in _actions(tags[video.id], storage, video, rallies[video.id], teams)
-    ]
-    rally_of = {rally["id"]: rally for own in rallies.values() for rally in own}
+    rally_of = {rally["id"]: rally for rally in score["rallies"]}
     by_rally: dict[str, list[Action]] = {}
     for action in actions:
         if action.rally_id is not None:

@@ -24,6 +24,7 @@ import { EventDialog } from '@/features/events/EventDialog'
 import { ReadinessCard } from '@/features/events/ReadinessCard'
 import { VideoRow } from '@/features/events/VideoRow'
 import { PlayerView } from '@/features/player/PlayerView'
+import { REEL_MODES } from '@/features/reels/mode'
 import { ReelTab } from '@/features/reels/ReelTab'
 import { useUploads } from '@/features/upload/uploads'
 import { useUploadVideos } from '@/features/upload/useUploadVideos'
@@ -198,7 +199,15 @@ export default function EventPage() {
       )}
 
       {tab === 'reel' && (
-        <ReelTab eventId={eventId!} onOpenVideos={openVideos} onWatch={openVideo} />
+        <ReelTab
+          eventId={eventId!}
+          mode={REEL_MODES.find((value) => value === params.get('cut')) ?? 'best'}
+          onModeChange={(cut) => changeParams({ cut })}
+          playerKey={params.get('player')}
+          onPlayerChange={(player) => changeParams({ player })}
+          onOpenVideos={openVideos}
+          onWatch={openVideo}
+        />
       )}
 
       <EventDialog
@@ -224,6 +233,7 @@ const DERIVED_QUERIES = [
   'notes',
   'actions',
   'event-actions',
+  'highlights',
 ]
 
 interface VideoTabProps {

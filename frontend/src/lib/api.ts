@@ -666,6 +666,9 @@ export const ACTION_KINDS = [
 /** `over`: a ball simply played over the net; `none`: the program saw an action that was none. */
 export type ActionKind = (typeof ACTION_KINDS)[number] | 'over' | 'none'
 
+/** Below this confidence an action found by the program is not sure. */
+export const UNSURE = 0.6
+
 /** What a player did at a moment of the video: found by the program or tagged by hand. */
 export interface ActionTag {
   id: string
@@ -752,9 +755,30 @@ export const notesApi = {
   remove: (id: string) => request<void>(`/notes/${id}`, { method: 'DELETE' }),
 }
 
+export type HighlightReason =
+  | 'long'
+  | 'defence'
+  | 'ace'
+  | 'attack'
+  | 'tip'
+  | 'block'
+  | 'set_end'
+  | 'tight'
+
+/** What a reel can be cut from by itself: rated rallies and every action. */
+export interface Highlights {
+  rallies: { id: string; score: number; length_s: number; reasons: HighlightReason[] }[]
+  actions: (ActionTag & {
+    rally_id: string | null
+    /** It brought the point. */
+    won: boolean
+  })[]
+}
+
 export interface ReelRequest {
   rally_ids: string[]
   note_ids: string[]
+  action_ids: string[]
   captions: boolean
   overlay: ExportOverlay
   labels: boolean
@@ -777,6 +801,7 @@ export interface Reel {
 }
 
 export const reelsApi = {
+  highlights: (eventId: string) => request<Highlights>(`/events/${eventId}/highlights`),
   list: (eventId: string) => request<Reel[]>(`/events/${eventId}/reels`),
   create: (eventId: string, body: ReelRequest) =>
     request<Reel>(`/events/${eventId}/reels`, { method: 'POST', body: JSON.stringify(body) }),

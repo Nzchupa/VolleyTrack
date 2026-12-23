@@ -13,6 +13,7 @@ import {
   eventsApi,
   playersApi,
   teamsApi,
+  UNSURE,
   type ActionTag,
   type Rally,
   type Team,
@@ -22,9 +23,6 @@ import { cn } from '@/lib/utils'
 
 import { rallyAt } from './rallyAt'
 import type { ActionTagging } from './useActionTagging'
-
-/** Below this confidence an action found by the program gets a question mark. */
-const UNSURE = 0.6
 
 interface ActionPanelProps {
   eventId: string
