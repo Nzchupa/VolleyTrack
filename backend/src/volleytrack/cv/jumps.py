@@ -266,6 +266,12 @@ def _parabola(
     dt = t[span] - t[i]
     centred = dt - dt.mean()
     spread = float(centred @ centred)
+    # The part of a square that no straight line explains: gives the curvature found.
+    # DE: Der Teil eines Quadrats, den keine Gerade erklärt: liefert die Krümmung.
+    bend = centred**2 - np.mean(centred**2)
+    bend -= centred * float(centred @ bend) / spread
+    bend /= float(bend @ bend)
+    low, high = params.gravity_share
     fall = 0.5 * GRAVITY_MPS2 * dt**2
     # The height needs the place on the floor, and the place needs the moments the feet left
     # and came back, which follow from the height: two rounds settle it.
@@ -281,6 +287,11 @@ def _parabola(
         share = np.clip((t[span] - off_s) / (on_s - off_s), 0.0, 1.0)
         floor = off + share[:, None] * (on - off)
         hips = height_above(camera, floor, body.hips[span])
+        curvature = -2 * float(bend @ hips) / GRAVITY_MPS2
+        # Far from gravity already: no better place on the floor will mend that.
+        # DE: Weit weg von der Schwerkraft: das behebt auch ein besserer Bodenort nicht.
+        if not 0.6 * low <= curvature <= 1.6 * high:
+            return None
         # Without gravity the way of the hips is a straight line (DE: ohne g eine Gerade).
         line = hips + fall
         up_mps = float(centred @ line) / spread
@@ -300,8 +311,7 @@ def _parabola(
     # DE: Länger in der Luft, als die Höhe erlaubt: kein Sprung dieser Person.
     if dt[-1] > 2 * half_s + 0.2:
         return None
-    share = -2 * np.polyfit(dt, hips, 2)[0] / GRAVITY_MPS2
-    if not params.gravity_share[0] <= share <= params.gravity_share[1]:
+    if not low <= curvature <= high:
         return None
     ankles = height_above(camera, floor, body.ankles[span])
     middle = np.abs(dt - top_s) <= 0.1
