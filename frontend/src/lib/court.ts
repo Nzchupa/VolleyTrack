@@ -57,16 +57,6 @@ function areaToCanvas(
   return { x: ox + (x_m - area.x_min) * scale, y: oy + (area.y_max - y_m) * scale, scale }
 }
 
-/** Map extended-court metres (x∈[-4,13], y∈[-8,26]) to canvas pixels (y flipped). */
-export function extendedToCanvas(
-  x_m: number,
-  y_m: number,
-  width: number,
-  height: number,
-): CanvasPoint {
-  return areaToCanvas(EXTENDED_COURT, x_m, y_m, width, height)
-}
-
 /** Map court metres to minimap pixels (y flipped). */
 export function minimapToCanvas(
   x_m: number,

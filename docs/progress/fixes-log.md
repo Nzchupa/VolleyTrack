@@ -693,3 +693,18 @@ the effect of the change, not the accuracy of a real match.
 
 ### How to verify
 - Restart the app, open an already processed video, press "Знайти м'яч", watch a rally with "М'яч" ticked.
+
+## Easier to read statistics 2026-12-23
+
+- New tab "Огляд" and buttons "Статистика" in the event list and above the videos lead to it (SPEC §9.1, 9.2).
+- "Гравці" and "Дії" share one table: grouped by team, own team first, sortable, with bars. The player's card
+  now holds movement, tagged actions, zones and heatmap together; on a phone it opens under the row instead of
+  below the whole table.
+- Sets are buttons instead of a list, and the choice stays when the tab changes.
+- "Розіграші": headings per set; with long team names the button of the second team was cut off on a desktop,
+  and on a phone one rally took a third of the screen. Both fixed.
+- Only the screens changed: no new data, no migration, no new package.
+- Checked with the demo match and with an invented match of three sets, not with a real one.
+
+### How to verify
+- Open an event, press "Статистика", then a set, a best player and a column heading in "Гравці".
