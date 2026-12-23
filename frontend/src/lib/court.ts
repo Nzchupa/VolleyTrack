@@ -100,8 +100,28 @@ export function courtToCanvas(
   return { x: ox + x_m * scale, y: oy + (COURT_LENGTH_M - y_m) * scale, scale }
 }
 
-/** Project an image pixel to court metres with a 3×3 homography (image → court). */
-export function projectPoint(h: number[][], x: number, y: number): { x_m: number; y_m: number } {
+/** Lens distortion, one number (mirrors backend cv/lens.py): negative = barrel. */
+export interface Lens {
+  strength: number
+  width: number
+  height: number
+}
+
+function straighten(lens: Lens, x: number, y: number): [number, number] {
+  const cx = lens.width / 2
+  const cy = lens.height / 2
+  const r2 = ((x - cx) ** 2 + (y - cy) ** 2) / (cx ** 2 + cy ** 2)
+  const scale = 1 / Math.max(1 + lens.strength * r2, 0.05)
+  return [cx + (x - cx) * scale, cy + (y - cy) * scale]
+}
+
+/** Project an image pixel to court metres: lens correction, then a 3×3 homography. */
+export function projectPoint(
+  { homography: h, lens }: { homography: number[][]; lens?: Lens | null },
+  x_px: number,
+  y_px: number,
+): { x_m: number; y_m: number } {
+  const [x, y] = lens ? straighten(lens, x_px, y_px) : [x_px, y_px]
   const w = h[2][0] * x + h[2][1] * y + h[2][2]
   return {
     x_m: (h[0][0] * x + h[0][1] * y + h[0][2]) / w,

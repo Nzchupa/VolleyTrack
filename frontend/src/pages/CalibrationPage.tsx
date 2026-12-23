@@ -16,6 +16,7 @@ import {
   type DraftAnchor,
   type ResolvedAnchor,
 } from '@/features/calibration/anchors'
+import { CalibrationAccuracy } from '@/features/calibration/CalibrationAccuracy'
 import { CourtDiagram } from '@/features/calibration/CourtDiagram'
 import { FrameCanvas } from '@/features/calibration/FrameCanvas'
 import { Button } from '@/components/ui/button'
@@ -31,7 +32,7 @@ import {
   type PlayerAnchor,
 } from '@/lib/api'
 import { COURT_POINTS, NET_Y_M, courtZone, projectPoint } from '@/lib/court'
-import { formatClock, formatNumber } from '@/lib/format'
+import { formatClock } from '@/lib/format'
 import { useLeaveGuard } from '@/lib/useLeaveGuard'
 import { cn } from '@/lib/utils'
 
@@ -191,7 +192,7 @@ export default function CalibrationPage() {
       ].sort((a, b) => a - b),
     [anchors.data, unsaved],
   )
-  const homography = preview.data?.homography ?? saved.data?.homography ?? null
+  const courtMap = preview.data ?? saved.data ?? null
   // Fewer than four points left: neither the lines nor the zone mean anything.
   // DE: Weniger als vier Punkte: weder Linien noch Zone bedeuten etwas.
   const visible = preview.data?.visible_polygon
@@ -212,7 +213,7 @@ export default function CalibrationPage() {
   const resolved: ResolvedAnchor[] = useMemo(
     () =>
       drafts.map((draft) => {
-        if (!homography) {
+        if (!courtMap) {
           return {
             ...draft,
             side: null,
@@ -220,7 +221,7 @@ export default function CalibrationPage() {
             effectiveTeamId: draft.team_id || null,
           }
         }
-        const { x_m, y_m } = projectPoint(homography, draft.x_px, draft.y_px)
+        const { x_m, y_m } = projectPoint(courtMap, draft.x_px, draft.y_px)
         const side = y_m < NET_Y_M ? 'near' : 'far'
         return {
           ...draft,
@@ -231,7 +232,7 @@ export default function CalibrationPage() {
           effectiveTeamId: draft.team_id || sideTeams[side],
         }
       }),
-    [drafts, homography, sideTeams, dirty],
+    [drafts, courtMap, sideTeams, dirty],
   )
 
   const replaceAnchors = (frame: number, anchorsNow: PlayerAnchor[]) => {
@@ -288,7 +289,6 @@ export default function CalibrationPage() {
   const broken = [video, event, teams, anchors, saved].find(
     (query) => query.isError && !(query === saved && notReady(query.error)),
   )
-  const error = preview.data?.reprojection_error_px
   const otherVideos = (eventVideos.data ?? []).filter((item) => item.id !== videoId)
 
   const hasUnsaved = pointsDirty || Object.keys(unsaved).length > 0
@@ -469,24 +469,16 @@ export default function CalibrationPage() {
                 })}
               </div>
 
+              {preview.data && (
+                <div className="mt-4">
+                  <CalibrationAccuracy quality={preview.data} />
+                </div>
+              )}
+
               <div className="mt-4 flex flex-wrap items-center gap-4">
-                {error !== undefined && (
-                  <span
-                    className={
-                      error > 8 ? 'text-sm text-destructive' : 'text-sm text-muted-foreground'
-                    }
-                  >
-                    {t('calibration.error', { value: formatNumber(error, 2) })}
-                  </span>
-                )}
                 {preview.isError && (
                   <span role="alert" className="text-sm text-destructive">
                     {preview.error.message}
-                  </span>
-                )}
-                {Object.keys(pointsDict).length === 4 && !preview.isError && (
-                  <span className="text-sm text-muted-foreground">
-                    {t('calibration.fewPoints')}
                   </span>
                 )}
                 <div className="flex flex-wrap items-center gap-2">
@@ -560,9 +552,9 @@ export default function CalibrationPage() {
             selectedName={selectedName}
             visible={visible}
             players={
-              mode === 'players' && homography
+              mode === 'players' && courtMap
                 ? resolved.map((anchor, index) => ({
-                    ...projectPoint(homography, anchor.x_px, anchor.y_px),
+                    ...projectPoint(courtMap, anchor.x_px, anchor.y_px),
                     label: anchorLabel(anchor, index),
                     far: anchor.side === 'far',
                   }))

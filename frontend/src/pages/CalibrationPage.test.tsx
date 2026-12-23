@@ -9,6 +9,20 @@ function json(body: unknown, status = 200): Response {
   return { ok: status < 400, status, json: async () => body } as unknown as Response
 }
 
+const PREVIEW = {
+  homography: [
+    [0.01, 0, 0],
+    [0, 0.01, 0],
+    [0, 0, 1],
+  ],
+  lens: null,
+  reprojection_error_px: 0,
+  error_cm: null,
+  point_errors: {},
+  visible_polygon: [],
+  lines: [],
+}
+
 describe('CalibrationPage', () => {
   afterEach(cleanup)
 
@@ -31,9 +45,15 @@ describe('CalibrationPage', () => {
             [0, 0, 1],
           ],
           reprojection_error_px: 0,
+          lens: null,
+          error_cm: null,
+          point_errors: {},
           visible_polygon: [],
           near_side_team_id: 't2',
         })
+      }
+      if (url.endsWith('/calibration/preview')) {
+        return json(PREVIEW)
       }
       if (url.endsWith('/teams')) {
         return json([
@@ -58,7 +78,7 @@ describe('CalibrationPage', () => {
     )
 
     expect(await screen.findByText('Розставлено точок: 4')).toBeInTheDocument()
-    expect(await screen.findByText(/З 4 точками похибка завжди 0/)).toBeInTheDocument()
+    expect(await screen.findByText(/З 4 точками перевірити точність неможливо/)).toBeInTheDocument()
     const select = (await screen.findByDisplayValue('Наші')) as HTMLSelectElement
     expect(select.value).toBe('t2')
 
@@ -90,6 +110,9 @@ describe('CalibrationPage', () => {
             [0, 0, 1],
           ],
           reprojection_error_px: 0,
+          lens: null,
+          error_cm: null,
+          point_errors: {},
           visible_polygon: [],
           near_side_team_id: 't2',
         })
@@ -113,6 +136,9 @@ describe('CalibrationPage', () => {
       }
       if (url.endsWith('/events/e1')) {
         return json({ id: 'e1', team_a_id: 't1', team_b_id: 't2' })
+      }
+      if (url.endsWith('/calibration/preview')) {
+        return json(PREVIEW)
       }
       if (url.endsWith('/teams')) {
         return json([
@@ -161,6 +187,9 @@ describe('CalibrationPage', () => {
         [0, 0, 1],
       ],
       reprojection_error_px: 0,
+      lens: null,
+      error_cm: null,
+      point_errors: {},
       visible_polygon: [],
       near_side_team_id: null,
     })

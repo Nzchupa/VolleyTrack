@@ -1,5 +1,7 @@
 /** Typed API client for the VolleyTrack backend. */
 
+import type { Lens } from '@/lib/court'
+
 import { ApiError, apiError, notReady } from './apiError'
 
 const BASE = '/api'
@@ -281,19 +283,25 @@ export const settingsApi = {
     request<Record<string, unknown>>('/settings', { method: 'PUT', body: JSON.stringify(values) }),
 }
 
-export interface Calibration {
+export interface CalibrationQuality {
+  // Valid for straightened pixels: use projectPoint() with the lens.
+  homography: number[][]
+  lens: Lens | null
+  reprojection_error_px: number
+  // Expected position error on the floor; null with 4 points (nothing to check against).
+  error_cm: number | null
+  point_errors: Record<string, { error_cm: number; used: boolean }>
+}
+
+export interface Calibration extends CalibrationQuality {
   video_id: string
   frame_idx: number
   points: Record<string, [number, number]>
-  homography: number[][]
-  reprojection_error_px: number
   visible_polygon: number[][]
   near_side_team_id: string | null
 }
 
-export interface CalibrationPreview {
-  homography: number[][]
-  reprojection_error_px: number
+export interface CalibrationPreview extends CalibrationQuality {
   visible_polygon: number[][]
   lines: number[][][]
 }

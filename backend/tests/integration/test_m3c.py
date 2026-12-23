@@ -1167,3 +1167,46 @@ def test_export_lists_who_stood_where(api, sample_video) -> None:
     rows = [[cell.value for cell in row] for row in sheet.iter_rows()]
     assert rows[0] == ["№ розіграшу", "команда", "гравець", "зона", "x, м", "y, м"]
     assert [[r[0], *r[2:]] for r in rows[1:]] == [[1, "#1", 3, 4.5, 9]]
+
+
+def test_calibration_reports_error_and_lens(api, sample_video) -> None:
+    """4 points: no error to show. 6 points on a wide lens: centimetres and the lens.
+
+    DE: 4 Punkte: kein Fehler anzeigbar. 6 Punkte mit Weitwinkel: Zentimeter und Linse.
+    """
+    import numpy as np
+
+    from volleytrack.cv.geometry import COURT_POINTS, CourtMap, estimate_homography
+    from volleytrack.cv.lens import Lens
+    from volleytrack.db.models import Calibration
+    from volleytrack.services.calibration import court_map
+
+    client, session = api.client, api.session
+    _, video_id = _seed(api, sample_video)
+    video = session.get(Video, video_id)
+    video.width, video.height = 1920, 1080
+    session.commit()
+    lens = Lens(-0.25, 1920, 1080)
+    corners = [(250, 700), (1100, 1010), (1560, 470), (980, 430)]
+    truth = CourtMap(
+        estimate_homography(lens.undistort(corners), [(0, 0), (9, 0), (9, 18), (0, 18)]), lens
+    )
+    seen = truth.to_image(list(COURT_POINTS.values())).tolist()
+    points = dict(zip(COURT_POINTS, seen, strict=True))
+    url = f"/api/videos/{video_id}/calibration"
+    size = {"width": 1920, "height": 1080}
+
+    four = {name: points[name] for name in list(points)[:4]}
+    saved = client.put(url, json={"frame_idx": 0, "points": four, **size}).json()
+    assert saved["lens"] is None and saved["error_cm"] is None
+
+    preview = client.post(f"{url}/preview", json={"points": points, **size}).json()
+    assert preview["lens"]["strength"] < -0.1
+    assert 0 < preview["error_cm"] < 30
+    assert len(preview["lines"][0]) > 2
+    client.put(url, json={"frame_idx": 0, "points": points, **size})
+    assert client.get(url).json()["lens"] == preview["lens"]
+    calibration = session.query(Calibration).filter_by(video_id=video_id).one()
+    session.refresh(calibration)
+    place = court_map(calibration, video).to_court(truth.to_image([(8.0, 2.0)]))[0]
+    np.testing.assert_allclose(place, (8.0, 2.0), atol=0.1)

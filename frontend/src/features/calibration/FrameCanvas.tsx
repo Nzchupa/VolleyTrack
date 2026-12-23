@@ -129,12 +129,12 @@ export function FrameCanvas({
       ctx.stroke()
     }
     for (const line of lines ?? []) {
-      const [a, b] = line
       ctx.strokeStyle = cssVar('--warning')
       ctx.lineWidth = 2 / transform.scale
       ctx.beginPath()
-      ctx.moveTo(a[0], a[1])
-      ctx.lineTo(b[0], b[1])
+      // More than two points when the lens bends the line.
+      // DE: Mehr als zwei Punkte, wenn die Linse die Linie krümmt.
+      line.forEach(([x, y], index) => (index ? ctx.lineTo(x, y) : ctx.moveTo(x, y)))
       ctx.stroke()
     }
     for (const marker of markers ?? []) {

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 from collections import defaultdict
+from collections.abc import Iterator
 from pathlib import Path
 
 import cv2
@@ -87,6 +88,26 @@ def _segments(samples: list[dict]) -> list[list[dict]]:
     return out
 
 
+def _steps(segment: list[dict]) -> Iterator[tuple[dict, dict]]:
+    """Pairs of samples whose distances add up to the walk of an unbroken stretch.
+
+    One frame apart while moving. While standing on the spot only the first and the last
+    sample count: the jitter between them is not a walk.
+    DE: Sample-Paare, deren Abstände den Weg ergeben: in Bewegung Frame für Frame, im Stand
+    nur das erste und das letzte Sample, denn das Zittern dazwischen ist kein Weg.
+    """
+    start = segment[0]
+    for a, b in zip(segment, segment[1:], strict=False):
+        if a.get("still") and b.get("still") and a.get("track_id") == b.get("track_id"):
+            continue
+        if start is not a:
+            yield start, a
+        yield a, b
+        start = b
+    if start is not segment[-1]:
+        yield start, segment[-1]
+
+
 def _count_sprints(segment: list[dict], fps: float) -> int:
     min_frames = max(1, int(round(SPRINT_MIN_S * fps)))
     count = 0
@@ -122,7 +143,7 @@ def player_stats(positions: Rows | list[dict], *, fps: float) -> dict:
     visible_s = len(valid) / fps if fps > 0 else 0.0
     distance_m = 0.0
     for segment in _segments(valid):
-        for a, b in zip(segment, segment[1:], strict=False):
+        for a, b in _steps(segment):
             step_m = math.hypot(b["x_m"] - a["x_m"], b["y_m"] - a["y_m"])
             # Changing over to another track of the player is not a walk.
             # DE: Der Wechsel auf einen anderen Track des Spielers ist kein Weg.

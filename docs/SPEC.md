@@ -123,7 +123,7 @@ statistics remain.
 - `ball_track.parquet`: `frame_idx i32, t_s f64, x_px f32, y_px f32, conf f32, interpolated bool`
   (proxy pixels; the ball is in the air, so no court metres except at the landing point).
 - `positions.parquet`: `frame_idx i32, t_s f64, track_id str, x_m f32, y_m f32, speed_mps f32,
-  visible bool, interpolated bool, estimated bool` — after edits applied, filtering, interpolation,
+  visible bool, interpolated bool, estimated bool, still bool` — after edits applied, filtering, interpolation,
   smoothing; `estimated` rows bridge longer gaps of one slot (§5.7a).
 - `estimated_boxes.parquet` (derived): `frame_idx, t_s, track_no, x1, y1, x2, y2, kp` — last seen
   box + pose moved along the estimated path; overlay flag 2 (§5.7a).
@@ -145,12 +145,20 @@ A video goes through jobs in order: `proxy → (user calibrates) → detect → 
   `y_m = 9`. Side A = `y < 9`, side B = `y > 9`.
 - Named court points (catalog): 4 corners, 4 attack-line × sideline intersections (`y = 6`, `y = 12`),
   2 centre-line × sideline intersections (`y = 9`), and the 2 net-post floor points are **not** used
-  (posts stand off-court). User places **≥ 4** points; more is better.
+  (posts stand off-court). User places **≥ 4** points; **6 or more** are recommended.
 - Homography with RANSAC when ≥ 5 points, plain DLT for 4. Fitted court → image, so the outlier
   threshold is in pixels: 1 % of the court's size in the picture, at least 3 px.
+- **Lens (D43), from 6 points on:** one distortion strength (division model, centre of the picture)
+  is fitted together with the homography, with a mild pull towards "no distortion"; a straight lens
+  stays straight. It is fitted again from the stored points wherever the calibration is used, so
+  older calibrations with 6+ points get it as well and the database is unchanged. With 4 or 5 points
+  the plain homography is used, as before. `homography` is only valid together with `lens`.
+- **Error in centimetres** (`error_cm`): typical position error on the visible court, from how well the
+  points agree, carried through the fit. Not available with 4 points, which always fit exactly.
+  `point_errors` gives the deviation of every point and names clicks left out as misplaced.
 - Calibrating a processed video again keeps its results on screen and recomputes positions and stats.
   A copied calibration is scaled to the target's resolution (refused for another aspect ratio).
-- Store `reprojection_error_px` (mean). UI warns if > 8 px.
+- Store `reprojection_error_px` (mean). The UI shows `error_cm`: good ≤ 20 cm, poor > 40 cm.
 - Validation: draw all court lines projected onto the frame; user confirms visually.
 - Visible polygon: project the image rectangle (shrunk by 2 % margin) to court metres via H⁻¹, clip to
   the extended court (−4 … 13 × −8 … 26 m). Stored in court metres.
@@ -357,8 +365,14 @@ Applied on read of raw tracks + `track_edits`:
    are not carried over (slots are stitched anew); an edit whose person is not found is dropped.
    The queue shows "edits kept X/Y".
 2. Project foot points to metres.
-3. Fill gaps ≤ 0.5 s linearly (`interpolated = true`); longer gaps stay missing.
-4. Savitzky–Golay smoothing on x and y: window = 0.5 s (odd number of samples), polyorder 2.
+3. Split at gaps > 0.5 s and where the track jumped to another person (more than 3.5 m at once and it
+   stays there). The last sample before such a jump gets a speed above the cap, so no stats use it.
+4. Smooth every stretch (`cv/smoothing.py`, D44): least squares of the misfit plus the change of
+   velocity. A sample counts by its uncertainty on the floor (2 % of the box height for ankles, 4 %
+   for the box bottom, times the metres per pixel there), samples far off the path lose weight.
+   Frames without a detection come out of the same fit (`interpolated = true`).
+   `still` = within the second around the frame the path stays inside 0.15–0.4 m (more where
+   positions are less certain).
 5. Speed from smoothed positions; samples with speed > 9.0 m/s are marked invalid (excluded from
    distance and speed stats).
 6. `visible` = position inside visible polygon and not in a `camera_motion` segment.
@@ -412,7 +426,8 @@ Result: `positions.parquet`.
 All per final Player (team + number) and also per unassigned track. One sample per player and frame,
 also when several of their tracks overlap; max speed and sprints within unbroken stretches only.
 - **Visible time** `visible_s`: time with valid, visible samples.
-- **Distance** `distance_m`: sum of step lengths over valid visible samples.
+- **Distance** `distance_m`: sum of step lengths over valid visible samples; while the player stands on
+  the spot (`still`) only from the first to the last sample, since the jitter between is no walk.
 - **Distance per minute** `distance_per_min = distance_m / (visible_s / 60)` — used for comparisons.
 - **Max speed** `max_speed_mps`: max of speed averaged over 0.5 s windows (valid samples only).
 - **Avg speed** `avg_speed_mps = distance_m / visible_s`.
@@ -558,7 +573,7 @@ Errors: RFC 7807-style `{type, title, detail}`; 404 also for objects of other ow
 ## 8. Settings (per owner)
 
 `default_preset`, `theme` (`dark`|`light`|`system`), `language` (`uk`), `include_unreliable`,
-advanced: rally thresholds, sprint threshold, speed cap, smoothing window. Defaults from §5.
+advanced: rally thresholds, sprint threshold, speed cap. Defaults from §5.
 
 ## 9. Screens (UI language: Ukrainian)
 
@@ -593,8 +608,8 @@ Tabs:
 ### 9.3 Калібрування
 Left: video frame (choose frame via slider), zoom/pan, click to place a point, then pick its name from
 the catalog (dropdown with a small court diagram highlighting the point). Right: court diagram
-showing placed points, reprojection error, "Показати лінії" overlay toggle, near-side team selector,
-"Скопіювати з попереднього відео", **Зберегти**. Requires ≥ 4 points. Warn if error > 8 px.
+showing placed points, expected error in cm and the deviation of each point, "Показати лінії" overlay toggle, near-side team selector,
+"Скопіювати з попереднього відео", **Зберегти**. Requires ≥ 4 points, asks for 6.
 
 ### 9.4 Редактор треків
 List of tracks (thumbnail, duration, team guess + confidence, assigned number, hidden flag).

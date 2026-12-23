@@ -468,3 +468,37 @@ Numbers are those of the design report. Б1, Б2, Б3, Б7 and Б8 were already 
 - "Нова подія" → fill in, add a team, choose two files: both upload in turn on the event page.
 - Calibration: remove a point with ×, press "Назад": the app asks first.
 - Turn the internet off and reload: the headings keep their font.
+
+## Accuracy 2026-12-23: calibration, positions, distance
+
+- Lens correction from 6 calibration points on (D43, `cv/lens.py`, `fit_court` in `cv/geometry.py`).
+  `CourtMap` (homography + lens) replaces the bare matrix wherever pixels become metres.
+- Calibration page: expected error in cm, deviation of each point, misplaced points by name, hint
+  to use 6 points; court lines are drawn bent when the lens bends them.
+- New smoothing (`cv/smoothing.py`, D44), new column `still` in `positions.parquet`.
+
+### Measured (yolo11s-pose with far-half crop on the 2-minute clip GX011869, 100 kept tracks)
+The clip was the exported one with overlays drawn in, calibrated by Claude, so the numbers show
+the effect of the change, not the accuracy of a real match.
+- Tracks with a jump above 9 m/s: 65 → 16; samples above 9 m/s: 1116 → 51. Most of what is left
+  is the tracker going over to another person.
+- Distance per minute over all tracks: 90.6 → 57.6 m. There is no ground truth for the clip.
+- The clip's foot jitter put on simulated walks of known length: distance 1.6× (near) and 2.1× (far)
+  too long before, 0.96× and 0.97× now.
+- Straight floor lines in this clip bend by 1.7 px over 840 px: almost no lens distortion, so the
+  lens correction changes little for it. Tested on simulated wide lenses only.
+- 4 points on the near half put the centre-line mark 20 cm off.
+
+### Assumptions and known issues
+- `positions.parquet` keeps the old numbers until a video is recomputed: save its calibration with a
+  changed point, or press "Обробити".
+- Speeds and distances are lower than before; do not compare old and new results.
+- Auto rallies use the players' speed, so their borders can move after recomputing.
+- A track that goes over to another person is still one track; only its path is split. The slot can
+  still be wrong; split the track in the editor.
+- With 4 or 5 points a wide lens is not corrected.
+
+### How to verify
+- Calibration: place 6+ points. The error appears in cm and the yellow lines lie on the painted ones
+  up to the picture edges. Move one point far away: it is named and left out.
+- Then "Обробити" and compare "Гравці": a player who mostly stands has far fewer metres than before.
