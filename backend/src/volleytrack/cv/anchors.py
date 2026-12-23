@@ -25,6 +25,7 @@ from scipy.optimize import linear_sum_assignment
 from volleytrack.cv.geometry import NET_Y_M, project_points
 from volleytrack.cv.keypoints import foot_point
 from volleytrack.cv.lineup import match_slots_to_zones
+from volleytrack.cv.rows import Rows
 
 # Detections near a click are raised to at least this confidence, above ByteTrack's
 # start threshold, so the track starts even when the model is unsure.
@@ -122,7 +123,7 @@ def clicks_by_frame(
 
 
 def match_anchors_to_tracks(
-    rows: list[dict], anchors: list[Anchor], *, window_frames: int
+    rows: Rows | list[dict], anchors: list[Anchor], *, window_frames: int
 ) -> dict[str, int]:
     """Return ``anchor key → track_no`` of the raw track standing at each click.
 
@@ -136,13 +137,15 @@ def match_anchors_to_tracks(
     for anchor in anchors:
         by_frame.setdefault(anchor.frame_idx, []).append(anchor)
 
+    rows = Rows.of(rows)
     result: dict[str, int] = {}
     for frame, group in by_frame.items():
         nearest: dict[int, dict] = {}
-        for row in rows:
+        if not len(rows):
+            continue
+        close = np.abs(rows.column("frame_idx").astype(np.int64) - frame) <= window_frames
+        for row in rows.take(close):
             d = abs(int(row["frame_idx"]) - frame)
-            if d > window_frames:
-                continue
             no = int(row["track_no"])
             best = nearest.get(no)
             if best is None or d < abs(int(best["frame_idx"]) - frame):

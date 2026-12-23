@@ -18,6 +18,7 @@ import { RalliesTab } from '@/features/analysis/RalliesTab'
 import { CloudConfirmDialog } from '@/features/cloud/CloudConfirmDialog'
 import { ProcessingRing } from '@/features/jobs/ProcessingRing'
 import { PlayerView } from '@/features/player/PlayerView'
+import { startUpload, useUpload } from '@/features/upload/uploads'
 import { downloadExport, eventsApi, jobsApi, settingsApi, videosApi, type Video } from '@/lib/api'
 
 export default function EventPage() {
@@ -114,8 +115,7 @@ function VideoTab({ eventId }: { eventId: string }) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const fileRef = useRef<HTMLInputElement>(null)
-  const [uploading, setUploading] = useState(false)
-  const [progress, setProgress] = useState(0)
+  const uploading = useUpload(eventId)
   const [selectedVideoId, setSelectedVideoId] = useState<string | null>(null)
   const [preset, setPreset] = useState('balanced')
   // A cloud run costs money: it starts only after the estimate dialog (D39).
@@ -173,21 +173,17 @@ function VideoTab({ eventId }: { eventId: string }) {
   }, [settings.data])
 
   const upload = useMutation({
-    mutationFn: (file: File) => {
-      setUploading(true)
-      setProgress(0)
-      return videosApi.upload(eventId, file, setProgress)
-    },
-    onSuccess: () => {
+    mutationFn: (file: File) => startUpload(eventId, file),
+    onSuccess: (video) => {
+      if (!video) {
+        toast.info(t('event.uploadCancelled'))
+        return
+      }
       queryClient.invalidateQueries({ queryKey: ['videos', eventId] })
       queryClient.invalidateQueries({ queryKey: ['jobs'] })
-      setUploading(false)
       toast.success(t('common.saved'))
     },
-    onError: (error) => {
-      setUploading(false)
-      toast.error(error.message)
-    },
+    onError: (error) => toast.error(error.message),
   })
 
   const remove = useMutation({
@@ -277,7 +273,7 @@ function VideoTab({ eventId }: { eventId: string }) {
   return (
     <div className="mt-4 space-y-4">
       <div className="flex items-center gap-2">
-        <Button onClick={() => fileRef.current?.click()}>
+        <Button disabled={uploading !== undefined} onClick={() => fileRef.current?.click()}>
           <Upload size={16} />
           {t('event.upload')}
         </Button>
@@ -315,7 +311,23 @@ function VideoTab({ eventId }: { eventId: string }) {
         }}
       />
 
-      {uploading && <Progress value={progress} />}
+      {uploading && (
+        <div className="space-y-2 rounded-lg border border-border bg-card p-3">
+          <div className="flex items-center gap-3 text-sm">
+            <span className="min-w-0 flex-1 truncate">{uploading.name}</span>
+            <span className="text-muted-foreground">
+              {uploading.progress < 100
+                ? `${Math.floor(uploading.progress)} %`
+                : t('event.uploadStoring')}
+            </span>
+            <Button size="sm" variant="outline" onClick={uploading.cancel}>
+              {t('common.cancel')}
+            </Button>
+          </div>
+          <Progress value={uploading.progress} />
+          <p className="text-xs text-muted-foreground">{t('event.uploadHint')}</p>
+        </div>
+      )}
 
       {videos.data && videos.data.length > 0 ? (
         <div className="space-y-2">

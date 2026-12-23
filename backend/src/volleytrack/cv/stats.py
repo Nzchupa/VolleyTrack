@@ -16,6 +16,7 @@ import numpy as np
 
 from volleytrack.cv.geometry import EXTENDED_COURT, NET_Y_M
 from volleytrack.cv.postprocess import SPEED_CAP_MPS
+from volleytrack.cv.rows import Rows
 
 SPRINT_SPEED_MPS = 4.0
 SPRINT_MIN_S = 0.5
@@ -42,7 +43,7 @@ def zone(x_m: float, y_m: float) -> int:
     return 3 if front else 6  # middle
 
 
-def _valid(positions: list[dict]) -> list[dict]:
+def _valid(positions: Rows | list[dict]) -> list[dict]:
     return [p for p in positions if p["visible"] and p["speed_mps"] <= SPEED_CAP_MPS]
 
 
@@ -114,7 +115,7 @@ def zone_pct(valid: list[dict]) -> dict[int, float]:
     return {z: counts[z - 1] / total for z in range(1, 7)}
 
 
-def player_stats(positions: list[dict], *, fps: float) -> dict:
+def player_stats(positions: Rows | list[dict], *, fps: float) -> dict:
     """Statistics for a single player (the positions of all their tracks)."""
     valid = _one_per_frame(_valid(positions))
 
@@ -159,7 +160,7 @@ def player_stats(positions: list[dict], *, fps: float) -> dict:
     }
 
 
-def occupancy(positions: list[dict], *, cell_m: float = HEATMAP_CELL_M) -> np.ndarray:
+def occupancy(positions: Rows | list[dict], *, cell_m: float = HEATMAP_CELL_M) -> np.ndarray:
     """Visible samples per cell of the extended court.
 
     DE: Sichtbare Samples je Zelle des erweiterten Spielfelds.
@@ -188,7 +189,10 @@ def smooth_heatmap(
 
 
 def heatmap(
-    positions: list[dict], *, cell_m: float = HEATMAP_CELL_M, sigma_m: float = HEATMAP_SIGMA_M
+    positions: Rows | list[dict],
+    *,
+    cell_m: float = HEATMAP_CELL_M,
+    sigma_m: float = HEATMAP_SIGMA_M,
 ) -> np.ndarray:
     """2D heatmap over the extended court (0.25 m cells, Gaussian blur σ = 0.5 m, normalised)."""
     return smooth_heatmap(occupancy(positions, cell_m=cell_m), cell_m=cell_m, sigma_m=sigma_m)
@@ -218,7 +222,7 @@ def render_heatmap(heatmap_array: np.ndarray, path: Path, *, title: str = "Heatm
     plt.close(fig)
 
 
-def serve_formation(positions: list[dict], rallies: list, *, fps: float) -> list[dict]:
+def serve_formation(positions: Rows | list[dict], rallies: list, *, fps: float) -> list[dict]:
     """Positions of all players at each rally start (SPEC §5.9)."""
     by_frame: dict[int, list[dict]] = defaultdict(list)
     for position in positions:
@@ -238,7 +242,9 @@ def serve_formation(positions: list[dict], rallies: list, *, fps: float) -> list
     return formations
 
 
-def compute_stats(positions: list[dict], *, fps: float, track_meta: dict | None = None) -> dict:
+def compute_stats(
+    positions: Rows | list[dict], *, fps: float, track_meta: dict | None = None
+) -> dict:
     """Aggregate stats, keyed by player (team + number) where assigned, else by track.
 
     ``track_meta`` maps a track id to ``{"team_id", "number"}`` or, for tracks only
@@ -251,11 +257,11 @@ def compute_stats(positions: list[dict], *, fps: float, track_meta: dict | None 
     # Group by player key first: several tracks of one player (track lost and found
     # again) are one player, not the last track overwriting the others.
     # DE: Erst nach Spieler gruppieren: mehrere Tracks eines Spielers sind ein Spieler.
-    by_key: dict[str, list[dict]] = defaultdict(list)
+    rows = Rows.of(positions)
+    by_key: dict[str, list[Rows]] = defaultdict(list)
     track_ids_by_key: dict[str, list[str]] = defaultdict(list)
     info: dict[str, dict] = {}
-    for position in positions:
-        track_id = position["track_id"]
+    for track_id, track_rows in (rows.groups("track_id") if len(rows) else {}).items():
         assignment = meta.get(track_id) or {}
         team_id = assignment.get("team_id")
         number = assignment.get("number")
@@ -273,12 +279,12 @@ def compute_stats(positions: list[dict], *, fps: float, track_meta: dict | None 
         else:
             key = f"track:{track_id}"
             info.setdefault(key, {"team_id": None, "number": None, "label": f"#{track_id}"})
-        by_key[key].append(position)
-        if track_id not in track_ids_by_key[key]:
-            track_ids_by_key[key].append(track_id)
+        by_key[key].append(track_rows)
+        track_ids_by_key[key].append(track_id)
 
     players: dict[str, dict] = {}
-    for key, key_positions in by_key.items():
+    for key, parts in by_key.items():
+        key_positions = Rows.concat(parts, rows.names)
         track_ids = track_ids_by_key[key]
         players[key] = {
             **player_stats(key_positions, fps=fps),

@@ -124,7 +124,12 @@ export interface Job {
   error: string | null
 }
 
-function uploadVideo(eventId: string, file: File, onProgress: (pct: number) => void): Promise<Video> {
+function uploadVideo(
+  eventId: string,
+  file: File,
+  onProgress: (pct: number) => void,
+  signal?: AbortSignal,
+): Promise<Video> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest()
     xhr.open('POST', `${BASE}/events/${eventId}/videos`)
@@ -141,6 +146,8 @@ function uploadVideo(eventId: string, file: File, onProgress: (pct: number) => v
       }
     }
     xhr.onerror = () => reject(new ApiError(0, 'upload failed'))
+    xhr.onabort = () => reject(new ApiError(0, 'upload cancelled'))
+    signal?.addEventListener('abort', () => xhr.abort())
     const form = new FormData()
     form.append('file', file)
     xhr.send(form)

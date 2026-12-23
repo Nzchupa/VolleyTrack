@@ -119,7 +119,10 @@ def player_heatmap(
         path = storage.path_for(f"{video.storage_dir}/positions.parquet") if video else None
         if path is None or not path.exists():
             continue
-        rows = pq.read_table(path, filters=[("track_id", "in", source["track_ids"])]).to_pylist()
+        rows = pq.read_table(
+            path,
+            filters=[("track_id", "in", source["track_ids"])],
+        ).to_pylist()
         # Seconds, not samples: videos may differ in frame rate.
         # DE: Sekunden statt Samples: Videos können verschiedene Bildraten haben.
         seconds = occupancy(rows) / (video.fps or 25.0)

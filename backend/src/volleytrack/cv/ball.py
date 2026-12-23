@@ -25,6 +25,7 @@ from scipy.signal import savgol_filter
 
 from volleytrack.cv.detect import Detections
 from volleytrack.cv.geometry import COURT_LENGTH_M, COURT_WIDTH_M, NET_Y_M, project_points
+from volleytrack.cv.rows import Rows, write_parquet
 
 # COCO class id of "sports ball" in the stock YOLO weights.
 # DE: COCO-Klassen-ID von "sports ball" in den Standard-YOLO-Gewichten.
@@ -180,17 +181,15 @@ class BallTrackParams:
     smooth_window: int = 5
 
 
-def read_candidates(detections_dir: Path) -> list[dict]:
+def read_candidates(detections_dir: Path) -> Rows:
     """All raw ball candidates of a pass (rows of the detection Parquet schema)."""
-    parts = sorted(detections_dir.glob("part-*.parquet"))
-    rows: list[dict] = []
-    for part in parts:
-        rows.extend(pq.read_table(part).to_pylist())
-    return rows
+    names = ["frame_idx", "t_s", "x1", "y1", "x2", "y2", "conf"]
+    parts = [Rows.read(part, names) for part in sorted(detections_dir.glob("part-*.parquet"))]
+    return Rows.concat(parts, names)
 
 
 def _candidate_arrays(
-    rows: list[dict],
+    rows: Rows,
     width_px: float,
     params: BallTrackParams,
     roi: np.ndarray | None = None,
@@ -210,13 +209,12 @@ def _candidate_arrays(
     roi_contour = None if roi is None else np.asarray(roi, dtype=np.float32).reshape(-1, 1, 2)
     max_size = params.max_size_frac * width_px
     by_frame: dict[int, list[list[float]]] = defaultdict(list)
-    for row in rows:
-        w = float(row["x2"]) - float(row["x1"])
-        h = float(row["y2"]) - float(row["y1"])
-        if w <= 0 or h <= 0 or max(w, h) > max_size:
-            continue
-        if max(w, h) / min(w, h) > params.max_aspect:
-            continue
+    if not len(rows):
+        return {}
+    w = rows.column("x2").astype(np.float64) - rows.column("x1")
+    h = rows.column("y2").astype(np.float64) - rows.column("y1")
+    long, short = np.maximum(w, h), np.minimum(w, h)
+    for row in rows.take((short > 0) & (long <= max_size) & (long <= params.max_aspect * short)):
         cx = (float(row["x1"]) + float(row["x2"])) / 2
         cy = (float(row["y1"]) + float(row["y2"])) / 2
         if roi_contour is not None and cv2.pointPolygonTest(roi_contour, (cx, cy), False) < 0:
@@ -420,7 +418,7 @@ def _continues(
 
 
 def build_ball_track(
-    candidates: list[dict],
+    candidates: Rows | list[dict],
     *,
     fps: float,
     width_px: float,
@@ -436,9 +434,12 @@ def build_ball_track(
     DE: Eine Ballposition pro Frame, wo der Ball bekannt ist (erkannt oder interpoliert).
     """
     params = params or BallTrackParams()
+    candidates = Rows.of(candidates)
     times = dict(frame_times or {})
-    for row in candidates:
-        times.setdefault(int(row["frame_idx"]), float(row["t_s"]))
+    if len(candidates):
+        frames, first = np.unique(candidates.column("frame_idx"), return_index=True)
+        seen = zip(frames.tolist(), candidates.column("t_s")[first].tolist(), strict=True)
+        times = {**dict(seen), **times}
 
     cands = _candidate_arrays(candidates, width_px, params, roi, blockers)
     cands = _drop_static(cands, fps, width_px, params)
@@ -602,7 +603,7 @@ def _runs(mask: np.ndarray) -> list[tuple[int, int]]:
 
 def write_ball_track(rows: list[dict], path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    pq.write_table(pa.Table.from_pylist(rows, schema=BALL_TRACK_SCHEMA), path)
+    write_parquet(pa.Table.from_pylist(rows, schema=BALL_TRACK_SCHEMA), path)
 
 
 def read_ball_track(path: Path) -> list[dict]:
@@ -671,16 +672,19 @@ def _court_status(x_m: float, y_m: float, params: RallyHintParams) -> str | None
 
 
 def team_sides(
-    positions: list[dict], track_teams: dict[str, str], frame_start: int, frame_end: int
+    positions: Rows | list[dict], track_teams: dict[str, str], frame_start: int, frame_end: int
 ) -> dict[str, int]:
     """Court half of each team in a frame range: 0 = ``y_m < 9``, 1 = beyond the net.
 
     DE: Spielfeldhälfte jedes Teams im Frame-Bereich: 0 = ``y_m < 9``, 1 = jenseits des Netzes.
     """
     ys: dict[str, list[float]] = defaultdict(list)
-    for position in positions:
-        frame = int(position["frame_idx"])
-        if frame < frame_start or frame > frame_end or not position.get("visible", True):
+    rows = Rows.of(positions)
+    if not len(rows):
+        return {}
+    frames = rows.column("frame_idx")
+    for position in rows.take((frames >= frame_start) & (frames <= frame_end)):
+        if not position.get("visible", True):
             continue
         team = track_teams.get(str(position["track_id"]))
         if team:

@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import json
 import subprocess
+import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -98,16 +100,55 @@ def ffprobe(path: Path) -> VideoMetadata:
     )
 
 
-def transcode_proxy(src: Path, dst: Path, *, fps: int | None = None, max_width: int = 1920) -> None:
+def run_ffmpeg(
+    cmd: list[str], *, duration_s: float, progress_callback: Callable[[int, int], None] | None
+) -> None:
+    """Run ffmpeg and report ``(seconds done, seconds in total)`` while it works.
+
+    The callback may raise to stop. Messages go to a file: a pipe nobody empties fills up
+    and ffmpeg then waits forever.
+    DE: ffmpeg ausführen und den Fortschritt melden. Der Callback darf zum Abbrechen eine
+    Ausnahme werfen. Meldungen gehen in eine Datei: eine volle Pipe hielte ffmpeg an.
+    """
+    with tempfile.TemporaryFile() as log:
+        cmd = [cmd[0], "-nostats", "-loglevel", "error", "-progress", "pipe:1", *cmd[1:]]
+        with subprocess.Popen(
+            cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=log, text=True
+        ) as proc:
+            assert proc.stdout is not None
+            try:
+                for line in proc.stdout:
+                    key, _, value = line.strip().partition("=")
+                    if key == "out_time_us" and value.isdigit() and progress_callback is not None:
+                        progress_callback(int(value) // 1_000_000, max(1, round(duration_s)))
+            except BaseException:
+                proc.kill()
+                raise
+        if proc.returncode != 0:
+            log.seek(0)
+            message = log.read().decode(errors="replace").strip()
+            raise RuntimeError(f"ffmpeg failed ({proc.returncode}): {message[-500:]}")
+
+
+def transcode_proxy(
+    src: Path,
+    dst: Path,
+    *,
+    fps: int | None = None,
+    max_width: int = 1920,
+    progress_callback: Callable[[int, int], None] | None = None,
+) -> None:
     """Transcode to a constant-fps H.264 proxy (SPEC §5.1).
 
     Rounds the source fps up to a max of 30, caps width at ``max_width`` (aspect kept),
     drops audio, applies rotation (ffmpeg auto-rotates by default) and adds ``+faststart``.
-    DE: In einen CFR-H.264-Proxy umwandeln (SPEC §5.1).
+    ``dst`` appears only when complete.
+    DE: In einen CFR-H.264-Proxy umwandeln (SPEC §5.1). ``dst`` erscheint erst fertig.
     """
     meta = ffprobe(src)
     proxy_fps = fps if fps is not None else min(30, max(1, round(meta.fps) or 25))
     dst.parent.mkdir(parents=True, exist_ok=True)
+    part = dst.with_name(f"{dst.stem}.part{dst.suffix}")
     cmd = [
         "ffmpeg",
         "-y",
@@ -128,9 +169,13 @@ def transcode_proxy(src: Path, dst: Path, *, fps: int | None = None, max_width: 
         "-an",
         "-movflags",
         "+faststart",
-        str(dst),
+        str(part),
     ]
-    subprocess.run(cmd, check=True, capture_output=True)
+    try:
+        run_ffmpeg(cmd, duration_s=meta.duration_s, progress_callback=progress_callback)
+        part.replace(dst)
+    finally:
+        part.unlink(missing_ok=True)
 
 
 def extract_thumb(src: Path, dst: Path, *, at_ratio: float = 0.1) -> None:

@@ -337,3 +337,24 @@ cd ../frontend && pnpm lint && pnpm typecheck && pnpm test && pnpm build        
 ### How to verify
 - After any track edit or a new "Обробити": compare a player's distance and zones before and after.
 - Event with two videos: the player's minutes in "Гравці" are the sum of both.
+
+## Code review 2026-12-22, package D: matches of 1–2 hours
+
+- Memory: tracks, positions and ball candidates are read as columns (`cv/rows.py`) instead of one
+  Python dict per row. Synthetic 2-hour match (2.4 M boxes, 14 people), all CPU steps after
+  detection: 2.3 GB peak and about 32 s. The old code took 1.1 GB for a 10-minute one, growing with
+  length. Same statistics as before on that 10-minute match.
+- MP4 export keeps about a minute of overlay in memory instead of the whole match.
+- Slots A1–B6: joining the closest tracks first could end with no slot free for a real player; such
+  teams are now also filled in order of appearance, and the better result counts.
+- Minimap reads only the seconds it shows and loads the next piece ahead; `positions.parquet` is
+  sorted by frame. The overlay no longer asks for the next piece on every time update.
+- Postprocess commits before each slow step, so saving in the app no longer waits for it.
+- Transcoding and tracking show progress and can be cancelled; files appear only when complete.
+- Upload: progress stays when leaving the page, "Скасувати", warning before closing the tab; a
+  failed upload leaves no file behind.
+
+### How to verify
+- "Обробити" a long video, meanwhile save something in "Команди": it saves at once.
+- "Черга" → cancel a running "Проксі": it stops within seconds, "Повторити" works.
+- Start an upload, open "Події" and come back: the progress is still there.

@@ -9,20 +9,18 @@ import hashlib
 import json
 import logging
 import time
-from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
 import numpy as np
-import pyarrow.parquet as pq
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.exc import StaleDataError
 
 from volleytrack.core.config import get_settings
-from volleytrack.core.storage import Storage
+from volleytrack.core.storage import Storage, write_text_atomic
 from volleytrack.cv import ball as ball_cv
 from volleytrack.cv.anchors import MATCH_WINDOW_S, Anchor, match_anchors_to_tracks
 from volleytrack.cv.camera_motion import (
@@ -55,12 +53,14 @@ from volleytrack.cv.postprocess import (
 )
 from volleytrack.cv.rallies import Rally as CvRally
 from volleytrack.cv.rallies import activity_signal, base_track_no, detect_rallies, serving_teams
+from volleytrack.cv.rows import Rows
 from volleytrack.cv.stats import compute_stats
 from volleytrack.cv.teams import (
     assign_teams_by_side,
     hex_to_lab,
     net_sides,
     sample_jersey_colors,
+    spread_rows,
 )
 from volleytrack.cv.track import read_track_table, track_video
 from volleytrack.db.models import (
@@ -252,8 +252,11 @@ class LocalGPUProcessor:
         return self.storage.path_for(f"{video.storage_dir}/{key}")
 
     def _process_proxy(self, db: Session, job: Job, video: Video) -> None:
-        job.stage = "transcoding"
-        transcode_proxy(self.storage.path_for(original_key(video)), self._path(video, "proxy.mp4"))
+        transcode_proxy(
+            self.storage.path_for(original_key(video)),
+            self._path(video, "proxy.mp4"),
+            progress_callback=self._stage_progress(db, job, "transcoding", 0.0, 0.98),
+        )
         extract_thumb(self._path(video, "proxy.mp4"), self._path(video, "thumb.jpg"))
         meta = ffprobe(self._path(video, "proxy.mp4"))
         video.fps = meta.fps
@@ -454,20 +457,15 @@ class LocalGPUProcessor:
         off = {no for no, meta in info.items() if meta.get("player") is False}
         if not off:
             return None
-        boxes: dict[int, list[list[float]]] = defaultdict(list)
-        table = pq.read_table(
-            tracks_path, columns=["frame_idx", "track_no", "x1", "y1", "x2", "y2"]
-        )
+        table = read_track_table(tracks_path)
         state = replay(track_edits_service.non_undone_edits(db, video.id))
-        for row in state.renumber(table.to_pylist()):
-            if int(row["track_no"]) in off:
-                boxes[int(row["frame_idx"])].append(
-                    [float(row["x1"]), float(row["y1"]), float(row["x2"]), float(row["y2"])]
-                )
-        return {frame: np.asarray(b, dtype=np.float32) for frame, b in boxes.items()}
+        mask = np.isin(state.track_nos(table.track_no, table.frame_idx), list(off))
+        order = np.argsort(table.frame_idx[mask], kind="stable")
+        frames, first = np.unique(table.frame_idx[mask][order], return_index=True)
+        per_frame = np.split(table.boxes[mask][order], first[1:])
+        return dict(zip(frames.tolist(), per_frame, strict=False))
 
     def _process_track(self, db: Session, job: Job, video: Video) -> None:
-        job.stage = "tracking"
         stride = PRESETS[job.preset or "balanced"].stride
         frame_rate = (video.fps or 25.0) / stride
         # Players clicked at calibration / set start help their tracks start (SPEC §5.6c).
@@ -482,13 +480,18 @@ class LocalGPUProcessor:
         # Besitzers ziehen vorher um: jeder Lauf nummeriert die Personen anders.
         tracks_path = self._path(video, "tracks_raw.parquet")
         new_path = tracks_path.with_suffix(".tmp")
-        track_video(
-            self._path(video, "detections"),
-            new_path,
-            frame_rate=frame_rate,
-            stride=stride,
-            anchors=anchors,
-        )
+        try:
+            track_video(
+                self._path(video, "detections"),
+                new_path,
+                frame_rate=frame_rate,
+                stride=stride,
+                anchors=anchors,
+                progress_callback=self._stage_progress(db, job, "tracking", 0.0, 0.95),
+            )
+        except BaseException:
+            new_path.unlink(missing_ok=True)
+            raise
         note = ""
         if tracks_path.exists():
             old, new = read_track_table(tracks_path), read_track_table(new_path)
@@ -521,7 +524,7 @@ class LocalGPUProcessor:
         else:
             polygon = np.array(calibration.visible_polygon, dtype=np.float32)
         fps = video.fps or 25.0
-        rows = pq.read_table(self._path(video, "tracks_raw.parquet")).to_pylist()
+        rows = Rows.read(self._path(video, "tracks_raw.parquet"))
 
         # Stages and their share of the progress bar (the two video passes dominate).
         # DE: Phasen und ihr Anteil am Fortschrittsbalken (die Videodurchläufe dominieren).
@@ -535,17 +538,19 @@ class LocalGPUProcessor:
         edits = track_edits_service.non_undone_edits(db, video.id)
         state = replay(edits)
         filtered = filter_tracks(
-            state.renumber(rows), homography=homography, fps=fps, force_keep=state.kept
+            state.renumbered(rows), homography=homography, fps=fps, force_keep=state.kept
         )
-        kept_rows = [r for r in filtered.kept_rows if not state.hidden.get(r["track_no"])]
+        deleted = [no for no, hidden in state.hidden.items() if hidden]
+        kept_rows = filtered.kept_rows
+        kept_rows = kept_rows.take(~np.isin(kept_rows.column("track_no"), deleted))
         edited = apply_edits(kept_rows, edits)
-        self._stage_progress(db, job, "positions", 0.45, 0.55)
         positions = compute_positions(
             edited,
             homography=homography,
             visible_polygon=polygon,
             fps=fps,
             camera_motion_segments=segments,
+            progress_callback=self._stage_progress(db, job, "positions", 0.45, 0.55),
         )
         tracks_service.populate_tracks(
             db, video, self.storage, hidden_track_nos=set(filtered.hidden_track_nos)
@@ -584,7 +589,11 @@ class LocalGPUProcessor:
                 # DE: Die vom Besitzer vergebene Nummer schlägt beides.
                 track.team_id = state.assigned[track.track_no][0]
                 track.team_confidence = 1.0
-        db.flush()
+        # Commit, not flush: an open write would lock the database for the API while the
+        # steps below compute.
+        # DE: Commit statt Flush: ein offener Schreibvorgang sperrt die Datenbank für die
+        # API, solange die folgenden Schritte rechnen.
+        db.commit()
         identities_service.compute_identities(
             db,
             video,
@@ -598,17 +607,23 @@ class LocalGPUProcessor:
         # DE: Mit den Slot-Edits des Besitzers (Nummern folgen den bearbeiteten Slots).
         identities = identities_service.load_identities(db, self.storage, video)
         anchors_service.resolve_player_numbers(db, video, anchors, matches, identities)
+        db.commit()
 
         # Bridge longer gaps of one player with an estimate (flagged, not in top speed).
         # DE: Längere Lücken eines Spielers geschätzt überbrücken (markiert).
         group_of: dict[str, str] = {}
-        for track_id in {p["track_id"] for p in positions}:
+        for track_id in set(positions.column("track_id").tolist()):
             raw_no = identities_service.resolve_track_no(track_id, edits)
             slot = identities.get(raw_no) if raw_no is not None else None
             if slot:
                 group_of[track_id] = f"slot:{slot}"
         estimates = fill_identity_gaps(positions, group_of, fps=fps, visible_polygon=polygon)
-        write_positions(positions + estimates, self._path(video, "positions.parquet"))
+        write_positions(
+            Rows.concat(
+                [positions, Rows.of(estimates)] if estimates else [positions], positions.names
+            ),
+            self._path(video, "positions.parquet"),
+        )
         boxes = estimated_boxes(estimates, edited, homography)
         for box in boxes:
             box["track_no"] = identities_service.resolve_track_no(box.pop("track_id"), edits)
@@ -662,6 +677,7 @@ class LocalGPUProcessor:
                     shift_px=segment.shift_px,
                 )
             )
+        db.commit()
         return segments
 
     def _cache_get(self, video: Video, name: str, key: str):
@@ -681,15 +697,13 @@ class LocalGPUProcessor:
         except (OSError, ValueError):
             data = {}
         data[name] = {"key": key, "value": value}
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data))
-        tmp.replace(path)
+        write_text_atomic(path, json.dumps(data))
 
     def _assign_teams(
         self,
         db: Session,
         video: Video,
-        rows: list[dict],
+        rows: Rows,
         homography: np.ndarray,
         near_team_id: str | None,
         progress: Callable[[int, int], None] | None = None,
@@ -714,15 +728,14 @@ class LocalGPUProcessor:
                 track.team_confidence = None
         if len(teams) < 2:
             return
-        by_track: dict[str, list[dict]] = defaultdict(list)
-        for row in rows:
-            by_track[str(row["track_no"])].append(row)
-        court_paths = {}
-        for track_id, track_rows in by_track.items():
-            track_rows.sort(key=lambda r: int(r["frame_idx"]))
-            xs, ys = foot_points(track_rows, homography)
-            ts = np.array([float(r["t_s"]) for r in track_rows])
-            court_paths[track_id] = (ts, xs, ys)
+        by_track = {
+            str(no): track_rows.sorted_by("frame_idx")
+            for no, track_rows in rows.groups("track_no").items()
+        }
+        court_paths = {
+            track_id: (track_rows.column("t_s"), *foot_points(track_rows, homography))
+            for track_id, track_rows in by_track.items()
+        }
         track_near = net_sides(court_paths)
         track_colors = self._track_colors(video, by_track, progress)
         team_a, team_b = (
@@ -745,7 +758,7 @@ class LocalGPUProcessor:
     def _track_colors(
         self,
         video: Video,
-        by_track: dict[str, list[dict]],
+        by_track: dict[str, Rows],
         progress: Callable[[int, int], None] | None,
     ) -> dict[str, tuple[float, float, float]]:
         """Jersey colour per track, reading only the pieces of video not seen before.
@@ -760,15 +773,13 @@ class LocalGPUProcessor:
         key = _cache_key(
             raw_stat.st_size if raw_stat else 0, raw_stat.st_mtime_ns if raw_stat else 0
         )
-        pieces: dict[str, dict[str, list[dict]]] = {}
-        for track_id, rows in by_track.items():
-            by_raw: dict[int, list[dict]] = defaultdict(list)
-            for row in rows:
-                by_raw[int(row["raw_no"])].append(row)
-            pieces[track_id] = {
+        pieces: dict[str, dict[str, Rows]] = {
+            track_id: {
                 f"{raw_no}:{part[0]['frame_idx']}-{part[-1]['frame_idx']}": part
-                for raw_no, part in by_raw.items()
+                for raw_no, part in rows.groups("raw_no").items()
             }
+            for track_id, rows in by_track.items()
+        }
         cached: dict = self._cache_get(video, "piece_colors", key) or {}
         missing = {
             name: part
@@ -779,7 +790,11 @@ class LocalGPUProcessor:
         if missing:
             colors = sample_jersey_colors(
                 self._path(video, "proxy.mp4"),
-                [{**row, "track_id": name} for name, part in missing.items() for row in part],
+                [
+                    {**row, "track_id": name}
+                    for name, part in missing.items()
+                    for row in spread_rows(part)
+                ],
                 fps=video.fps or 25.0,
                 progress_callback=progress,
             )
@@ -834,7 +849,7 @@ class LocalGPUProcessor:
 
     def _process_stats(self, db: Session, job: Job, video: Video) -> None:
         job.stage = "computing stats"
-        positions = pq.read_table(self._path(video, "positions.parquet")).to_pylist()
+        positions = Rows.read(self._path(video, "positions.parquet"))
         fps = video.fps or 25.0
         track_meta = self._track_meta(db, video)
         result = compute_stats(positions, fps=fps, track_meta=track_meta)
@@ -892,7 +907,7 @@ class LocalGPUProcessor:
                 sides=sides,
                 landing_frame=landings.get(rally.frame_end) if rally.source == "auto" else None,
             )
-        self._path(video, "ball_hints.json").write_text(json.dumps(hints, indent=2))
+        write_text_atomic(self._path(video, "ball_hints.json"), json.dumps(hints, indent=2))
         for rally in stored:
             # A sure ball hint (bounce seen) fills the point winner as 'auto'; a winner the
             # owner entered by hand is never replaced (SPEC §5.8a).
@@ -923,11 +938,11 @@ class LocalGPUProcessor:
             }
             for r in stored
         ]
-        self._path(video, "stats.json").write_text(json.dumps(result, indent=2))
+        write_text_atomic(self._path(video, "stats.json"), json.dumps(result, indent=2))
         video.status = "processed"
 
     def _track_teams(
-        self, db: Session, video: Video, positions: list[dict], track_meta: dict[str, dict]
+        self, db: Session, video: Video, positions: Rows, track_meta: dict[str, dict]
     ) -> dict[str, str]:
         """Map positions ``track_id`` → team id (assigned player first, then jersey colour).
 
@@ -939,7 +954,7 @@ class LocalGPUProcessor:
             if t.team_id
         }
         mapping: dict[str, str] = {}
-        for track_id in {str(p["track_id"]) for p in positions}:
+        for track_id in set(positions.column("track_id").tolist()):
             no = base_track_no(track_id)
             if no is None:
                 continue

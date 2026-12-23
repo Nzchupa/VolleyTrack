@@ -11,8 +11,7 @@ import { positionsApi, teamsApi, tracksApi, type TrackDisplay } from '@/lib/api'
 import { COURT_LINES, courtToCanvas } from '@/lib/court'
 
 import { frameAt, HOLD_FRAMES } from './overlayFrames'
-
-const WINDOW_S = 20
+import { PREFETCH_LEAD_S, WINDOW_S, WINDOW_STALE_MS } from './windows'
 
 interface MinimapProps {
   videoId: string
@@ -65,10 +64,18 @@ export function Minimap({ videoId, fps, currentTime, allPeople = false }: Minima
   const [substitution, setSubstitution] = useState(false)
 
   const windowStart = Math.floor(currentTime / WINDOW_S) * WINDOW_S
-  const positions = useQuery({
-    queryKey: ['positions', videoId, windowStart, allPeople],
-    queryFn: () => positionsApi.get(videoId, windowStart, windowStart + WINDOW_S, allPeople),
+  const positionsQuery = (start: number) => ({
+    queryKey: ['positions', videoId, start, allPeople],
+    queryFn: () => positionsApi.get(videoId, start, start + WINDOW_S, allPeople),
+    staleTime: WINDOW_STALE_MS,
   })
+  const positions = useQuery(positionsQuery(windowStart))
+  useEffect(() => {
+    if (currentTime > windowStart + WINDOW_S - PREFETCH_LEAD_S) {
+      void queryClient.prefetchQuery(positionsQuery(windowStart + WINDOW_S))
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentTime, windowStart, videoId, allPeople])
   const teams = useQuery({ queryKey: ['teams'], queryFn: teamsApi.list })
 
   const frames = useMemo(() => new Map(positions.data?.frames ?? []), [positions.data])

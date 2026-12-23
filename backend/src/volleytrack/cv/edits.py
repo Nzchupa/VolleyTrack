@@ -14,6 +14,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from volleytrack.cv.rows import Rows
+
 # Numbers for the second part of a split; far above anything ByteTrack hands out.
 # DE: Nummern für den zweiten Teil eines Splits, weit über denen von ByteTrack.
 SPLIT_TRACK_BASE = 100_000
@@ -121,6 +123,14 @@ class EditState:
             row["raw_no"] = raw_no
             row["track_no"] = no
         return rows
+
+    def renumbered(self, rows: Rows) -> Rows:
+        """``renumber`` for a whole table: a copy with new ``track_no`` and ``raw_no``.
+
+        DE: ``renumber`` für eine ganze Tabelle: Kopie mit neuer ``track_no`` und ``raw_no``.
+        """
+        raw = rows.column("track_no")
+        return rows.with_columns(track_no=self.track_nos(raw, rows.column("frame_idx")), raw_no=raw)
 
     def raw_sources(self, track_no: int) -> set[int]:
         """Raw track numbers whose rows may belong to ``track_no`` (to read only those).

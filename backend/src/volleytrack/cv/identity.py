@@ -24,12 +24,14 @@ Rohdaten bleiben unverändert; Ergebnis ist eine abgeleitete Zuordnung.
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 import numpy as np
 from scipy.optimize import linear_sum_assignment
 
 from volleytrack.cv.geometry import COURT_LENGTH_M, COURT_WIDTH_M
+from volleytrack.cv.rows import Rows
 
 # A volleyball player rarely exceeds this; plus slack for foot-point jitter.
 # DE: Schneller läuft ein Volleyballer kaum; plus Reserve für Fußpunkt-Rauschen.
@@ -96,7 +98,7 @@ class _Identity:
 
 
 def make_tracklets(
-    rows_by_track: dict[int, list[dict]],
+    rows_by_track: dict[int, Rows | list[dict]],
     xy_by_track: dict[int, tuple[np.ndarray, np.ndarray]],
     groups: dict[int, str | None],
 ) -> list[Tracklet]:
@@ -106,10 +108,10 @@ def make_tracklets(
     """
     tracklets: list[Tracklet] = []
     for track_no, rows in rows_by_track.items():
-        if not rows:
+        if not len(rows):
             continue
         xs, ys = xy_by_track[track_no]
-        ts = np.array([float(r["t_s"]) for r in rows])
+        ts = Rows.of(rows).column("t_s")
         k = min(END_SAMPLES, len(rows))
         on_court = (
             (xs >= -COURT_MARGIN_M)
@@ -121,8 +123,8 @@ def make_tracklets(
             Tracklet(
                 track_no=track_no,
                 group=groups.get(track_no) or "",
-                t_start=float(rows[0]["t_s"]),
-                t_end=float(rows[-1]["t_s"]),
+                t_start=float(ts[0]),
+                t_end=float(ts[-1]),
                 start_xy=(float(np.median(xs[:k])), float(np.median(ys[:k]))),
                 end_xy=(float(np.median(xs[-k:])), float(np.median(ys[-k:]))),
                 start_v=_fit_velocity(ts, xs, ys, at_end=False),
@@ -194,8 +196,16 @@ def _link_short_gaps(tracklets: list[Tracklet]) -> list[_Identity]:
     # trick to let every tracklet stay unlinked at a fixed price.
     # DE: Erweiterte Matrix, damit jedes Tracklet zu festem Preis unverbunden bleiben kann.
     cost = np.full((2 * n, 2 * n), big)
+    # Only starts shortly after the end can continue a tracklet; a long match has thousands.
+    # DE: Nur Anfänge kurz nach dem Ende kommen in Frage; ein langes Spiel hat Tausende.
+    starts = np.array([t.t_start for t in tracklets])
+    by_start = np.argsort(starts, kind="stable")
     for i, a in enumerate(tracklets):
-        for j, b in enumerate(tracklets):
+        window = (a.t_end - OVERLAP_TOLERANCE_S, a.t_end + MAX_LINK_GAP_S)
+        lo = np.searchsorted(starts, window[0], side="left", sorter=by_start)
+        hi = np.searchsorted(starts, window[1], side="right", sorter=by_start)
+        for j in by_start[lo:hi].tolist():
+            b = tracklets[j]
             if i == j:
                 continue
             c = _link_cost(a, b, MAX_LINK_GAP_S)
@@ -321,6 +331,74 @@ def _merge_to_capacity(identities: list[_Identity], capacity: int) -> list[_Iden
     return [item for item in items if item is not None]
 
 
+def _court_s(identities: Iterable[_Identity]) -> float:
+    return sum(m.court_s for identity in identities for m in identity.members)
+
+
+def _fill_slots(identities: list[_Identity], capacity: int) -> list[_Identity]:
+    """Put linked identities into ``capacity`` slots in the order they appear.
+
+    Merging the cheapest pair first can run into a dead end: the slots become so full of
+    holes that nobody else fits, although never more than ``capacity`` people were seen at
+    once. In order of appearance a free slot always exists as long as that holds. Where
+    more people are seen at once, the ones least on the court wait; they are put in at the
+    end if a slot has room for them after all.
+    DE: Verbundene Identitäten in der Reihenfolge ihres Auftretens auf ``capacity`` Slots
+    verteilen. Zuerst die billigsten Paare zu verbinden endet manchmal in einer Sackgasse,
+    obwohl nie zu viele gleichzeitig zu sehen waren. In zeitlicher Reihenfolge ist immer
+    ein Slot frei. Sind es doch zu viele, warten die mit der wenigsten Zeit auf dem Feld.
+    """
+
+    def priority(identity: _Identity) -> tuple[bool, float]:
+        return bool(identity.pins()), _court_s([identity])
+
+    waiting: list[_Identity] = []
+    present: list[tuple[float, _Identity]] = []
+    for identity in sorted(identities, key=lambda i: i.t_first):
+        start = identity.t_first + OVERLAP_TOLERANCE_S
+        present = [(end, other) for end, other in present if end > start]
+        present.append((max(m.t_end for m in identity.members), identity))
+        if len(present) > capacity:
+            least = min(present, key=lambda entry: priority(entry[1]))
+            present.remove(least)
+            waiting.append(least[1])
+
+    slots: list[_Identity] = []
+    late = {id(identity) for identity in waiting}
+    first = sorted((i for i in identities if id(i) not in late), key=lambda i: i.t_first)
+    for identity in first + sorted(waiting, key=priority, reverse=True):
+        costs = [_pair_cost(slot, identity) for slot in slots]
+        best = int(np.argmin(costs)) if costs else -1
+        if len(slots) < capacity and (best < 0 or costs[best] > NEW_IDENTITY_COST):
+            slots.append(_copy(identity))
+        elif best >= 0 and np.isfinite(costs[best]):
+            slots[best].members.extend(identity.members)
+    return slots
+
+
+def _to_slots(identities: list[_Identity], capacity: int) -> list[_Identity]:
+    """At most ``capacity`` identities, covering as much time on court as possible.
+
+    DE: Höchstens ``capacity`` Identitäten mit möglichst viel abgedeckter Feldzeit.
+    """
+    merged = _merge_to_capacity([_copy(i) for i in identities], capacity)
+    if len(merged) <= capacity:
+        return merged
+    kept = _keep_most_on_court(merged, capacity)
+    filled = _fill_slots(identities, capacity)
+    all_pins = {pin for identity in identities for pin in identity.pins()}
+
+    def quality(slots: list[_Identity]) -> tuple[int, float]:
+        # Clicked players first (DE: angeklickte Spieler zuerst).
+        return len(all_pins & {p for slot in slots for p in slot.pins()}), _court_s(slots)
+
+    return max(kept, filled, key=quality)
+
+
+def _copy(identity: _Identity) -> _Identity:
+    return _Identity(group=identity.group, members=list(identity.members))
+
+
 def _keep_most_on_court(identities: list[_Identity], capacity: int) -> list[_Identity]:
     """Keep the ``capacity`` identities that spent the most time on the court.
 
@@ -370,7 +448,7 @@ def stitch_identities(
     for group, members in by_group.items():
         default_cap = TEAM_CAPACITY if group else UNKNOWN_TEAM_CAPACITY
         cap = caps.get(group, default_cap)
-        identities = _keep_most_on_court(_merge_to_capacity(_link_short_gaps(members), cap), cap)
+        identities = _to_slots(_link_short_gaps(members), cap)
         identities.sort(key=lambda identity: identity.t_first)
         prefix = group_labels.get(group, "?")
         for slot, identity in enumerate(identities, start=1):

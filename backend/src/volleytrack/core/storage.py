@@ -30,6 +30,16 @@ class Storage(Protocol):
     def exists(self, key: str) -> bool: ...
 
 
+def write_text_atomic(path: Path, text: str) -> None:
+    """Replace a derived file in one step, so the API never reads a half-written one.
+
+    DE: Abgeleitete Datei in einem Schritt ersetzen, die API liest nie eine halbe.
+    """
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text)
+    tmp.replace(path)
+
+
 class LocalStorage:
     """Filesystem storage confined to a root directory.
 

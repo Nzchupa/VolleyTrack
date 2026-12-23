@@ -12,6 +12,7 @@ Positions-Postprocessing (SPEC §5.6–§5.7).
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import cv2
@@ -22,7 +23,8 @@ from scipy.signal import savgol_filter
 
 from volleytrack.cv.edits import replay
 from volleytrack.cv.geometry import project_points
-from volleytrack.cv.keypoints import foot_point, is_seated
+from volleytrack.cv.keypoints import foot_point, foot_points_px, seated_votes
+from volleytrack.cv.rows import Rows, write_parquet
 
 # Play area = court + 1 m at the sides and 4 m behind each end line (SPEC §5.6). The
 # sides are tight because benches and spectators sit along the side walls; servers
@@ -69,13 +71,15 @@ ESTIMATE_VELOCITY_WINDOW_S = 0.4
 ESTIMATE_MAX_SPEED_MPS = 6.0
 
 
-def foot_points(rows, homography: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def foot_points(rows: Rows | list[dict], homography: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Project each player's ground point (mid-ankles, else box bottom) to metres (x_m, y_m).
 
     DE: Bodenpunkt jedes Spielers (Knöchelmitte, sonst Box-Unterkante) in Meter projizieren.
     """
-    centers = np.array([foot_point(r) for r in rows], dtype=np.float64).reshape(-1, 2)
-    projected = project_points(homography, centers)
+    rows = Rows.of(rows)
+    boxes = np.column_stack([rows.column(name) for name in ("x1", "y1", "x2", "y2")])
+    kp = rows.column("kp") if "kp" in rows else None
+    projected = project_points(homography, foot_points_px(boxes.astype(np.float64), kp))
     return projected[:, 0], projected[:, 1]
 
 
@@ -85,13 +89,13 @@ def in_play_area(x_m: float, y_m: float) -> bool:
 
 @dataclass
 class FilterResult:
-    kept_rows: list[dict]
+    kept_rows: Rows
     hidden_track_nos: list[int]
     seated_track_nos: list[int] = field(default_factory=list)
 
 
 def filter_tracks(
-    rows: list[dict],
+    rows: Rows | list[dict],
     *,
     homography: np.ndarray,
     fps: float,
@@ -110,26 +114,30 @@ def filter_tracks(
     (Median außerhalb der Seitenlinien, ±2 m ums Netz) als versteckt melden. Tracks in
     ``force_keep`` (vom Besitzer bearbeitet) bleiben immer.
     """
-    by_track: dict[int, list[dict]] = defaultdict(list)
-    for row in rows:
-        by_track[int(row["track_no"])].append(row)
-
-    kept: list[dict] = []
+    rows = Rows.of(rows)
+    if not len(rows):
+        return FilterResult(kept_rows=rows, hidden_track_nos=[])
+    kept: list[int] = []
     hidden: list[int] = []
     seated: list[int] = []
-    for track_no, track_rows in by_track.items():
+    for track_no, track_rows in rows.groups("track_no").items():
         if force_keep and track_no in force_keep:
-            kept.extend(track_rows)
+            kept.append(track_no)
             continue
         xs, ys = foot_points(track_rows, homography)
-        in_play = sum(in_play_area(float(x), float(y)) for x, y in zip(xs, ys, strict=True))
-        if in_play / len(track_rows) < min_in_play_ratio:
+        in_play = (
+            (xs >= PLAY_AREA[0])
+            & (xs <= PLAY_AREA[1])
+            & (ys >= PLAY_AREA[2])
+            & (ys <= PLAY_AREA[3])
+        )
+        if in_play.mean() < min_in_play_ratio:
             continue
         # Duration from the time span, not the row count: with stride 2 a track has
         # half as many rows as frames, so counting rows halved every duration.
         # DE: Dauer aus der Zeitspanne, nicht aus der Zeilenzahl (bei Stride 2 halbiert).
-        t_values = [float(r["t_s"]) for r in track_rows]
-        duration_s = max(t_values) - min(t_values) + 1.0 / fps
+        t_values = track_rows.column("t_s")
+        duration_s = float(t_values.max() - t_values.min()) + 1.0 / fps
         if duration_s < min_duration_s:
             continue
         if seated_share(track_rows) >= SEATED_SHARE:
@@ -140,35 +148,42 @@ def filter_tracks(
         if not (0.0 <= median_x <= 9.0) and (7.0 <= median_y <= 11.0):
             hidden.append(track_no)
             continue
-        kept.extend(track_rows)
-    return FilterResult(kept_rows=kept, hidden_track_nos=hidden, seated_track_nos=seated)
+        kept.append(track_no)
+    return FilterResult(
+        kept_rows=rows.take(np.isin(rows.column("track_no"), kept)),
+        hidden_track_nos=hidden,
+        seated_track_nos=seated,
+    )
 
 
-def seated_share(rows: list[dict]) -> float:
+def seated_share(rows: Rows | list[dict]) -> float:
     """Share of frames with a seated pose among frames where the pose can be judged.
 
     DE: Anteil sitzender Frames unter den Frames, in denen die Pose bewertbar ist.
     """
-    votes = [v for v in (is_seated(r) for r in rows) if v is not None]
-    return sum(votes) / len(votes) if votes else 0.0
+    rows = Rows.of(rows)
+    votes = seated_votes(rows.column("kp")) if "kp" in rows else np.empty(0)
+    return float(votes.mean()) if len(votes) else 0.0
 
 
-def apply_edits(rows: list[dict], edits: list[dict]) -> list[dict]:
+def apply_edits(rows: Rows | list[dict], edits: list[dict]) -> Rows:
     """Apply an append-only edit log to raw track rows (see ``cv/edits.py``).
 
-    Returns rows with a string ``track_id`` instead of ``track_no``; deleted tracks are
-    dropped. An undone edit is simply absent from the list. ``rows`` may already be
-    renumbered (replaying the log twice changes nothing).
+    Returns rows with a string ``track_id`` as well; deleted tracks are dropped. An undone
+    edit is simply absent from the list. ``rows`` may already be renumbered (replaying the
+    log twice changes nothing).
     DE: Das append-only Edit-Log auf die Track-Zeilen anwenden; gelöschte Tracks fallen weg.
     """
     state = replay(edits)
-    out: list[dict] = []
-    for row in state.renumber([dict(row) for row in rows]):
-        track_no = row.pop("track_no")
-        row.pop("raw_no")
-        if not state.hidden.get(track_no):
-            out.append({**row, "track_id": str(track_no)})
-    return out
+    rows = Rows.of(rows)
+    if not len(rows):
+        return rows
+    rows = state.renumbered(rows)
+    deleted = [no for no, hidden in state.hidden.items() if hidden]
+    rows = rows.take(~np.isin(rows.column("track_no"), deleted))
+    nos, index = np.unique(rows.column("track_no"), return_inverse=True)
+    names = np.array([str(no) for no in nos.tolist()], dtype=object)
+    return rows.with_columns(track_id=names[index] if len(names) else np.empty(0, dtype=object))
 
 
 def _visible_in_polygon(x_m: float, y_m: float, polygon: np.ndarray) -> bool:
@@ -187,14 +202,25 @@ def _smooth_window(fps: float, n_samples: int) -> int:
     return max(SMOOTH_POLYORDER + 1, window)
 
 
+def _visible_points(xs: np.ndarray, ys: np.ndarray, polygon: np.ndarray) -> np.ndarray:
+    """``_visible_in_polygon`` for many points (DE: für viele Punkte)."""
+    if len(polygon) < 3:
+        return np.zeros(len(xs), dtype=bool)
+    contour = polygon.astype(np.float32)
+    test = cv2.pointPolygonTest
+    points = zip(xs.tolist(), ys.tolist(), strict=True)
+    return np.array([test(contour, point, False) >= 0 for point in points], dtype=bool)
+
+
 def compute_positions(
-    rows: list[dict],
+    rows: Rows | list[dict],
     *,
     homography: np.ndarray,
     visible_polygon: np.ndarray,
     fps: float,
     camera_motion_segments: list | None = None,
-) -> list[dict]:
+    progress_callback: Callable[[int, int], None] | None = None,
+) -> Rows:
     """Full position pass (SPEC §5.7): project → interpolate → smooth → speed → visible.
 
     ``rows`` must already carry a ``track_id``. Gaps ≤ 0.5 s are filled linearly and marked
@@ -202,105 +228,47 @@ def compute_positions(
     ``speed_mps`` (stats exclude it).
     DE: Voller Positionslauf (SPEC §5.7).
     """
-    by_track: dict[str, list[dict]] = defaultdict(list)
-    for row in rows:
-        by_track[row["track_id"]].append(row)
-
+    rows = Rows.of(rows)
     max_gap_frames = max(1, int(round(INTERPOLATE_GAP_S * fps)))
-    positions: list[dict] = []
-
-    for track_id, track_rows in by_track.items():
-        track_rows = sorted(track_rows, key=lambda r: int(r["frame_idx"]))
-        # Build the sample series with interpolation of short gaps.
-        series: list[dict] = []
-        for a, b in zip(track_rows, track_rows[1:], strict=False):
-            if not series:
-                series.append(a)
-            fa, fb = int(a["frame_idx"]), int(b["frame_idx"])
-            if fb - fa > max_gap_frames:
-                series.append(None)  # break marker
-                series.append(b)
-            else:
-                series.append(b)
-        if not series:
-            series = list(track_rows)
-
-        # Split into contiguous segments on break markers and process each.
-        segments: list[list[dict]] = []
-        current: list[dict] = []
-        for item in series:
-            if item is None:
-                if current:
-                    segments.append(current)
-                current = []
-            else:
-                current.append(item)
-        if current:
-            segments.append(current)
-
-        for segment in segments:
-            frame_idxs = [int(r["frame_idx"]) for r in segment]
-            xs, ys = foot_points(segment, homography)
-
-            # Interpolate missing frames within each segment.
-            full_x: list[float] = [float(xs[0])]
-            full_y: list[float] = [float(ys[0])]
-            full_frame: list[int] = [frame_idxs[0]]
-            full_interp: list[bool] = [False]
-            for i in range(len(segment) - 1):
-                fa, fb = frame_idxs[i], frame_idxs[i + 1]
-                for f in range(fa + 1, fb + 1):
-                    if f == fb:
-                        full_x.append(float(xs[i + 1]))
-                        full_y.append(float(ys[i + 1]))
-                        full_frame.append(fb)
-                        full_interp.append(False)
-                    else:
-                        frac = (f - fa) / (fb - fa)
-                        full_x.append(float(xs[i]) + frac * (float(xs[i + 1]) - float(xs[i])))
-                        full_y.append(float(ys[i]) + frac * (float(ys[i + 1]) - float(ys[i])))
-                        full_frame.append(f)
-                        full_interp.append(True)
-
-            if len(full_x) >= SMOOTH_POLYORDER + 1:
-                window = _smooth_window(fps, len(full_x))
-                smooth_x = savgol_filter(np.asarray(full_x), window, SMOOTH_POLYORDER)
-                smooth_y = savgol_filter(np.asarray(full_y), window, SMOOTH_POLYORDER)
-            else:
-                smooth_x = np.asarray(full_x)
-                smooth_y = np.asarray(full_y)
-
-            for i in range(len(full_frame)):
-                if i < len(full_frame) - 1:
-                    dt = (full_frame[i + 1] - full_frame[i]) / fps
-                    speed = (
-                        np.hypot(smooth_x[i + 1] - smooth_x[i], smooth_y[i + 1] - smooth_y[i]) / dt
-                        if dt > 0
-                        else 0.0
-                    )
-                else:
-                    speed = 0.0
-                x_m, y_m = float(smooth_x[i]), float(smooth_y[i])
-                visible = _visible_in_polygon(x_m, y_m, visible_polygon)
-                if camera_motion_segments and visible:
-                    for segment_frame in camera_motion_segments:
-                        if segment_frame.frame_start <= full_frame[i] <= segment_frame.frame_end:
-                            visible = False
-                            break
-                positions.append(
+    parts: list[Rows] = []
+    tracks = rows.groups("track_id")
+    for done, (track_id, track_rows) in enumerate(tracks.items()):
+        if progress_callback is not None:
+            progress_callback(done, len(tracks))
+        track_rows = track_rows.sorted_by("frame_idx")
+        frames = track_rows.column("frame_idx").astype(np.int64)
+        xs, ys = foot_points(track_rows, homography)
+        breaks = np.flatnonzero(np.diff(frames) > max_gap_frames) + 1
+        for seen in np.split(np.arange(len(frames)), breaks):
+            # Interpolate missing frames within each unbroken stretch.
+            # DE: Fehlende Frames innerhalb jedes lückenlosen Abschnitts interpolieren.
+            full = np.arange(frames[seen[0]], frames[seen[-1]] + 1)
+            x_m = np.interp(full, frames[seen], xs[seen])
+            y_m = np.interp(full, frames[seen], ys[seen])
+            if len(full) >= SMOOTH_POLYORDER + 1:
+                window = _smooth_window(fps, len(full))
+                x_m = savgol_filter(x_m, window, SMOOTH_POLYORDER)
+                y_m = savgol_filter(y_m, window, SMOOTH_POLYORDER)
+            speed = np.append(np.hypot(np.diff(x_m), np.diff(y_m)) * fps, 0.0)
+            visible = _visible_points(x_m, y_m, visible_polygon)
+            for segment in camera_motion_segments or []:
+                visible &= ~((full >= segment.frame_start) & (full <= segment.frame_end))
+            parts.append(
+                Rows(
                     {
-                        "frame_idx": full_frame[i],
-                        "t_s": full_frame[i] / fps,
-                        "track_id": track_id,
+                        "frame_idx": full,
+                        "t_s": full / fps,
+                        "track_id": np.full(len(full), track_id, dtype=object),
                         "x_m": x_m,
                         "y_m": y_m,
                         "speed_mps": speed,
                         "visible": visible,
-                        "interpolated": full_interp[i],
-                        "estimated": False,
+                        "interpolated": ~np.isin(full, frames[seen]),
+                        "estimated": np.zeros(len(full), dtype=bool),
                     }
                 )
-    return positions
+            )
+    return Rows.concat(parts, POSITIONS_SCHEMA.names)
 
 
 def _end_velocity(rows: list[dict], fps: float, *, at_end: bool) -> np.ndarray:
@@ -328,7 +296,7 @@ def _end_velocity(rows: list[dict], fps: float, *, at_end: bool) -> np.ndarray:
 
 
 def fill_identity_gaps(
-    positions: list[dict],
+    positions: Rows | list[dict],
     group_of: dict[str, str],
     *,
     fps: float,
@@ -348,28 +316,30 @@ def fill_identity_gaps(
     Hermite-Kurve hält Tempo und Richtung an beiden Enden (konstante Geschwindigkeit, die
     zum Wiederfund-Punkt biegt), begrenzt auf den Spielbereich. Liefert nur neue Zeilen.
     """
-    by_group: dict[str, list[dict]] = defaultdict(list)
-    for row in positions:
-        by_group[group_of.get(row["track_id"], f"track:{row['track_id']}")].append(row)
+    positions = Rows.of(positions)
+    if not len(positions):
+        return []
+    group_rows: dict[str, list[np.ndarray]] = defaultdict(list)
+    for track_id, numbers in (
+        positions.with_columns(row_no=np.arange(len(positions))).groups("track_id").items()
+    ):
+        group_rows[group_of.get(track_id, f"track:{track_id}")].append(numbers.column("row_no"))
 
     max_gap_frames = int(round(max_gap_s * fps))
     out: list[dict] = []
-    for rows in by_group.values():
-        rows.sort(key=lambda r: int(r["frame_idx"]))
+    for numbers in group_rows.values():
+        rows = positions.take(np.sort(np.concatenate(numbers))).sorted_by("frame_idx")
         # One sample per frame (tracks of one slot may overlap briefly).
         # DE: Ein Sample pro Frame (Tracks eines Slots können sich kurz überlappen).
-        unique: list[dict] = []
-        for row in rows:
-            if unique and int(unique[-1]["frame_idx"]) == int(row["frame_idx"]):
-                continue
-            unique.append(row)
-        for k in range(len(unique) - 1):
-            a, b = unique[k], unique[k + 1]
+        unique = rows.take(np.unique(rows.column("frame_idx"), return_index=True)[1])
+        step = np.diff(unique.column("frame_idx").astype(np.int64))
+        for k in np.flatnonzero((step > 1) & (step - 1 <= max_gap_frames)).tolist():
+            around = list(unique[max(0, k - 60) : k + 61])
+            split = min(k, 60)
+            a, b = around[split], around[split + 1]
             fa, fb = int(a["frame_idx"]), int(b["frame_idx"])
-            if fb - fa <= 1 or fb - fa - 1 > max_gap_frames:
-                continue
-            before = [r for r in unique[max(0, k - 60) : k + 1] if r["track_id"] == a["track_id"]]
-            after = [r for r in unique[k + 1 : k + 61] if r["track_id"] == b["track_id"]]
+            before = [r for r in around[: split + 1] if r["track_id"] == a["track_id"]]
+            after = [r for r in around[split + 1 :] if r["track_id"] == b["track_id"]]
             p0 = np.array([float(a["x_m"]), float(a["y_m"])])
             p1 = np.array([float(b["x_m"]), float(b["y_m"])])
             v0 = _end_velocity(before, fps, at_end=True)
@@ -407,7 +377,9 @@ def fill_identity_gaps(
     return out
 
 
-def estimated_boxes(estimates: list[dict], rows: list[dict], homography: np.ndarray) -> list[dict]:
+def estimated_boxes(
+    estimates: list[dict], rows: Rows | list[dict], homography: np.ndarray
+) -> list[dict]:
     """Pixel boxes for estimated positions: the last seen box and pose, moved along.
 
     The pose of a hidden player cannot be known, so the last detected box and keypoints
@@ -420,12 +392,11 @@ def estimated_boxes(estimates: list[dict], rows: list[dict], homography: np.ndar
     if not estimates:
         return []
     inverse = np.linalg.inv(homography)
-    by_track: dict[str, list[dict]] = defaultdict(list)
-    for row in rows:
-        by_track[row["track_id"]].append(row)
-    for track_rows in by_track.values():
-        track_rows.sort(key=lambda r: int(r["frame_idx"]))
-    frames_of = {tid: [int(r["frame_idx"]) for r in tr] for tid, tr in by_track.items()}
+    by_track = {
+        track_id: track_rows.sorted_by("frame_idx")
+        for track_id, track_rows in Rows.of(rows).groups("track_id").items()
+    }
+    frames_of = {tid: track_rows.column("frame_idx") for tid, track_rows in by_track.items()}
 
     def metre_px(x_m: float, y_m: float) -> float:
         pts = project_points(inverse, [[x_m - 0.5, y_m], [x_m + 0.5, y_m]])
@@ -434,7 +405,7 @@ def estimated_boxes(estimates: list[dict], rows: list[dict], homography: np.ndar
     out: list[dict] = []
     for est in estimates:
         track_rows = by_track.get(est["track_id"])
-        if not track_rows:
+        if track_rows is None:
             continue
         idx = int(np.searchsorted(frames_of[est["track_id"]], int(est["frame_idx"]))) - 1
         base = track_rows[max(idx, 0)]
@@ -455,7 +426,7 @@ def estimated_boxes(estimates: list[dict], rows: list[dict], homography: np.ndar
             arr = np.asarray(base["kp"], dtype=np.float32).reshape(-1, 3).copy()
             for i in range(len(arr)):
                 arr[i, 0], arr[i, 1] = move(float(arr[i, 0]), float(arr[i, 1]))
-            kp = arr.reshape(-1).tolist()
+            kp = arr.reshape(-1)
         out.append(
             {
                 "frame_idx": int(est["frame_idx"]),
@@ -490,7 +461,8 @@ def write_estimated_boxes(boxes: list[dict], path) -> None:
 
     DE: ``estimated_boxes.parquet`` schreiben (abgeleitet, jeder Lauf schreibt neu).
     """
-    pq.write_table(pa.Table.from_pylist(boxes, schema=ESTIMATED_BOXES_SCHEMA), path)
+    boxes = sorted(boxes, key=lambda box: box["frame_idx"])
+    write_parquet(pa.Table.from_pylist(boxes, schema=ESTIMATED_BOXES_SCHEMA), path)
 
 
 def read_estimated_boxes(path, *, from_s: float, to_s: float) -> list[dict]:
@@ -514,12 +486,25 @@ def merge_estimated(rows: list[dict], estimated: list[dict]) -> list[dict]:
     return rows + extra
 
 
-def write_positions(positions: list[dict], path) -> None:
-    """Write positions to ``positions.parquet`` (SPEC §4.3)."""
-    for position in positions:
-        position.setdefault("estimated", False)
-    table = pa.Table.from_pylist(positions, schema=POSITIONS_SCHEMA)
-    pq.write_table(table, path)
+def write_positions(positions: Rows | list[dict], path) -> None:
+    """Write positions to ``positions.parquet`` (SPEC §4.3), in frame order.
+
+    The minimap reads a few seconds at a time; sorted, it only touches that part of the file.
+    DE: In Frame-Reihenfolge: die Minimap liest wenige Sekunden und berührt nur diesen Teil.
+    """
+    rows = Rows.of(positions)
+    columns = {}
+    if len(rows):
+        rows = rows.sorted_by("frame_idx")
+        columns = {name: rows.column(name) for name in POSITIONS_SCHEMA.names if name in rows}
+        columns.setdefault("estimated", np.zeros(len(rows), dtype=bool))
+    table = pa.table(
+        {
+            field.name: pa.array(columns.get(field.name, []), field.type, from_pandas=True)
+            for field in POSITIONS_SCHEMA
+        }
+    )
+    write_parquet(table, path)
 
 
 def _lerp_keypoints(kp_a, kp_b, frac: float) -> list[float] | None:

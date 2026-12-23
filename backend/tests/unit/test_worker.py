@@ -642,19 +642,23 @@ def test_detect_adds_far_half_crop_when_calibrated(factory, tmp_path, monkeypatc
     session.close()
 
 
-def test_postprocess_uses_clicked_players_and_bridges_gaps(factory, tmp_path, sample_video) -> None:
+def test_postprocess_uses_clicked_players_and_bridges_gaps(
+    factory, tmp_path, sample_video, monkeypatch
+) -> None:
     # A player clicked with number 7 on frame 0 is lost for 1 s and found again by a new
     # raw track: both tracks become one slot numbered 7, and the gap gets estimated
     # positions (flagged) and moved boxes for the overlay.
     # DE: Ein mit Nummer 7 angeklickter Spieler geht 1 s verloren und wird von einem
     # neuen Roh-Track wiedergefunden: ein Slot mit Nummer 7, Lücke geschätzt (markiert).
     import shutil
+    import sqlite3
 
     import pyarrow as pa
     import pyarrow.parquet as pq
 
     from volleytrack.core.storage import LocalStorage
     from volleytrack.db.models import Calibration, Event, Player, PlayerAnchor, Team, Track
+    from volleytrack.worker import processor as processor_module
     from volleytrack.worker.processor import LocalGPUProcessor
 
     storage = LocalStorage(tmp_path / "storage")
@@ -720,8 +724,23 @@ def test_postprocess_uses_clicked_players_and_bridges_gaps(factory, tmp_path, sa
     rows.sort(key=lambda r: (r["frame_idx"], r["track_no"]))
     pq.write_table(pa.Table.from_pylist(rows), base / "tracks_raw.parquet")
 
+    # While a slow step computes, the API must still be able to write.
+    # DE: Während ein langsamer Schritt rechnet, muss die API weiter schreiben können.
+    writable: list[str] = []
+    for name in ("fill_identity_gaps", "estimated_boxes", "sample_jersey_colors"):
+
+        def checked(*args, _name=name, _real=getattr(processor_module, name), **kwargs):
+            other = sqlite3.connect(tmp_path / "w.db", timeout=0)
+            other.execute("BEGIN IMMEDIATE")
+            other.close()
+            writable.append(_name)
+            return _real(*args, **kwargs)
+
+        monkeypatch.setattr(processor_module, name, checked)
+
     LocalGPUProcessor(storage).process(session, job)
     session.close()
+    assert len(writable) == 3
 
     session = factory()
     assert session.get(Job, job.id).status == "done", session.get(Job, job.id).error

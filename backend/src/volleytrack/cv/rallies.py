@@ -14,6 +14,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from volleytrack.cv.rows import Rows
+
 
 @dataclass
 class Rally:
@@ -23,7 +25,7 @@ class Rally:
 
 
 def activity_signal(
-    positions: list[dict], *, fps: float, smooth_s: float = 1.0
+    positions: Rows | list[dict], *, fps: float, smooth_s: float = 1.0
 ) -> dict[int, float]:
     """Median speed of visible players on the court per frame, smoothed over ``smooth_s``.
 
@@ -32,38 +34,41 @@ def activity_signal(
     DE: Median-Geschwindigkeit der sichtbaren Spieler auf dem Feld (± 1 m); Personen
     daneben (Trainer, Auswechsler) würden den Median gegen null ziehen.
     """
-    by_frame: dict[int, list[float]] = defaultdict(list)
-    for position in positions:
-        if position["visible"] and _on_court(position):
-            by_frame[int(position["frame_idx"])].append(float(position["speed_mps"]))
-
-    if not by_frame:
+    rows = Rows.of(positions)
+    if not len(rows):
         return {}
-    frames = sorted(by_frame)
+    rows = rows.take(rows.column("visible").astype(bool) & _on_court(rows))
+    if not len(rows):
+        return {}
+    at, speeds = rows.column("frame_idx"), rows.column("speed_mps")
+    order = np.lexsort((speeds, at))
+    speeds = speeds[order]
+    frames, first, count = np.unique(at[order], return_index=True, return_counts=True)
+    medians = (speeds[first + (count - 1) // 2] + speeds[first + count // 2]) / 2.0
     # Averaged over real time and only over frames that have a value: a gap (nobody
     # visible, camera moved) or the start of the video does not pull the activity down.
     # DE: Über echte Zeit und nur über Frames mit Wert gemittelt: eine Lücke oder der
     # Videoanfang drückt die Aktivität nicht.
-    index = np.asarray(frames) - frames[0]
+    index = frames - frames[0]
     dense = np.zeros(index[-1] + 1)
     present = np.zeros(index[-1] + 1)
-    dense[index] = [float(np.median(by_frame[f])) for f in frames]
+    dense[index] = medians
     present[index] = 1.0
     kernel = np.ones(max(1, int(round(smooth_s * fps))))
     offset = (len(kernel) - 1) // 2
     total, count = (np.convolve(v, kernel)[offset : offset + len(v)] for v in (dense, present))
-    return dict(zip(frames, (total[index] / count[index]).tolist(), strict=True))
+    return dict(zip(frames.tolist(), (total[index] / count[index]).tolist(), strict=True))
 
 
 ACTIVITY_COURT_MARGIN_M = 1.0
 
 
-def _on_court(position: dict) -> bool:
-    x, y = position.get("x_m"), position.get("y_m")
-    if x is None or y is None:
-        return True  # older callers without coordinates
+def _on_court(rows: Rows) -> np.ndarray:
+    if "x_m" not in rows or "y_m" not in rows:
+        return np.ones(len(rows), dtype=bool)  # older callers without coordinates
+    x, y = rows.column("x_m"), rows.column("y_m")
     m = ACTIVITY_COURT_MARGIN_M
-    return -m <= float(x) <= 9.0 + m and -m <= float(y) <= 18.0 + m
+    return (x >= -m) & (x <= 9.0 + m) & (y >= -m) & (y <= 18.0 + m)
 
 
 def detect_rallies(
@@ -157,7 +162,7 @@ def base_track_no(track_id: str) -> int | None:
 
 def serving_teams(
     rallies: list[tuple[int, int]],
-    positions: list[dict],
+    positions: Rows | list[dict],
     track_teams: dict[str, str],
     *,
     fps: float,
@@ -173,9 +178,10 @@ def serving_teams(
     """
     window = max(1, int(round(window_s * fps)))
     behind: dict[int, list[str]] = defaultdict(list)
-    for position in positions:
-        y_m = float(position["y_m"])
-        if y_m < 0.0 or y_m > court_length_m:
+    rows = Rows.of(positions)
+    if len(rows):
+        y_m = rows.column("y_m")
+        for position in rows.take((y_m < 0.0) | (y_m > court_length_m)):
             behind[int(position["frame_idx"])].append(str(position["track_id"]))
 
     result: list[str | None] = []

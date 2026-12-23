@@ -61,9 +61,15 @@ def upload_video(
     ext = Path(filename).suffix
     key = f"{storage_dir}/original{ext}"
 
-    with storage.open(key, "wb") as out:
-        while chunk := fileobj.read(1024 * 1024):
-            out.write(chunk)
+    try:
+        with storage.open(key, "wb") as out:
+            while chunk := fileobj.read(1024 * 1024):
+                out.write(chunk)
+    except BaseException:
+        # Disk full or the server stopped: leave no orphaned gigabytes behind.
+        # DE: Platte voll oder Server gestoppt: keine verwaisten Gigabytes zurücklassen.
+        storage.delete_tree(storage_dir)
+        raise
 
     size_bytes = storage.path_for(key).stat().st_size
     metadata: dict = {}

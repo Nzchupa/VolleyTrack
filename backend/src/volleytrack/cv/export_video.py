@@ -14,9 +14,11 @@ from __future__ import annotations
 import functools
 import logging
 import subprocess
+import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Protocol
 
 import cv2
 import numpy as np
@@ -58,6 +60,9 @@ BALL_COLOR = "#FACC15"
 # Frames of trail behind the ball, as in the player (~0.3 s at 30 fps).
 # DE: Frames Spur hinter dem Ball, wie im Player.
 BALL_TRAIL_FRAMES = 10
+
+
+MISSING_FRAMES_OK = 5
 
 
 class ExportCancelled(Exception):
@@ -212,7 +217,7 @@ def _ffmpeg_cmd(
     encoder: str,
     audio_src: Path | None,
     start_s: float,
-    duration_s: float | None,
+    duration_s: float,
     extra: list[str],
 ) -> list[str]:
     cmd = [
@@ -233,17 +238,27 @@ def _ffmpeg_cmd(
         "-",
     ]
     if audio_src is not None:
-        cmd += ["-ss", f"{start_s:.3f}"]
-        if duration_s is not None:
-            cmd += ["-t", f"{duration_s:.3f}"]
-        cmd += ["-i", str(audio_src), "-map", "0:v:0", "-map", "1:a:0?"]
+        cmd += ["-ss", f"{start_s:.3f}", "-t", f"{duration_s:.3f}", "-i", str(audio_src)]
+        # Silence after the sound ends: a short sound track must not cut the video.
+        # DE: Stille nach dem Tonende: eine kurze Tonspur darf das Video nicht kürzen.
+        cmd += ["-map", "0:v:0", "-map", "1:a:0?", "-af", "apad"]
         cmd += ["-c:a", "aac", "-b:a", "128k"]
     cmd += _encoder_args(encoder)
-    cmd += ["-pix_fmt", "yuv420p", "-movflags", "+faststart", "-shortest", *extra, str(dst)]
+    cmd += ["-pix_fmt", "yuv420p", "-movflags", "+faststart"]
+    cmd += ["-t", f"{duration_s:.3f}", *extra, str(dst)]
     return cmd
 
 
-def held_at[T](by_frame: dict[int, list[T]], frame_idx: int) -> list[T]:
+class ByFrame[T](Protocol):
+    """Items per frame: a dict, or something that loads them as the render goes on.
+
+    DE: Einträge je Frame: ein Dict oder etwas, das sie beim Rendern nachlädt.
+    """
+
+    def get(self, frame: int, /) -> list[T] | None: ...
+
+
+def held_at[T](by_frame: ByFrame[T], frame_idx: int) -> list[T]:
     """Items shown on ``frame_idx``, holding the last frame for up to ``HOLD_FRAMES``."""
     for back in range(HOLD_FRAMES + 1):
         boxes = by_frame.get(frame_idx - back)
@@ -446,10 +461,10 @@ def render_export(
     src: Path,
     dst: Path,
     *,
-    boxes_by_frame: dict[int, list[OverlayBox]],
+    boxes_by_frame: ByFrame[OverlayBox],
     styles: dict[int, TrackStyle],
     options: ExportOptions,
-    dots_by_frame: dict[int, list[MapDot]] | None = None,
+    dots_by_frame: ByFrame[MapDot] | None = None,
     ball_by_frame: dict[int, BallPoint] | None = None,
     audio_src: Path | None = None,
     encoder: str | None = None,
@@ -500,7 +515,10 @@ def render_export(
         # One seek to the start of the range, then strictly sequential reads.
         # DE: Ein einziger Sprung an den Anfang, danach nur sequenziell lesen.
         cap.set(cv2.CAP_PROP_POS_FRAMES, options.frame_start)
-    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+    # Messages go to a file: a pipe nobody empties fills up and ffmpeg waits forever.
+    # DE: Meldungen in eine Datei: eine volle Pipe hielte ffmpeg für immer an.
+    log = tempfile.TemporaryFile()  # noqa: SIM115 - closed below, with the video
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=log)
     assert proc.stdin is not None
     done = 0
     try:
@@ -535,8 +553,9 @@ def render_export(
             proc.stdin.close()
         except BrokenPipeError:
             pass
-        stderr = proc.stderr.read().decode(errors="replace") if proc.stderr else ""
         code = proc.wait()
+        log.seek(0)
+        stderr = log.read().decode(errors="replace")
     except BaseException:
         proc.kill()
         proc.wait()
@@ -544,6 +563,7 @@ def render_export(
         raise
     finally:
         cap.release()
+        log.close()
     if code != 0:
         dst.unlink(missing_ok=True)
         if chosen == "h264_nvenc" and encoder is None:
@@ -566,4 +586,9 @@ def render_export(
     if done == 0:
         dst.unlink(missing_ok=True)
         raise ValueError("no frames decoded in the selected range")
+    # Containers may announce a few frames too many; more missing means a cut-off video.
+    # DE: Container melden evtl. ein paar Frames zu viel; mehr fehlende = gekürztes Video.
+    if total - done > max(MISSING_FRAMES_OK, 0.001 * total):
+        dst.unlink(missing_ok=True)
+        raise RuntimeError(f"the video could only be read up to frame {done} of {total}")
     return ExportResult(frames=done, encoder=chosen, width=out_w, height=out_h)
