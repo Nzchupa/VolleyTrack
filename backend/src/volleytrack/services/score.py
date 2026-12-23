@@ -15,7 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from volleytrack.core.storage import Storage
-from volleytrack.db.models import Lineup, Rally, User
+from volleytrack.db.models import Lineup, Rally, User, Video
 from volleytrack.db.repositories import events as events_repo
 from volleytrack.db.repositories import videos as videos_repo
 from volleytrack.services import rallies as rallies_service
@@ -62,6 +62,9 @@ class RallyScore:
     # Rotations since set start per team (0–5); 0 = starting lineup.
     # DE: Rotationen seit Satzbeginn je Team (0–5); 0 = Startaufstellung.
     rotation: tuple[int, int]
+    # The same while this rally was played (``rotation`` includes its side-out).
+    # DE: Dasselbe während des Ballwechsels (``rotation`` enthält schon dessen Side-out).
+    rotation_before: tuple[int, int]
     set_ended: bool
     set_winner_team_id: str | None = None
 
@@ -143,7 +146,12 @@ def compute_score(rallies: list[RallyInput], team_a_id: str, team_b_id: str) -> 
     for rally in rallies:
         forced = rally.set_start is True or (rally.lineup_set_start and rally.set_start is None)
         new_set = forced or (set_over and rally.set_start is not False)
-        if new_set and not (set_no > 0 and points == (0, 0) and not set_over):
+        # A lineup entered after rallies without a point (warm-up) starts no second set, but
+        # the owner's own mark does, also when no points are entered at all.
+        # DE: Eine Aufstellung nach Ballwechseln ohne Punkt (Einspielen) beginnt keinen
+        # zweiten Satz, die Markierung des Besitzers schon, auch ganz ohne Punkte.
+        empty = set_no > 0 and points == (0, 0) and not set_over
+        if new_set and (rally.set_start is True or not empty):
             close_set(finished=set_over)
             set_no += 1
             points = (0, 0)
@@ -171,6 +179,7 @@ def compute_score(rallies: list[RallyInput], team_a_id: str, team_b_id: str) -> 
             server, server_source = None, None
 
         before = points
+        rotation_before = (rotation[0], rotation[1])
         sets_before = (sets[0], sets[1])
         winner = rally.point_team_id if rally.point_team_id in teams else None
         set_winner: str | None = None
@@ -200,6 +209,7 @@ def compute_score(rallies: list[RallyInput], team_a_id: str, team_b_id: str) -> 
                 serving_team_id=server,
                 serving_source=server_source,
                 rotation=(rotation[0], rotation[1]),
+                rotation_before=rotation_before,
                 set_ended=ended,
                 set_winner_team_id=set_winner,
             )
@@ -220,6 +230,125 @@ def zone_one_number(lineup_zones: dict, rotation: int) -> int | None:
     return int(number) if number is not None else None
 
 
+def rotated_zones(zones: dict, rotation: int) -> dict[str, int | None]:
+    """Who stands in each zone after ``rotation`` rotations from the lineup ``zones``.
+
+    DE: Wer nach ``rotation`` Rotationen ab der Aufstellung ``zones`` in welcher Zone steht.
+    """
+    return {str(zone): zone_one_number(zones, rotation + zone - 1) for zone in range(1, 7)}
+
+
+# Zones entered for a team and the rotation it was in at that moment.
+# DE: Eingegebene Zonen eines Teams und seine Rotation in diesem Moment.
+KnownLineup = tuple[dict, int]
+
+ROTATION_COUNTS = ("serve_won", "serve_lost", "receive_won", "receive_lost", "won", "lost")
+
+
+def rotation_table(
+    rallies: list[RallyInput],
+    states: list[RallyScore],
+    lineups: list[tuple[KnownLineup | None, KnownLineup | None]],
+    teams: tuple[str, str],
+) -> list[dict]:
+    """Points won and lost by each team in each of its six rotations, per set (SPEC §5.9).
+
+    ``lineups`` holds, per rally, the lineup known for team A and B in that set. ``total``
+    adds the sets up by the player in zone 1, since rotation 0 is another formation in
+    every set; it is None unless the lineup of every set is known. ``missing_points`` counts
+    rallies without a winner that have others after them in the set: a side-out may be
+    missing there, so later rotations can be off. ``unknown_serve``: nobody knows who served
+    first, with the same effect.
+    DE: Gewonnene und verlorene Punkte je Team und Rotation, pro Satz. ``total`` summiert die
+    Sätze nach dem Spieler in Zone 1 (Rotation 0 ist in jedem Satz eine andere Formation),
+    None ohne Aufstellung in jedem Satz. ``missing_points``/``unknown_serve``: ein Side-out
+    kann fehlen, spätere Rotationen können verschoben sein.
+    """
+    by_set: dict[int, list[int]] = {}
+    for i, state in enumerate(states):
+        by_set.setdefault(state.set_no, []).append(i)
+
+    tables = []
+    for idx, team_id in enumerate(teams):
+        sets = []
+        for set_no, members in by_set.items():
+            scored = [i for i in members if rallies[i].point_team_id in teams]
+            known = next((lineups[i][idx] for i in reversed(members) if lineups[i][idx]), None)
+            rows = [
+                {
+                    "rotation": rotation,
+                    "zones": rotated_zones(known[0], rotation - known[1]) if known else None,
+                    **dict.fromkeys(ROTATION_COUNTS, 0),
+                }
+                for rotation in range(6)
+            ]
+            for i in scored:
+                row = rows[states[i].rotation_before[idx]]
+                result = "won" if rallies[i].point_team_id == team_id else "lost"
+                row[result] += 1
+                server = states[i].serving_team_id
+                if server is not None:
+                    row[f"{'serve' if server == team_id else 'receive'}_{result}"] += 1
+            sets.append(
+                {
+                    "set_no": set_no,
+                    "missing_points": sum(i < scored[-1] for i in members if i not in scored)
+                    if scored
+                    else 0,
+                    "unknown_serve": bool(scored) and states[scored[0]].serving_team_id is None,
+                    "rows": rows,
+                }
+            )
+        tables.append({"team_id": team_id, "sets": sets, "total": _total_rows(sets)})
+    return tables
+
+
+def _total_rows(sets: list[dict]) -> list[dict] | None:
+    played = [row for s in sets for row in s["rows"] if row["won"] + row["lost"]]
+    if not played or any(not row["zones"] or row["zones"]["1"] is None for row in played):
+        return None
+    total: dict[int, dict] = {}
+    for row in played:
+        into = total.setdefault(
+            row["zones"]["1"], {"zones": row["zones"], **dict.fromkeys(ROTATION_COUNTS, 0)}
+        )
+        for name in ROTATION_COUNTS:
+            into[name] += row[name]
+    return list(total.values())
+
+
+def _known_lineups(
+    ordered: list[tuple[Rally, Video]],
+    states: list[RallyScore],
+    lineups: dict[str, list[Lineup]],
+    teams: tuple[str, str],
+) -> list[tuple[KnownLineup | None, KnownLineup | None]]:
+    """Per rally, the lineup of each team in that set and its rotation when it was entered.
+
+    A lineup holds until the set ends, also in the next video file; the next set starts
+    from a new one, so it stays unknown until the owner enters it.
+    DE: Je Ballwechsel die Aufstellung beider Teams in diesem Satz und ihre Rotation bei der
+    Eingabe. Sie gilt bis zum Satzende, auch in der nächsten Videodatei; der nächste Satz
+    beginnt mit einer neuen.
+    """
+    out = []
+    known: list[KnownLineup | None] = [None, None]
+    set_no, video_id, previous_start = None, None, -1
+    for (rally, video), state in zip(ordered, states, strict=True):
+        if state.set_no != set_no:
+            known, set_no = [None, None], state.set_no
+        if video.id != video_id:
+            video_id, previous_start = video.id, -1
+        for lineup in lineups[video.id]:
+            entered = previous_start < lineup.from_frame <= rally.frame_start
+            if entered and lineup.zones and lineup.team_id in teams:
+                idx = teams.index(lineup.team_id)
+                known[idx] = (lineup.zones, state.rotation_before[idx])
+        previous_start = rally.frame_start
+        out.append((known[0], known[1]))
+    return out
+
+
 def event_score(
     db: Session, user: User, event_id: str, storage: Storage | None = None
 ) -> dict | None:
@@ -238,6 +367,7 @@ def event_score(
         "rallies": [],
         "sets": [],
         "sets_won": [0, 0],
+        "rotations": [],
     }
     if not videos:
         return base
@@ -265,7 +395,7 @@ def event_score(
         for video in videos:
             hints.update(rallies_service.ball_hints(db, user, storage, video.id))
 
-    ordered: list[tuple[Rally, object]] = []
+    ordered: list[tuple[Rally, Video]] = []
     inputs: list[RallyInput] = []
     for video in videos:
         # A lineup saved "from now" (from_frame > 0) marks a set start for the next rally.
@@ -298,14 +428,20 @@ def event_score(
 
     score = compute_score(inputs, event.team_a_id, event.team_b_id)
     teams = (event.team_a_id, event.team_b_id)
+    known = _known_lineups(ordered, score.rallies, lineups, teams)
     rallies_out = []
-    for (rally, video), state in zip(ordered, score.rallies, strict=True):
+    for (rally, video), state, current in zip(ordered, score.rallies, known, strict=True):
         server_number = None
-        if state.serving_team_id is not None:
+        server = teams.index(state.serving_team_id) if state.serving_team_id else None
+        if server is not None and current[server]:
+            zones, since = current[server]
+            server_number = zone_one_number(zones, state.rotation_before[server] - since)
+        elif server is not None:
+            # No lineup entered for this set: assume the last one starts again.
+            # DE: Keine Aufstellung für diesen Satz: annehmen, die letzte beginnt erneut.
             team_lineup = _lineup_at(lineups[video.id], state.serving_team_id, rally.frame_start)
             if team_lineup is not None:
-                rot = state.rotation[teams.index(state.serving_team_id)]
-                server_number = zone_one_number(team_lineup.zones, rot)
+                server_number = zone_one_number(team_lineup.zones, state.rotation[server])
         rallies_out.append(
             {
                 **_rally_base(rally, video, hints),
@@ -333,6 +469,7 @@ def event_score(
         for s in score.sets
     ]
     base["sets_won"] = list(score.sets_won)
+    base["rotations"] = rotation_table(inputs, score.rallies, known, teams)
     return base
 
 

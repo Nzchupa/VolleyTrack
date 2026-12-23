@@ -27,7 +27,7 @@ SOURCES = {"manual": "вручну", "auto": "автоматично"}
 
 
 def export_event_xlsx(db: Session, user: User, storage: Storage, event_id: str) -> bytes | None:
-    """Build the 5-sheet workbook for an event and return its bytes."""
+    """Build the workbook for an event and return its bytes."""
     from volleytrack.db.repositories import events as events_repo
 
     event = events_repo.get_event(db, user.id, event_id)
@@ -67,6 +67,7 @@ def export_event_xlsx(db: Session, user: User, storage: Storage, event_id: str) 
         "команда",
         "номер",
         "у кадрі, хв",
+        "з них оцінено, %",
         "дистанція, м",
         "м за хвилину",
         "середня, км/год",
@@ -90,6 +91,7 @@ def export_event_xlsx(db: Session, user: User, storage: Storage, event_id: str) 
                 team_names.get(pstats.get("team_id") or "", ""),
                 pstats.get("number"),
                 round(pstats.get("visible_s", 0.0) / 60.0, 1),
+                _estimated_pct(pstats),
                 round(pstats.get("distance_m", 0.0), 1),
                 round(pstats.get("distance_per_min", 0.0), 1),
                 round(pstats.get("avg_speed_mps", 0.0) * 3.6, 2),
@@ -149,12 +151,70 @@ def export_event_xlsx(db: Session, user: User, storage: Storage, event_id: str) 
     for row in _formation_rows(db, user, storage, rallies, team_names):
         ws.append(row)
 
-    # Sheet 5 — Довідка
+    # Sheet 5 — Сети: the players' numbers set by set
+    ws = workbook.create_sheet("Сети")
+    ws.append(["сет", "гравець", "команда", "у кадрі, хв", "дистанція, м", "м за хвилину",
+               "макс., км/год", "спринти"])  # fmt: skip
+    for cell in ws[1]:
+        cell.font = bold
+    ws.freeze_panes = "A2"
+    for set_no in sorted({r["set_no"] for r in rallies if r.get("set_no")}):
+        in_set = stats_service.event_stats(db, user, storage, event_id, set_no=set_no) or {}
+        for key, pstats in in_set.get("players", {}).items():
+            ws.append(
+                [
+                    set_no,
+                    pstats.get("label", key),
+                    team_names.get(pstats.get("team_id") or "", ""),
+                    round(pstats["visible_s"] / 60.0, 1),
+                    round(pstats["distance_m"], 1),
+                    round(pstats["distance_per_min"], 1),
+                    round(pstats["max_speed_mps"] * 3.6, 2),
+                    pstats["sprints"],
+                ]
+            )
+
+    # Sheet 6 — Ефективність: points in each rotation
+    ws = workbook.create_sheet("Ефективність")
+    ws.append(["команда", "сет", "поворотів від початку сету", "№ у зоні 1", "виграно", "програно",
+               "виграно на своїй подачі", "програно на своїй подачі", "виграно на прийомі",
+               "програно на прийомі"])  # fmt: skip
+    for cell in ws[1]:
+        cell.font = bold
+    ws.freeze_panes = "A2"
+    for table in score.get("rotations", []):
+        for in_set in table["sets"]:
+            for row in in_set["rows"]:
+                ws.append(
+                    [
+                        team_names.get(table["team_id"], ""),
+                        in_set["set_no"],
+                        row["rotation"],
+                        (row["zones"] or {}).get("1"),
+                        row["won"],
+                        row["lost"],
+                        row["serve_won"],
+                        row["serve_lost"],
+                        row["receive_won"],
+                        row["receive_lost"],
+                    ]
+                )
+
+    # Sheet 7 — Довідка
     ws = workbook.create_sheet("Довідка")
     ws.append(["Показник", "Опис"])
     for cell in ws[1]:
         cell.font = bold
     ws.append(["Дистанція", "Сума кроків за валідні видимі семпли (м)"])
+    ws.append(["З них оцінено", "Частка часу, коли гравця не було видно і шлях домальовано"])
+    ws.append(["Сети", "Від початку першого до кінця останнього розіграшу сету, з паузами"])
+    ws.append(
+        [
+            "Ефективність",
+            "Очки в кожній розстановці. Поворот додається, коли команда виграла чужу подачу; "
+            "розіграш без указаного переможця може зсунути наступні",
+        ]
+    )
     ws.append(["Макс. швидкість", "Максимум швидкості, усередненої вікном 0.5 с (м/с)"])
     ws.append(["Розстановка", "Позиції на початку розіграшу; x — ширина 0–9 м, y — довжина 0–18 м"])
     ws.append(
@@ -168,6 +228,15 @@ def export_event_xlsx(db: Session, user: User, storage: Storage, event_id: str) 
     buffer = io.BytesIO()
     workbook.save(buffer)
     return buffer.getvalue()
+
+
+def _estimated_pct(pstats: dict) -> float | None:
+    """Share of the player's time that is a guess (None: not computed yet).
+
+    DE: Geschätzter Anteil der Zeit des Spielers (None: noch nicht berechnet).
+    """
+    seconds, estimated_s = pstats.get("visible_s") or 0.0, pstats.get("estimated_s")
+    return round(100 * estimated_s / seconds, 1) if estimated_s is not None and seconds else None
 
 
 def _formation_rows(

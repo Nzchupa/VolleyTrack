@@ -21,6 +21,7 @@ from volleytrack.cv.detect import PRESETS
 from volleytrack.cv.ingest import extract_frame
 from volleytrack.db.models import Calibration, User
 from volleytrack.db.session import get_db
+from volleytrack.services import anchors as anchors_service
 from volleytrack.services import cloud as cloud_service
 from volleytrack.services import jobs as jobs_service
 from volleytrack.services import videos as videos_service
@@ -78,6 +79,20 @@ def update_video(video_id: str, payload: schemas.VideoUpdate, db: Db, user: Curr
     video = videos_service.update_video(
         db, user, video_id, **payload.model_dump(exclude_unset=True)
     )
+    if video is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "video not found")
+    return video
+
+
+@router.put("/videos/{video_id}/side-switches", response_model=schemas.VideoOut)
+def set_side_switches(
+    video_id: str, payload: schemas.SideSwitches, db: Db, user: CurrentUser, storage: StorageDep
+):
+    """Frames where the teams change halves; a processed video is recomputed."""
+    try:
+        video = anchors_service.set_side_switches(db, user, storage, video_id, payload.frames)
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
     if video is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "video not found")
     return video

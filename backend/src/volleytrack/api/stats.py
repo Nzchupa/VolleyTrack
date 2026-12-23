@@ -27,18 +27,46 @@ StorageDep = Annotated[Storage, Depends(get_storage)]
 
 @router.get("/events/{event_id}/stats")
 def event_stats(
-    event_id: str, db: Db, user: CurrentUser, storage: StorageDep, include_unreliable: bool = False
+    event_id: str,
+    db: Db,
+    user: CurrentUser,
+    storage: StorageDep,
+    include_unreliable: bool = False,
+    set_no: int | None = None,
+    rally_id: str | None = None,
 ):
-    data = stats_service.event_stats(db, user, storage, event_id)
+    """Numbers of the players: whole event, or only one set or rally.
+
+    DE: Werte der Spieler: ganzes Event oder nur ein Satz oder Ballwechsel.
+    """
+    try:
+        data = stats_service.event_stats(
+            db, user, storage, event_id, set_no=set_no, rally_id=rally_id
+        )
+    except stats_service.UnknownScopeError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
     if data is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "event not found")
     return data
 
 
 @router.get("/events/{event_id}/heatmap")
-def player_heatmap(event_id: str, key: str, db: Db, user: CurrentUser, storage: StorageDep):
+def player_heatmap(
+    event_id: str,
+    key: str,
+    db: Db,
+    user: CurrentUser,
+    storage: StorageDep,
+    set_no: int | None = None,
+    rally_id: str | None = None,
+):
     """Heatmap of the player ``key`` of the event stats, over all videos of the event."""
-    data = stats_service.player_heatmap(db, user, storage, event_id, key)
+    try:
+        data = stats_service.player_heatmap(
+            db, user, storage, event_id, key, set_no=set_no, rally_id=rally_id
+        )
+    except stats_service.UnknownScopeError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
     if data is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "no positions for this player")
     return {"heatmap": data}

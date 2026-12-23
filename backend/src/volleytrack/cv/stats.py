@@ -170,8 +170,12 @@ def player_stats(positions: Rows | list[dict], *, fps: float) -> dict:
     # DE: Kein Abschnitt so lang wie das Fenster: bester vorhandener Mittelwert.
     max_speed_mps = max(rolling or [float(v.mean()) for v in speeds], default=0.0)
 
+    estimated_s = sum(bool(p.get("estimated")) for p in valid) / fps if fps > 0 else 0.0
     return {
         "visible_s": visible_s,
+        # Of that: bridged while the player was hidden (reliability mark, SPEC §5.9).
+        # DE: Davon überbrückt, während der Spieler verdeckt war (Verlässlichkeit).
+        "estimated_s": estimated_s,
         "distance_m": distance_m,
         "distance_per_min": distance_per_min,
         "avg_speed_mps": avg_speed_mps,

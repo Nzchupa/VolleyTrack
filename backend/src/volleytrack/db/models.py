@@ -133,6 +133,9 @@ class Video(Base, TimestampMixin):
     size_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="imported")
     media_deleted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # Frames from which the teams stand on swapped halves, sorted; None = no switch.
+    # DE: Frames, ab denen die Teams getauscht stehen, sortiert; None = kein Wechsel.
+    side_switches: Mapped[list | None] = mapped_column(JSON, nullable=True)
 
 
 class Calibration(Base):

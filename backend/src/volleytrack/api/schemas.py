@@ -130,6 +130,11 @@ class VideoOut(BaseModel):
     codec: str | None
     size_bytes: int | None
     media_deleted: bool
+    side_switches: list[int] | None = None
+
+
+class SideSwitches(BaseModel):
+    frames: list[Annotated[int, Field(ge=0)]] = Field(max_length=20)
 
 
 class CalibrationPreviewRequest(BaseModel):

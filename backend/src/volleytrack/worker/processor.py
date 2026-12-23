@@ -68,6 +68,7 @@ from volleytrack.cv.rallies import Rally as CvRally
 from volleytrack.cv.rallies import activity_signal, base_track_no, detect_rallies, serving_teams
 from volleytrack.cv.rows import Rows
 from volleytrack.cv.schedule import idle_stride_for
+from volleytrack.cv.sides import other_side, swapped, swapped_at, turn
 from volleytrack.cv.stats import compute_stats
 from volleytrack.cv.teams import (
     assign_teams_by_side,
@@ -752,7 +753,13 @@ class LocalGPUProcessor:
             kept_rows,
             homography,
             pins={no: f"{anchor_by_id[key].frame_idx}:{key}" for key, no in matches.items()},
-            pin_sides={no: anchor_by_id[key].side for key, no in matches.items()},
+            pin_sides={
+                no: other_side(anchor_by_id[key].side)
+                if swapped_at(anchor_by_id[key].frame_idx, video.side_switches or [])
+                else anchor_by_id[key].side
+                for key, no in matches.items()
+            },
+            side_switches=video.side_switches,
         )
         # With the owner's slot edits on top (the numbers follow the edited slots).
         # DE: Mit den Slot-Edits des Besitzers (Nummern folgen den bearbeiteten Slots).
@@ -884,8 +891,17 @@ class LocalGPUProcessor:
             str(no): track_rows.sorted_by("frame_idx")
             for no, track_rows in rows.groups("track_no").items()
         }
+        # In the team frame a player keeps their half through a side switch.
+        # DE: Im Team-Rahmen behält ein Spieler seine Hälfte über den Seitenwechsel hinweg.
+        switches = video.side_switches or []
         court_paths = {
-            track_id: (track_rows.column("t_s"), *foot_points(track_rows, homography))
+            track_id: (
+                track_rows.column("t_s"),
+                *turn(
+                    *foot_points(track_rows, homography),
+                    swapped(track_rows.column("frame_idx"), switches),
+                ),
+            )
             for track_id, track_rows in by_track.items()
         }
         track_near = net_sides(court_paths)
