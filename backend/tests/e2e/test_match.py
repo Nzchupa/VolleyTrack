@@ -354,6 +354,28 @@ def test_attack_map_and_reception_quality(match: App, footage: Footage) -> None:
     assert len(rated) >= 3
     assert rated.count(3) >= 0.7 * len(rated)
 
+    # Every rally is drawn as serve, reception, set, attack, dig, set, attack …
+    # DE: Jeder Ballwechsel ist als Aufschlag, Annahme, Pass, Angriff, Abwehr … gezeichnet.
+    phases: dict[str, list[str | None]] = {}
+    for attack in sorted(attacks, key=lambda s: s["t_s"]):
+        phases.setdefault(attack["rally_id"], []).append(attack["phase"])
+    firsts = [mine[0] for mine in phases.values()]
+    later = [phase for mine in phases.values() for phase in mine[1:]]
+    assert firsts.count("reception") >= 0.7 * len(firsts)
+    assert later and set(later) == {"counter"}
+    assert sum(s["setter"] is not None for s in attacks) >= 0.7 * len(attacks)
+
+    # The same shots, once per team, on the scouting pages.
+    # DE: Dieselben Schläge, je Team, auf den Seiten zur Gegneranalyse.
+    event = match.get(f"/events/{match.ids['event']}")
+    seen = []
+    for team_id in (event["team_a_id"], event["team_b_id"]):
+        scouted = match.get(f"/teams/{team_id}/scout")
+        mine = next(e for e in scouted["events"] if e["event_id"] == event["id"])
+        assert {s["team_id"] for s in mine["shots"]} <= {team_id}
+        seen += [s["id"] for s in mine["shots"]]
+    assert sorted(seen) == sorted(s["id"] for s in found["shots"])
+
 
 def test_power_cut_during_detection(match: App, monkeypatch) -> None:
     video = match.ids["video1"]

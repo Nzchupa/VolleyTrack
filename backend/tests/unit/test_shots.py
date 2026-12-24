@@ -112,3 +112,54 @@ def test_a_reception_that_ends_the_rally_is_lost_only_when_the_end_was_seen() ->
 def test_a_tag_without_a_place_still_counts() -> None:
     shots, _ = rally_shots([_act("ace", "a", 0.0)], "a", None, FPS)
     assert (shots[0]["result"], shots[0]["from"], shots[0]["to"]) == ("point", None, None)
+
+
+def _built(*actions) -> list[tuple]:
+    shots, _ = rally_shots(actions, None, None, FPS)
+    return [
+        (s["phase"], s["pass_quality"], s["setter"])
+        for s in shots
+        if s["kind"] in ("attack", "tip")
+    ]
+
+
+def _by(number: int, action: Action) -> Action:
+    action.number = number
+    return action
+
+
+def test_how_an_attack_came_about() -> None:
+    setter = _by(1, _act("set", "a", 2.4, (6.5, 8.5)))
+    first = [*_rally()[:2], setter, _rally()[3]]
+    assert _built(*first) == [("reception", 3, {"number": 1})]
+    # Blocked, dug and hit again: a counter-attack, and without a set there is no pair.
+    # DE: Geblockt, abgewehrt, noch einmal: ein Gegenangriff; ohne Zuspiel kein Paar.
+    again = [_act("block", "b", 3.9), _act("dig", "a", 4.4), _act("attack", "a", 5.6)]
+    assert _built(*first, *again)[1] == ("counter", None, None)
+    # The block was not seen: still another attack (DE: der Block fehlt, doch ein neuer Angriff).
+    assert _built(*first, *again[1:])[1] == ("counter", None, None)
+
+
+@pytest.mark.parametrize(
+    ("actions", "phase"),
+    [
+        # The reception was missed, the serve before it was not.
+        # DE: Die Annahme fehlt, der Aufschlag davor nicht.
+        ([_act("serve", "b", 0), _act("set", "a", 2), _act("attack", "a", 3)], "reception"),
+        ([_act("serve", "a", 0), _act("dig", "a", 3), _act("attack", "a", 5)], "counter"),
+        ([_act("set", "a", 2), _act("attack", "a", 3)], None),
+        ([_act("attack", "a", 3)], None),
+    ],
+)
+def test_phase_when_touches_were_missed(actions, phase) -> None:
+    assert _built(*actions)[0][0] == phase
+
+
+def test_a_pair_needs_two_players() -> None:
+    serve = _act("serve", "b", 0)
+    same = [serve, _by(7, _act("set", "a", 2)), _by(7, _act("attack", "a", 3))]
+    assert _built(*same)[0][2] is None
+    unknown = [serve, _by(None, _act("set", "a", 2)), _by(7, _act("attack", "a", 3))]
+    assert _built(*unknown)[0][2] == {"number": None}
+    late = [serve, _by(1, _act("set", "a", 2)), _by(7, _act("attack", "a", 7))]
+    assert _built(*late)[0][2] is None
