@@ -84,6 +84,30 @@ def preview_calibration(
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
 
 
+@router.post("/videos/{video_id}/calibration/suggest", response_model=schemas.CalibrationSuggestion)
+def suggest_calibration(
+    video_id: str,
+    payload: schemas.CalibrationSuggestRequest,
+    db: Db,
+    user: CurrentUser,
+    storage: StorageDep,
+):
+    try:
+        suggestion = calibration_service.suggest(
+            db,
+            user,
+            storage,
+            video_id=video_id,
+            frame_idx=payload.frame_idx,
+            points=payload.points,
+        )
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    if suggestion is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "video not found")
+    return suggestion
+
+
 @router.post(
     "/videos/{video_id}/calibration/copy-from/{other_video_id}",
     response_model=schemas.CalibrationOut,

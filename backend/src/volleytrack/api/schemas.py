@@ -173,6 +173,20 @@ class CalibrationPreviewResponse(CalibrationQuality):
     lines: list[list[list[float]]]
 
 
+class CalibrationSuggestRequest(BaseModel):
+    frame_idx: int = Field(ge=0)
+    # Points already placed: the court is searched through them.
+    # DE: Schon gesetzte Punkte: das Feld wird durch sie hindurch gesucht.
+    points: CourtPoints = {}
+
+
+class CalibrationSuggestion(BaseModel):
+    # False: no court fits well enough, the owner places the points.
+    # DE: False: kein Feld passt gut genug, der Besitzer setzt die Punkte.
+    found: bool
+    points: dict[str, tuple[float, float]]
+
+
 class CalibrationSaveRequest(BaseModel):
     frame_idx: int = Field(ge=0)
     points: CourtPoints
