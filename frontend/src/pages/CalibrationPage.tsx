@@ -20,7 +20,9 @@ import { CalibrationAccuracy } from '@/features/calibration/CalibrationAccuracy'
 import { CalibrationGuide } from '@/features/calibration/CalibrationGuide'
 import { nextPoint } from '@/features/calibration/nextPoint'
 import { CourtDiagram } from '@/features/calibration/CourtDiagram'
+import { CourtSuggestion, type SuggestionState } from '@/features/calibration/CourtSuggestion'
 import { FrameCanvas } from '@/features/calibration/FrameCanvas'
+import { canSearchFrom } from '@/features/calibration/hints'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { Select } from '@/components/ui/select'
@@ -106,7 +108,11 @@ export default function CalibrationPage() {
   // DE: Gespeicherte Punkte zeigen; Punkte, die gerade gesetzt werden, bleiben.
   const touched = useRef(false)
   const [pointsDirty, setPointsDirty] = useState(false)
+  // Counts changes, so an answer that comes late can tell that it is out of date.
+  // DE: Zählt Änderungen, damit eine späte Antwort erkennt, dass sie überholt ist.
+  const editRef = useRef(0)
   const touch = (value: boolean) => {
+    editRef.current += 1
     touched.current = value
     setPointsDirty(value)
   }
@@ -160,6 +166,7 @@ export default function CalibrationPage() {
       }),
     onSuccess: (calibration) => {
       touch(false)
+      setSuggestion(null)
       setSelectedName(null)
       toast.success(t('common.saved'))
       queryClient.setQueryData(['calibration', videoId], calibration)
@@ -285,12 +292,52 @@ export default function CalibrationPage() {
     // DE: Die Kopie ersetzt die Anzeige; Speichern der alten Punkte höbe sie auf.
     onSuccess: (calibration) => {
       touch(false)
+      setSuggestion(null)
       setSelectedName(null)
       queryClient.setQueryData(['calibration', videoId], calibration)
       void queryClient.invalidateQueries({ queryKey: ['anchors', videoId] })
       toast.success(t('calibration.copied'))
     },
     onError: (error) => toast.error(error.message),
+  })
+
+  // The court found from its lines, offered until the user saves, corrects or drops it.
+  // DE: Das an den Linien gefundene Feld, angeboten bis zum Speichern, Ändern oder Verwerfen.
+  const [suggestion, setSuggestion] = useState<SuggestionState | null>(null)
+  const { mutate: searchCourt } = useMutation({
+    mutationFn: (points: Record<string, [number, number]>) =>
+      calibrationApi.suggest(videoId!, { frame_idx: frameIdx, points }),
+    onMutate: () => {
+      setSuggestion('searching')
+      return { edit: editRef.current }
+    },
+    onSuccess: (result, points, context) => {
+      // Points placed in the meantime are the user's word and stay.
+      // DE: Inzwischen gesetzte Punkte gelten und bleiben.
+      if (context.edit !== editRef.current) {
+        setSuggestion(null)
+        return
+      }
+      const hinted = Object.keys(points).length > 0
+      if (!result.found) {
+        setSuggestion(hinted ? 'missingHints' : 'missing')
+        if (!hinted) {
+          setSelectedName('corner_bl')
+        }
+        return
+      }
+      touch(true)
+      setPlacedPoints(
+        Object.fromEntries(
+          Object.entries(result.points).map(([name, [x_px, y_px]]) => [name, { x_px, y_px }]),
+        ),
+      )
+      setSelectedName(null)
+      setSuggestion('found')
+    },
+    onError: (_error, _points, context) => {
+      setSuggestion(context?.edit === editRef.current ? 'failed' : null)
+    },
   })
 
   // Nothing saved yet: ask for the first point at once instead of waiting for a click on its name.
@@ -301,6 +348,14 @@ export default function CalibrationPage() {
       setSelectedName((name) => name ?? nextPoint([], null))
     }
   }, [fresh])
+  const searched = useRef(false)
+  const videoLoaded = Boolean(video.data)
+  useEffect(() => {
+    if (fresh && videoLoaded && !searched.current) {
+      searched.current = true
+      searchCourt({})
+    }
+  }, [fresh, videoLoaded, searchCourt])
 
   // 404 = not calibrated yet, which is where everybody starts.
   // DE: 404 = noch nicht kalibriert, der normale Anfang.
@@ -318,6 +373,7 @@ export default function CalibrationPage() {
 
   function removePoint(name: string) {
     touch(true)
+    setSuggestion(null)
     setPlacedPoints((prev) =>
       Object.fromEntries(Object.entries(prev).filter(([key]) => key !== name)),
     )
@@ -345,6 +401,7 @@ export default function CalibrationPage() {
       return
     }
     touch(true)
+    setSuggestion(null)
     const correcting = selectedName in placedPoints
     setPlacedPoints((prev) => ({ ...prev, [selectedName]: { x_px, y_px } }))
     setSelectedName(
@@ -363,7 +420,21 @@ export default function CalibrationPage() {
 
       <div className="mt-4 grid gap-6 lg:grid-cols-[1fr_260px]">
         <div className="min-w-0">
-          {mode === 'court' && (
+          {mode === 'court' && suggestion && (
+            <CourtSuggestion
+              state={suggestion}
+              rough={placedNames.length < 6}
+              saving={save.isPending}
+              onAccept={() => save.mutate()}
+              onReject={() => {
+                touch(false)
+                setSuggestion(null)
+                setPlacedPoints({})
+                setSelectedName(nextPoint([], null))
+              }}
+            />
+          )}
+          {mode === 'court' && suggestion !== 'found' && (
             <CalibrationGuide
               placed={new Set(placedNames)}
               selected={selectedName}
@@ -371,6 +442,18 @@ export default function CalibrationPage() {
               onSkip={() => setSelectedName(nextPoint(placedNames, selectedName))}
             />
           )}
+          {mode === 'court' &&
+            suggestion !== 'searching' &&
+            suggestion !== 'found' &&
+            (placedNames.length === 0 || (placedNames.length < 6 && canSearchFrom(placedNames))) && (
+              <Button variant="outline" className="mb-3" onClick={() => searchCourt(pointsDict)}>
+                {t(
+                  placedNames.length === 0
+                    ? 'calibration.suggest.start'
+                    : 'calibration.suggest.startHints',
+                )}
+              </Button>
+            )}
           <div className="mb-2 flex items-center gap-3">
             <Label htmlFor="calibration-frame" className="text-muted-foreground">
               {t('calibration.frame')}

@@ -971,6 +971,15 @@ export const calibrationApi = {
       method: 'POST',
       body: JSON.stringify(data),
     }),
+  // Looks for the painted lines; takes several seconds and stores nothing.
+  suggest: (
+    videoId: string,
+    data: { frame_idx: number; points: Record<string, [number, number]> },
+  ) =>
+    request<{ found: boolean; points: Record<string, [number, number]> }>(
+      `/videos/${videoId}/calibration/suggest`,
+      { method: 'POST', body: JSON.stringify(data) },
+    ),
   save: (videoId: string, data: CalibrationInput) =>
     request<Calibration>(`/videos/${videoId}/calibration`, {
       method: 'PUT',
