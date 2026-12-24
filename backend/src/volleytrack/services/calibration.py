@@ -177,12 +177,32 @@ def save_calibration(
     )
 
 
+def same_shape(a: Video, b: Video) -> bool:
+    """Both sizes are known and have the same aspect ratio (DE: gleiches Seitenverhältnis)."""
+    if not (a.width and a.height and b.width and b.height):
+        return False
+    return abs(a.width * b.height / (a.height * b.width) - 1.0) <= MAX_ASPECT_DIFFERENCE
+
+
+_SAME = object()
+
+
 def copy_calibration(
-    db: Session, user: User, storage: Storage, *, video_id: str, other_video_id: str
+    db: Session,
+    user: User,
+    storage: Storage,
+    *,
+    video_id: str,
+    other_video_id: str,
+    frame_idx: int | None = None,
+    near_side_team_id: str | None | object = _SAME,
 ) -> Calibration | None:
     """Take over another video's calibration, scaled when the resolution differs.
 
+    ``frame_idx``: a frame of this video that shows the calibrated view. Without it and
+    without a near team those of the other video are taken.
     DE: Kalibrierung eines anderen Videos übernehmen, bei anderer Auflösung skaliert.
+    ``frame_idx``: ein Frame dieses Videos mit der kalibrierten Ansicht.
     """
     target = videos_repo.get_video(db, user.id, video_id)
     source = videos_repo.get_video(db, user.id, other_video_id)
@@ -194,18 +214,21 @@ def copy_calibration(
     if not (source.width and source.height and target.width and target.height):
         raise ValueError("video size is not known yet")
     scale_x, scale_y = target.width / source.width, target.height / source.height
-    if abs(scale_x / scale_y - 1.0) > MAX_ASPECT_DIFFERENCE:
+    if not same_shape(source, target):
         raise ValueError("the videos have different aspect ratios; calibrate this one by hand")
 
     frames = round((target.duration_s or 0.0) * (target.fps or 25.0))
+    wanted = source_cal.frame_idx if frame_idx is None else frame_idx
     return _store(
         db,
         user,
         storage,
         target,
-        frame_idx=min(source_cal.frame_idx, max(0, frames - 1)) if frames else 0,
+        frame_idx=min(wanted, max(0, frames - 1)) if frames else 0,
         points={name: [x * scale_x, y * scale_y] for name, (x, y) in source_cal.points.items()},
         width=target.width,
         height=target.height,
-        near_side_team_id=source_cal.near_side_team_id,
+        near_side_team_id=source_cal.near_side_team_id
+        if near_side_team_id is _SAME
+        else near_side_team_id,
     )

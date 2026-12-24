@@ -278,23 +278,35 @@ def recover_stuck_jobs(db: Session) -> int:
 
 def enqueue_process(db: Session, user: User, video_id: str, preset: str) -> None | str:
     """Enqueue detect → ball → track → postprocess → stats. Returns the video id or None."""
-    video = videos_repo.get_video(db, user.id, video_id)
-    if video is None:
+    if videos_repo.get_video(db, user.id, video_id) is None:
         return None
-    _check_not_processing(db, video_id)
-    base = utcnow()
-    for index, kind in enumerate(PROCESSING_KINDS):
-        db.add(
-            Job(
-                owner_id=user.id,
-                video_id=video_id,
-                kind=kind,
-                preset=preset if kind in ("detect", "ball", "track") else None,
-                created_at=base + timedelta(microseconds=index),
-            )
-        )
-    db.commit()
+    enqueue_process_all(db, user, [video_id], preset)
     return video_id
+
+
+def enqueue_process_all(db: Session, user: User, video_ids: list[str], preset: str) -> None:
+    """Enqueue the whole chain for each video, one video after the other: all or none.
+
+    The queue runs the oldest job first, so a video is finished before the next one starts,
+    and a video that fails stops only its own chain. The caller has checked the owner.
+    DE: Die ganze Kette je Video anlegen, ein Video nach dem anderen: alle oder keines. Ein
+    Video wird fertig, bevor das nächste beginnt; ein Fehler stoppt nur die eigene Kette.
+    """
+    for video_id in video_ids:
+        _check_not_processing(db, video_id)
+    base = utcnow()
+    for place, video_id in enumerate(video_ids):
+        for index, kind in enumerate(PROCESSING_KINDS):
+            db.add(
+                Job(
+                    owner_id=user.id,
+                    video_id=video_id,
+                    kind=kind,
+                    preset=preset if kind in ("detect", "ball", "track") else None,
+                    created_at=base + timedelta(milliseconds=place, microseconds=index),
+                )
+            )
+    db.commit()
 
 
 def enqueue_ball(db: Session, user: User, video_id: str, preset: str) -> None | str:

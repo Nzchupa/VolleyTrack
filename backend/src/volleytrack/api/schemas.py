@@ -193,6 +193,27 @@ class ProcessRequest(BaseModel):
     preset: str = "balanced"
 
 
+class CalibrationSource(BaseModel):
+    """Calibration taken over from another video, as the check before the start proposed.
+
+    DE: Von einem anderen Video übernommene Kalibrierung, wie von der Prüfung vorgeschlagen.
+    """
+
+    video_id: str
+    frame_idx: int = Field(ge=0)
+    near_side_team_id: str | None = None
+
+
+class ProcessItem(BaseModel):
+    video_id: str
+    calibration: CalibrationSource | None = None
+
+
+class ProcessEventRequest(BaseModel):
+    preset: str = "balanced"
+    videos: list[ProcessItem] = Field(min_length=1)
+
+
 class JobOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

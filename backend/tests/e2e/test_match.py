@@ -592,3 +592,35 @@ def test_training_without_teams(empty_app: App, footage: Footage) -> None:
     # DE: Mit halb so vielen Frames geht mal jemand verloren: weitere Tracks sind in Ordnung.
     slots = {f"{side}{n}" for side in "AB" for n in range(1, 7)}
     assert slots <= {p["label"] for p in stats["players"].values()}
+
+
+def test_whole_match_from_one_calibration(empty_app: App, footage: Footage) -> None:
+    """Two files, one calibrated: the check offers it for the other, one start does both."""
+    app = empty_app
+    teams = {
+        name: app.post("/teams", name=f"Команда {name}", color_primary=sm.HEX[name])["id"]
+        for name in ("A", "B")
+    }
+    event = app.post("/events", title="E", team_a_id=teams["A"], team_b_id=teams["B"])["id"]
+    videos = [app.upload(event, path) for path in footage.paths]
+    app.work()
+    app.calibrate(videos[0], teams[footage.truth[0].near])
+
+    checked = app.get(f"/events/{event}/preflight")["videos"]
+    assert [(v["reason"], v["warnings"]) for v in checked] == [(None, [])] * 2
+    source = checked[1]["calibration"]
+    assert source["video_id"] == videos[0]
+    # The teams changed sides between the files, which only the owner knows.
+    # DE: Zwischen den Dateien wurden die Seiten getauscht, das weiß nur der Besitzer.
+    copied = {
+        "video_id": source["video_id"],
+        "frame_idx": source["frame_idx"],
+        "near_side_team_id": teams[footage.truth[1].near],
+    }
+    items = [{"video_id": videos[0]}, {"video_id": videos[1], "calibration": copied}]
+    assert app.post(f"/events/{event}/process", preset="balanced", videos=items) == {"queued": 2}
+    app.work()
+
+    assert [v["status"] for v in app.get(f"/events/{event}/videos")] == ["processed"] * 2
+    for video, truth in zip(videos, footage.truth, strict=True):
+        assert len(app.get(f"/videos/{video}/rallies")) == len(truth.rallies)

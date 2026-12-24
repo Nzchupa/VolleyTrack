@@ -46,7 +46,16 @@ def _shift_px_from_ref(ref_keypoints, ref_descriptors, sample_image: np.ndarray)
     ``None`` when the pictures cannot be matched: the camera shows something else.
     DE: Mediane Verschiebung; ``None``, wenn die Bilder nicht zusammenpassen.
     """
-    keypoints, descriptors = _orb_features(sample_image, None)
+    return shift_between((ref_keypoints, ref_descriptors), _orb_features(sample_image, None))
+
+
+def shift_between(reference: tuple, sample: tuple) -> float | None:
+    """The same for features (keypoints, descriptors) that were found before.
+
+    DE: Dasselbe für bereits gefundene Merkmale (Keypoints, Deskriptoren).
+    """
+    ref_keypoints, ref_descriptors = reference
+    keypoints, descriptors = sample
     if descriptors is None or len(keypoints) < 4:
         return None
 
@@ -93,6 +102,11 @@ def _court_interior_mask(homography: Court, shape: tuple[int, int]) -> np.ndarra
     return mask
 
 
+# Shift from which the camera counts as moved (SPEC §5.3).
+# DE: Verschiebung, ab der die Kamera als bewegt gilt.
+MOVED_PX = 6.0
+
+
 def detect_camera_motion(
     video_path: Path,
     *,
@@ -100,7 +114,7 @@ def detect_camera_motion(
     calibration_frame_idx: int,
     homography: Court,
     sample_interval_s: float = 2.0,
-    threshold_px: float = 6.0,
+    threshold_px: float = MOVED_PX,
     min_consecutive: int = 2,
     progress_callback: Callable[[int, int], None] | None = None,
 ) -> list[CameraMotionSegment]:
