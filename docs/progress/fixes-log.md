@@ -866,3 +866,18 @@ Measured on the 11 hand-labelled rallies of the owner's hall:
 ### How to verify
 - Press "Знайти м'яч" on a processed video, watch the yellow dot in a rally and in the break after it.
 - `uv run pytest tests/unit/test_ball.py tests/unit/test_ball_net.py`
+
+## Attack efficiency, pairs, runs of points and scouting 2026-12-24
+
+- Tab "Дії": "Ефективність атаки" (per player, after reception and in counter-attack) and "Пас і атака".
+  "Огляд": the longest runs of points. New page "Розбір гри" of a team over all its matches (D61, SPEC §5.9e, §5.9h).
+- `/events/{id}/shots` now says per attack how it came about and who set it. No migration, no new package.
+- Checked with the drawn match and with invented matches only. Built on the found actions (D54), which were
+  right in 63 to 76 % on short clips, so all of it is an estimate until the actions are checked. Limits of 5
+  and 10 cases are a first guess.
+- Not in Excel, the PDF report or the player profile.
+
+### How to verify
+- Open a processed match, "Дії" → "Ефективність атаки", "Пас і атака"; "Огляд" → "Серії очок".
+- "Дії" → "Розбір гри: …" or "Команди" → "Розбір гри".
+- `uv run pytest tests/unit/test_shots.py tests/integration/test_scout.py`
