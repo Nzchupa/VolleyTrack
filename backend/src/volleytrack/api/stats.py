@@ -19,6 +19,7 @@ from volleytrack.services import measures as measures_service
 from volleytrack.services import profile as profile_service
 from volleytrack.services import report as report_service
 from volleytrack.services import score as score_service
+from volleytrack.services import scout as scout_service
 from volleytrack.services import stats as stats_service
 
 router = APIRouter(tags=["stats"])
@@ -123,6 +124,15 @@ def player_stats(
 def player_profile(team_id: str, number: int, db: Db, user: CurrentUser, storage: StorageDep):
     """One player from event to event (DE: ein Spieler von Event zu Event)."""
     data = profile_service.player_profile(db, user, storage, team_id, number)
+    if data is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "team not found")
+    return data
+
+
+@router.get("/teams/{team_id}/scout")
+def team_scout(team_id: str, db: Db, user: CurrentUser, storage: StorageDep):
+    """How a team plays, over all its events (DE: wie ein Team spielt, über alle Events)."""
+    data = scout_service.team_scout(db, user, storage, team_id)
     if data is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "team not found")
     return data

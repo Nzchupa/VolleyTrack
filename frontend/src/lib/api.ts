@@ -861,6 +861,12 @@ export interface Shot extends TouchMoment {
   /** Zone of the other team where the ball was touched or came down. */
   zone: number | null
   speed_mps: number | null
+  /** First attack after the other team's serve, or a later one; null: not known, or a serve. */
+  phase: 'reception' | 'counter' | null
+  /** How good the reception before it was. */
+  pass_quality: 0 | 1 | 2 | 3 | null
+  /** Who set the ball; null: no set was seen. */
+  setter: { number: number | null } | null
 }
 
 export interface Reception extends TouchMoment {
@@ -1025,6 +1031,30 @@ export const profileApi = {
     request<{ team_id: string; team: string; number: number; events: ProfileEvent[] }>(
       `/teams/${teamId}/numbers/${number}/profile`,
     ),
+}
+
+/** Rallies won, out of those with a known server and winner. */
+export interface Won {
+  won: number
+  of: number
+}
+
+export interface ScoutEvent {
+  event_id: string
+  title: string
+  date: string | null
+  kind: string
+  opponent: string | null
+  shots: Shot[]
+  receptions: Reception[]
+  serve: Won
+  receive: Won
+}
+
+export const scoutApi = {
+  /** How a team plays, event by event, newest first. */
+  team: (teamId: string) =>
+    request<{ team_id: string; team: string; events: ScoutEvent[] }>(`/teams/${teamId}/scout`),
 }
 
 export const calibrationApi = {

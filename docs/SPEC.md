@@ -669,6 +669,19 @@ Worked out on read from the merged actions of §5.9a and the `ending` in `touche
   when the next touch was missed (sooner than 0.4 s, later than 4 s, or a team and a half that
   contradict each other). Average and "positive" (2 and 3) are of the rated ones.
 
+### 5.9e Attack efficiency, pairs and runs of points
+Worked out from the shots of §5.9d and the score of §5.8a on every read; nothing is stored.
+- **Efficiency** of any group of attacks (tips included) = (points − errors − blocked) / all, so −100 to 100 %.
+  Below 5 attacks it is shown muted.
+- **How an attack came about** (`phase`): `reception` = the team's first attack after the other team's serve;
+  `counter` = any later one (after a dig, a block or a ball that came back). When the reception was not seen,
+  the serve right before the team's touches decides; when neither was seen it is unknown and in neither group.
+  `pass_quality` is the grade of that reception: good = 2 or 3, bad = 0 or 1.
+- **Pair** = a set and the attack right after it (0.4 to 4 s) by the same team. The same number twice in a row
+  cannot be, so such a pair is left out. A pair with an unknown number is listed as "?".
+- **Run** = 3 or more points in a row by one team in one set. A rally with an unknown winner ends it, a
+  replayed one (nobody's point) does not. The server is the one of the run's second and later rallies.
+
 ### 5.9g Doubtful rallies and the owner's answers (D57)
 - A rally is doubtful, worked out on every read, when its point winner was not entered by hand and
   - `no_winner`: there is none; `conflict`: the next serve contradicts the landing (§5.8b); `winner`: the
@@ -686,6 +699,15 @@ Worked out on read from the merged actions of §5.9a and the `ending` in `touche
   reasons and the entry of `touches.json` (touches, ending, winner). With the winner and the tags of the
   rally as they are now it is one example for training or for measuring; an answer without
   `actions_checked` says nothing about the actions. A review goes with its video.
+
+### 5.9h How a team plays, over its events (D61)
+- `/teams/{id}/scout` returns the team's shots, receptions and rallies won on serve and on reception, per event,
+  newest first. The page adds up the chosen events; events without found or tagged actions are named, not counted.
+- **Findings** in plain sentences: top attacker, side of the net, zone of attacks and serves, most used pair,
+  efficiency after a good and a bad reception, weakest receiver and zone, rallies won on reception and serve.
+  A share needs 10 cases, a player, pair or zone 5; a shared first place gives no sentence.
+- Zones of attacks and serves are those of the other team, zones of receptions the team's own. Shown with how
+  many of the touches nobody has checked.
 
 ### 5.10 Comparison
 For players of the team with `is_mine = true`, across selected events: `distance_per_min`,
@@ -804,6 +826,7 @@ GET               /events/{id}/notes         notes of all videos with their rall
 GET/POST          /events/{id}/reels         {rally_ids, note_ids, action_ids, captions, overlay, …} (§5.12a)
 GET               /events/{id}/highlights    rated rallies with reasons, all actions (§5.12b)
 GET               /teams/{id}/numbers/{n}/profile   one player over all events (§5.10a)
+GET               /teams/{id}/scout                shots, receptions and points of a team per event (§5.9h)
 GET               /events/{id}/shots         ?set_no=&rally_id=  shots and rated receptions with their places (§5.9d)
 GET               /events/{id}/actions       ?set_no=&rally_id=  actions per player (§5.9a), `auto` = found ones
 GET               /events/{id}/review        doubtful rallies with reasons, number of reviewed ones (§5.9g)
@@ -943,7 +966,7 @@ Tabs:
 - **Огляд** — the event or one set at a glance: score; best players (points, attacks, distance, top
   speed) of "Моя команда", or of both teams without one, players mostly guessed left out of the last two;
   both teams side by side (rallies won, won on own serve and on reception, aces, attack and block points,
-  errors, distance, top speed); per set the lead after every rally, a click plays the rally. Says how many
+  errors, distance, top speed); per set the lead after every rally, a click plays the rally; the longest runs of points (§5.9e). Says how many
   rallies have no winner yet.
 - **Гравці** — players grouped by team, own team first; every column sorts (best first, reversed, by
   number). A player opens a card with movement, tagged actions, zone grid and heatmap: beside the table
@@ -952,7 +975,8 @@ Tabs:
   the moment.
 - **Дії** — the same table with the tagged actions per player (§5.9a); a player opens their card. Two more
   views (§5.9d): **Карта атак і подач**, lines on the court by team, player and result with the share per
-  zone, and **Якість прийому**, where the ball got to, with a table per player. A line or a row in the list
+  zone, and **Якість прийому**, where the ball got to, with a table per player. **Ефективність атаки** and
+  **Пас і атака** are tables (§5.9e); a pair opens its attacks. A button leads to the opponent (§9.5a). A line or a row in the list
   beside the map plays the moment. Dashed = found by the program and unsure.
 - Set buttons above "Огляд", "Гравці", "Дії" and "Розіграші" keep their choice between the tabs; "Гравці"
   and "Дії" can also show one rally.
@@ -987,6 +1011,11 @@ List of teams; edit name, colours (colour picker + "взяти колір з к�
 
 A click on a number opens the **player profile** (§5.10a), also reachable from "Гравці" of an event:
 season and match/training filter, key numbers, charts from event to event, table with links.
+
+### 9.5a Розбір гри (`/teams/:id/scout`)
+How one team plays (§5.9h), from its card in "Команди" or from "Дії" of a match. Matches to count as buttons,
+all by default. Then: main findings, a table per player (attacks, efficiency, where to, serves, reception), the
+map of §5.9d, reception per zone, attacks by situation, pairs. A moment opens in its match.
 
 ### 9.6 Порівняння
 Pick my team's players and events. Charts: distance/min per event (line), max speed (bar), sprints
