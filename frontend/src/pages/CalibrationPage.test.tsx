@@ -237,24 +237,48 @@ describe('CalibrationPage', () => {
     expect(screen.getByDisplayValue('12')).toBeInTheDocument()
   })
 
-  it('asks for one point after the other on a new video', async () => {
-    vi.mocked(fetch).mockImplementation(async (input) => {
+  let newVideos = 0
+  function openNewVideo(suggest: () => Promise<Response>) {
+    // Its own video each time: the pages of one file share the query cache.
+    const id = `new-${(newVideos += 1)}`
+    const calls: { url: string; method?: string; body?: string }[] = []
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
       const url = String(input)
-      if (url.endsWith('/videos/v9/calibration')) return new Response('{}', { status: 404 })
-      if (url.endsWith('/videos/v9')) {
-        return json({ id: 'v9', width: 1920, height: 1080, fps: 30, duration_s: 10 })
+      calls.push({ url, method: init?.method, body: init?.body as string | undefined })
+      if (url.endsWith('/calibration/suggest')) return suggest()
+      if (url.endsWith('/calibration/preview')) return json(PREVIEW)
+      if (url.endsWith(`/videos/${id}/calibration`)) {
+        return init?.method === 'PUT'
+          ? json({ ...PREVIEW, ...JSON.parse(String(init.body)), video_id: id })
+          : new Response('{}', { status: 404 })
+      }
+      if (url.endsWith(`/videos/${id}`)) {
+        return json({ id, width: 1920, height: 1080, fps: 30, duration_s: 10 })
       }
       return json([])
     })
     render(
       <Providers>
-        <MemoryRouter initialEntries={['/events/e1/videos/v9/calibrate']}>
+        <MemoryRouter initialEntries={[`/events/e1/videos/${id}/calibrate`]}>
           <Routes>
             <Route path="/events/:eventId/videos/:videoId/calibrate" element={<CalibrationPage />} />
           </Routes>
         </MemoryRouter>
       </Providers>,
     )
+    return calls
+  }
+
+  const FOUND = {
+    corner_bl: [100, 900],
+    corner_br: [1800, 900],
+    attack_bl: [400, 700],
+    attack_br: [1500, 700],
+  }
+
+  it('asks for one point after the other while the program still searches', async () => {
+    openNewVideo(() => new Promise(() => {}))
+    expect(await screen.findByText(/Програма шукає майданчик/)).toBeVisible()
     expect(await screen.findByText(/Знайдіть на кадрі: Кут зліва зверху/)).toBeVisible()
     fireEvent.click(screen.getByRole('button', { name: 'Її не видно, далі' }))
     expect(screen.getByText(/Знайдіть на кадрі: Кут справа зверху/)).toBeVisible()
@@ -342,5 +366,32 @@ describe('CalibrationPage', () => {
     const body = JSON.parse(calls.find((c) => c.method === 'PUT')!.body!)
     expect(body.anchors.map((a: { number: number }) => a.number)).toEqual([7, 11, 5])
     expect(body.anchors.map((a: { team_id: string }) => a.team_id)).toEqual([null, null, 't2'])
+  })
+
+  it('offers the court it found and saves it with one click', async () => {
+    const calls = openNewVideo(async () => json({ found: true, points: FOUND }))
+    expect(await screen.findByText(/Програма знайшла майданчик/)).toBeVisible()
+    expect(screen.getByText('Розставлено точок: 4')).toBeVisible()
+    expect(screen.getByText(/деякі точки стоять приблизно/)).toBeVisible()
+    expect(calls.some((call) => call.method === 'PUT')).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: 'Так, зберегти' }))
+    expect(await screen.findByText('Поле розмічено.')).toBeVisible()
+    const put = calls.find((call) => call.method === 'PUT')
+    expect(JSON.parse(put!.body!).points).toEqual(FOUND)
+    expect(screen.queryByText(/Програма знайшла майданчик/)).toBeNull()
+  })
+
+  it('drops a wrong court and starts by hand', async () => {
+    openNewVideo(async () => json({ found: true, points: FOUND }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Ні, поставлю точки самостійно' }))
+    expect(screen.getByText('Розставлено точок: 0')).toBeVisible()
+    expect(screen.getByText(/Знайдіть на кадрі: Кут зліва зверху/)).toBeVisible()
+  })
+
+  it('asks for the near corners when it finds nothing', async () => {
+    openNewVideo(async () => json({ found: false, points: {} }))
+    expect(await screen.findByText(/не змогла впевнено знайти/)).toBeVisible()
+    expect(await screen.findByText(/Знайдіть на кадрі: Кут зліва знизу/)).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Знайти майданчик автоматично' })).toBeVisible()
   })
 })

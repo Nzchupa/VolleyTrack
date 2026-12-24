@@ -5,11 +5,14 @@ DE: Kalibrierungs-Services (Homographie berechnen und speichern).
 
 from __future__ import annotations
 
+import threading
+
 import numpy as np
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from volleytrack.core.storage import Storage
+from volleytrack.cv.court_lines import find_court, still_picture
 from volleytrack.cv.geometry import (
     COURT_POINTS,
     MIN_LENS_POINTS,
@@ -23,8 +26,13 @@ from volleytrack.db.models import Calibration, User, Video
 from volleytrack.db.repositories import teams as teams_repo
 from volleytrack.db.repositories import videos as videos_repo
 from volleytrack.services import track_edits as track_edits_service
+from volleytrack.services.videos import proxy_key
 
 MAX_ASPECT_DIFFERENCE = 0.02
+
+# One search at a time: it keeps a processor core busy for several seconds.
+# DE: Nur eine Suche gleichzeitig: sie belegt mehrere Sekunden lang einen Prozessorkern.
+_search_lock = threading.Lock()
 
 
 def _fit(points: dict, *, width: int | None, height: int | None) -> CourtFit:
@@ -79,6 +87,29 @@ def preview(points: dict, *, width: int, height: int) -> dict:
         "visible_polygon": visible_polygon(court, width, height).tolist(),
         "lines": project_court_lines(court),
     }
+
+
+def suggest(
+    db: Session, user: User, storage: Storage, *, video_id: str, frame_idx: int, points: dict
+) -> dict | None:
+    """Court points found from the painted lines, only proposed and never stored (§5.2a).
+
+    DE: Aus den gemalten Linien gefundene Feldpunkte, nur vorgeschlagen, nie gespeichert.
+    """
+    video = videos_repo.get_video(db, user.id, video_id)
+    if video is None:
+        return None
+    proxy = storage.path_for(proxy_key(video))
+    if not proxy.exists():
+        raise ValueError("proxy not ready")
+    fps = video.fps or 25.0
+    # The search takes several seconds and needs no database connection.
+    # DE: Die Suche dauert mehrere Sekunden und braucht keine Datenbankverbindung.
+    db.rollback()
+    with _search_lock:
+        picture = still_picture(proxy, frame_idx=frame_idx, fps=fps)
+        found = None if picture is None else find_court(picture, points)
+    return {"found": found is not None, "points": found.points if found else {}}
 
 
 def describe(calibration: Calibration, video: Video) -> dict:

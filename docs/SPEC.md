@@ -198,6 +198,20 @@ A video goes through jobs in order: `proxy → (user calibrates) → detect → 
 - User sets which team is on the **near** side in the calibration frame (helps team assignment, §5.6).
 - "Copy calibration from previous video of this event" button (then re-validate on this video's frame).
 
+### 5.2a Finding the court by its lines (`cv/court_lines.py`, D65)
+- Picture without players: median of 25 proxy frames within 60 s around the chosen frame.
+- Thin painted lines → which of them could be sidelines and cross lines of a court seen by a real camera
+  → the camera under which all court lines, their paint and the net above the centre line fit best.
+  Lines that go on past the corners, and a net that goes on past its posts, count against a guess.
+- Result: the named points that could be read from the paint (6 to 10), so `error_cm` stays meaningful.
+  With fewer than 6 of them exactly four points are proposed, partly worked out from the rest: then the
+  accuracy is shown as unknown and the page warns that points may be off by a metre or two. Below a
+  minimum score nothing is proposed. The search is not tied to one hall and needs no training.
+- With placed points (`points` in the request, at least the two ends of one cross line, e.g. both near
+  corners) only courts through them are searched. This helps where the far lines are too faint.
+- **Only a proposal:** nothing is stored until the owner confirms; the search never moves a point the
+  owner has placed.
+
 ### 5.3 Camera motion check
 - Sample the whole video, one frame every 2 s, also before the calibration frame. Match ORB features (masking out person boxes once
   detections exist; before that, mask the court interior) to the calibration frame; estimate a
@@ -869,6 +883,7 @@ GET    /videos/{id}/thumb
 
 GET/PUT /videos/{id}/calibration
 POST    /videos/{id}/calibration/preview     points -> homography, error, projected lines (no save)
+POST    /videos/{id}/calibration/suggest     {frame_idx, points?} -> {found, points} (no save, §5.2a)
 POST    /videos/{id}/calibration/copy-from/{other_video_id}
 
 GET    /events/{id}/preflight                ?video_id= check before the start (§5.0)
@@ -1023,6 +1038,10 @@ diagram; a click on the frame places it and the next one is asked for, "Її н�
 be picked by its name, to move or remove it. After saving, buttons lead back to the match or on to the players. Right: court diagram
 showing placed points, expected error in cm and the deviation of each point, "Показати лінії" overlay toggle, near-side team selector,
 "Скопіювати з попереднього відео", **Зберегти**. Requires ≥ 4 points, asks for 6.
+A video without calibration is searched for its court by itself (§5.2a). The proposal is drawn on the frame with the
+question whether it is right: "Так, зберегти", "Ні, поставлю точки самостійно", or single points are corrected. When
+nothing sure was found, the page asks for the two near corners and offers to find the rest. Points can be placed while
+the search runs; a late answer is then dropped.
 
 ### 9.4 Виправити гравців (track editor)
 List of tracks (thumbnail, duration, team guess + confidence, assigned number, hidden flag).

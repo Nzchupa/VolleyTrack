@@ -222,5 +222,5 @@ clip and finds nearly all of its players; every rally of the clip still has its 
 
 ## v3 — later
 
-automatic court-line calibration, continuous moving-camera compensation, pose (jump count), desktop app (Tauri)
+continuous moving-camera compensation, pose (jump count), desktop app (Tauri)
 with ONNX Runtime, mobile apps.

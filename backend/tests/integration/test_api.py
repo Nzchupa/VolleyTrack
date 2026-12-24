@@ -209,3 +209,34 @@ def test_calibration_preview_save_and_copy(api, sample_video) -> None:
     copied = client.post(f"/api/videos/{other}/calibration/copy-from/{video_id}")
     assert copied.status_code == 200
     assert client.get(f"/api/videos/{other}/calibration").json()["frame_idx"] == 0
+
+
+def test_calibration_suggestion_is_only_a_proposal(api, sample_video, monkeypatch) -> None:
+    from volleytrack.cv.court_lines import CourtProposal
+    from volleytrack.services import calibration as calibration_service
+
+    client = api.client
+    video_id = _upload_video(client, sample_video)
+    url = f"/api/videos/{video_id}/calibration/suggest"
+    assert client.post(url, json={"frame_idx": 0}).status_code == 409  # no proxy yet
+
+    video = api.session.get(Video, video_id)
+    proxy = api.storage.path_for(f"{video.storage_dir}/proxy.mp4")
+    proxy.write_bytes(sample_video.read_bytes())
+    asked = []
+
+    def find(picture, points):
+        asked.append((picture.shape, points))
+        return CourtProposal({"corner_bl": (1.0, 2.0)}, 2.0) if points else None
+
+    monkeypatch.setattr(calibration_service, "find_court", find)
+    assert client.post(url, json={"frame_idx": 0}).json() == {"found": False, "points": {}}
+    body = {"frame_idx": 0, "points": {"corner_bl": [1, 2]}}
+    assert client.post(url, json=body).json() == {"found": True, "points": {"corner_bl": [1, 2]}}
+    assert asked[1][1] == {"corner_bl": (1.0, 2.0)}
+    # Nothing is stored before the owner saves (DE: vor dem Speichern wird nichts abgelegt).
+    assert client.get(f"/api/videos/{video_id}/calibration").status_code == 404
+
+    assert client.post(url, json={"frame_idx": 0, "points": {"net": [1, 2]}}).status_code == 422
+    unknown = f"/api/videos/{'0' * 32}/calibration/suggest"
+    assert client.post(unknown, json={"frame_idx": 0}).status_code == 404
