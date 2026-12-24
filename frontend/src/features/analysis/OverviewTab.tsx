@@ -14,6 +14,8 @@ import { cn } from '@/lib/utils'
 import { LeadChart } from './LeadChart'
 import { parseScope } from './scope'
 import { ScopeSelect } from './ScopeSelect'
+import { pointRuns } from './runs'
+import { RunsList } from './RunsList'
 import { leaders, leadSteps, ralliesIn, teamSummary, type LeaderKey, type Share } from './summary'
 import { useEventTeams } from './useEventTeams'
 
@@ -95,6 +97,7 @@ export function OverviewTab({
   const courses = sets
     .map((set) => ({ set, steps: leadSteps(allRallies, set.set_no) }))
     .filter(({ steps }) => steps.length > 1)
+  const runs = pointRuns(rallies)
   const limit = Math.max(
     2,
     ...courses.flatMap(({ steps }) => steps.map((step) => Math.abs(step.lead))),
@@ -209,30 +212,41 @@ export function OverviewTab({
             </Card>
           </section>
         )}
-        {a && b && courses.length > 0 && (
-          <section className="space-y-3">
-            <h2 className="text-xl font-semibold">{t('overview.course')}</h2>
-            <div
-              className={cn('grid gap-3', courses.length > 1 && 'sm:grid-cols-2 xl:grid-cols-1')}
-            >
-              {courses.map(({ set, steps }) => (
-                <Card key={set.set_no} className="min-w-0">
-                  <h3 className="mb-2 font-semibold tabular-nums">
-                    {t('scope.set', { no: set.set_no, a: set.points[0], b: set.points[1] })}
-                  </h3>
-                  <LeadChart
-                    steps={steps}
-                    teams={[a.name, b.name]}
-                    colors={colors}
-                    limit={limit}
-                    onWatch={onWatch}
-                  />
-                </Card>
-              ))}
-            </div>
-            <p className="text-sm text-muted-foreground">{t('overview.courseHint')}</p>
-          </section>
-        )}
+        <div className="space-y-6">
+          {a && b && courses.length > 0 && (
+            <section className="space-y-3">
+              <h2 className="text-xl font-semibold">{t('overview.course')}</h2>
+              <div
+                className={cn('grid gap-3', courses.length > 1 && 'sm:grid-cols-2 xl:grid-cols-1')}
+              >
+                {courses.map(({ set, steps }) => (
+                  <Card key={set.set_no} className="min-w-0">
+                    <h3 className="mb-2 font-semibold tabular-nums">
+                      {t('scope.set', { no: set.set_no, a: set.points[0], b: set.points[1] })}
+                    </h3>
+                    <LeadChart
+                      steps={steps}
+                      teams={[a.name, b.name]}
+                      colors={colors}
+                      limit={limit}
+                      onWatch={onWatch}
+                    />
+                  </Card>
+                ))}
+              </div>
+              <p className="text-sm text-muted-foreground">{t('overview.courseHint')}</p>
+            </section>
+          )}
+          {a && b && runs.length > 0 && (
+            <section className="space-y-3">
+              <h2 className="text-xl font-semibold">{t('runs.title')}</h2>
+              <RunsList runs={runs} teams={[a, b]} colors={colors} onWatch={onWatch} />
+              <p className="text-sm text-muted-foreground">
+                {t('runs.hint')} {withoutWinner > 0 && t('runs.withoutWinner')}
+              </p>
+            </section>
+          )}
+        </div>
       </div>
     </div>
   )

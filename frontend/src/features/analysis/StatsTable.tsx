@@ -51,6 +51,8 @@ export function sortRows<Row extends StatsRow>(
 }
 
 interface StatsTableProps<Row extends StatsRow> {
+  /** Over the first column, if its rows are not players. */
+  heading?: string
   rows: Row[]
   columns: StatsColumn<Row>[]
   /** In the order in which they are shown; other rows follow as "without a team". */
@@ -66,6 +68,7 @@ interface StatsTableProps<Row extends StatsRow> {
 
 /** Players grouped by team, sortable by every column. */
 export function StatsTable<Row extends StatsRow>({
+  heading,
   rows,
   columns,
   teams,
@@ -117,7 +120,7 @@ export function StatsTable<Row extends StatsRow>({
           <thead>
             <tr className="border-b border-border text-muted-foreground">
               <th scope="col" className="sticky left-0 bg-background p-2 text-left font-medium">
-                {t('actions.player')}
+                {heading ?? t('actions.player')}
               </th>
               {columns.map((column) => {
                 const on = sort?.key === column.key

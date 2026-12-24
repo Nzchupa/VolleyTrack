@@ -1,19 +1,25 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
+import { Binoculars } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
+import { Link } from 'react-router-dom'
 
 import { EmptyState } from '@/components/EmptyState'
 import { ErrorState } from '@/components/ErrorState'
-import { Button } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
 import { Chips } from '@/components/ui/chips'
 import { parseScope } from '@/features/analysis/scope'
 import { ScopeSelect } from '@/features/analysis/ScopeSelect'
 import { StatsTable, type StatsColumn, type StatsRow } from '@/features/analysis/StatsTable'
 import { useEventTeams } from '@/features/analysis/useEventTeams'
-import { actionsApi, type PlayerActions } from '@/lib/api'
+import { actionsApi, eventsApi, type PlayerActions, type Team } from '@/lib/api'
 import { formatNumber } from '@/lib/format'
+import { cn } from '@/lib/utils'
 
+import { AttackView } from './AttackView'
+import { PairsTable } from './PairsTable'
 import { ReceptionView } from './ReceptionView'
 import { ShotView } from './ShotView'
+import { useShots } from './useShots'
 
 interface ActionsTabProps {
   eventId: string
@@ -30,7 +36,7 @@ interface ActionsTabProps {
   onShowPlayer: (playerKey: string) => void
 }
 
-const VIEWS = ['', 'shots', 'reception'] as const
+const VIEWS = ['', 'shots', 'attack', 'pairs', 'reception'] as const
 
 type Row = StatsRow & PlayerActions
 
@@ -115,6 +121,7 @@ export function ActionsTab({
 
   return (
     <div className="mt-4 space-y-4">
+      <ScoutLinks eventId={eventId} teams={teams} />
       <ScopeSelect eventId={eventId} value={part} onChange={onPartChange} />
       <Chips
         label={t('shots.view')}
@@ -127,6 +134,10 @@ export function ActionsTab({
       />
       {view === 'shots' ? (
         <ShotView eventId={eventId} part={part} teams={teams} onWatch={onWatch} />
+      ) : view === 'attack' ? (
+        <AttackView eventId={eventId} part={part} teams={teams} onShowPlayer={onShowPlayer} />
+      ) : view === 'pairs' ? (
+        <PairsView eventId={eventId} part={part} teams={teams} onWatch={onWatch} />
       ) : view === 'reception' ? (
         <ReceptionView
           eventId={eventId}
@@ -170,6 +181,54 @@ export function ActionsTab({
       {auto > 0 && (
         <p className="text-sm text-muted-foreground">{t('actions.autoCount', { count: auto })}</p>
       )}
+    </div>
+  )
+}
+
+function PairsView({
+  eventId,
+  part,
+  teams,
+  onWatch,
+}: Pick<ActionsTabProps, 'eventId' | 'part' | 'onWatch'> & { teams: Team[] }) {
+  const { t } = useTranslation()
+  const data = useShots(eventId, part)
+  if (data.isPending) {
+    return <p className="text-sm text-muted-foreground">{t('common.loading')}</p>
+  }
+  if (data.isError && !data.data) {
+    return <ErrorState error={data.error} onRetry={() => void data.refetch()} />
+  }
+  return (
+    <div className={cn(data.isPlaceholderData && 'opacity-50')}>
+      <PairsTable shots={data.data?.shots ?? []} teams={teams} onWatch={onWatch} />
+    </div>
+  )
+}
+
+/** To everything known about the opponent; to both teams when neither is the owner's. */
+function ScoutLinks({ eventId, teams }: { eventId: string; teams: Team[] }) {
+  const { t } = useTranslation()
+  const event = useQuery({ queryKey: ['event', eventId], queryFn: () => eventsApi.get(eventId) })
+  const playing = teams.filter(
+    ({ id }) => id === event.data?.team_a_id || id === event.data?.team_b_id,
+  )
+  const rivals = playing.filter((team) => !team.is_mine)
+  if (rivals.length === 0) {
+    return null
+  }
+  return (
+    <div className="flex flex-wrap gap-2">
+      {rivals.map((team) => (
+        <Link
+          key={team.id}
+          to={`/teams/${team.id}/scout`}
+          className={buttonVariants({ variant: 'outline', size: 'sm' })}
+        >
+          <Binoculars size={16} aria-hidden />
+          {t('scout.title', { team: team.name })}
+        </Link>
+      ))}
     </div>
   )
 }

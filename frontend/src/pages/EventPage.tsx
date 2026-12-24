@@ -243,6 +243,7 @@ const DERIVED_QUERIES = [
   'actions',
   'event-actions',
   'event-shots',
+  'scout',
   'highlights',
   'review',
 ]

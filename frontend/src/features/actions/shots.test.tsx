@@ -32,6 +32,9 @@ const shot = (id: string, team: string, number: number, extra: Partial<Shot>): S
   result: 'point',
   zone: 5,
   speed_mps: 15,
+  phase: null,
+  pass_quality: null,
+  setter: null,
   ...extra,
 })
 

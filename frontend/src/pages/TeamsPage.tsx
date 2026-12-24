@@ -1,7 +1,7 @@
 import { useState } from 'react'
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Pencil, Plus, Trash2, X } from 'lucide-react'
+import { Binoculars, Pencil, Plus, Trash2, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router-dom'
 import { toast } from 'sonner'
@@ -10,13 +10,14 @@ import { confirmAction } from '@/components/confirm'
 import { EmptyState } from '@/components/EmptyState'
 import { ErrorState } from '@/components/ErrorState'
 import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Dialog } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Eyedropper } from '@/features/teams/Eyedropper'
 import { playersApi, teamsApi, type Team } from '@/lib/api'
+import { cn } from '@/lib/utils'
 
 interface TeamForm {
   name: string
@@ -296,6 +297,13 @@ function TeamCard({ team, onEdit, onDelete }: { team: Team; onEdit: () => void; 
           />
         </form>
       </div>
+      <Link
+        to={`/teams/${team.id}/scout`}
+        className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'mt-3')}
+      >
+        <Binoculars size={16} />
+        {t('scout.open')}
+      </Link>
     </Card>
   )
 }
