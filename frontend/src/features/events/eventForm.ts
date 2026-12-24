@@ -10,6 +10,13 @@ export interface EventForm {
   team_b_id: string
 }
 
+/** Today as an ISO day by this computer's clock. */
+export function today(): string {
+  const now = new Date()
+  const two = (value: number) => String(value).padStart(2, '0')
+  return `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`
+}
+
 export function toForm(event: Event | null): EventForm {
   return {
     kind: event?.kind ?? 'match',

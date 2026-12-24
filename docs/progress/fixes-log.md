@@ -866,3 +866,204 @@ Measured on the 11 hand-labelled rallies of the owner's hall:
 ### How to verify
 - Press "Знайти м'яч" on a processed video, watch the yellow dot in a rally and in the break after it.
 - `uv run pytest tests/unit/test_ball.py tests/unit/test_ball_net.py`
+
+## Whole match with one start, check before it (D60) 2026-12-24
+
+- "Обробити весь матч" on the event page queues all files in match order. One marked-up court is enough when the
+  camera did not move: the others take it over, the near team can be corrected before the start.
+- Before every local start the program checks court points, light, camera and disk and names the problem with its
+  time. Without findings it starts by itself. Before an upload it asks when the disk is too small.
+- The queue lists files in the order they are processed (the newest was on top before).
+- No migration, no new package.
+
+Measured in the cloud on real clips (1080p, 4 CPU cores):
+- About 1.3 s per clip for reading and comparing. A whole match file was not measured.
+- Two recordings, 6 pictures per clip against another clip: same camera position 72 of 72 matched, other position
+  or hall 0 of 84. In one recording the check found a small camera shift (7.5 px).
+- Light limit: ten pictures darkened by computer lost about a fifth of the players at brightness 45; normal
+  halls had 102–179. A really dark hall was not available.
+- Results take about 1.5 MB per minute on one clip; 5 MB are assumed.
+
+Known limits: a camera pushed for less than two samples (up to about 8 minutes in a 90-minute file) is only found
+by the full check during processing. If the WSL image was moved off `C:`, the disk warning names the wrong disk.
+
+### How to verify
+- Event with two or more files of one camera: mark the court in the first, press "Обробити весь матч".
+- `uv run pytest tests/integration/test_preflight.py`, `uv run pytest -m e2e -k one_calibration`
+
+## Simpler interface for newcomers 2026-12-24
+
+- Match page: a large "Крок N із 6" with the reason and one button; reports, edit and delete moved into two menus.
+- Court markup asks for one point after the other instead of waiting for a click on a name; after saving it says
+  what comes next.
+- Player: overlay switches in "Що показувати", "Дії гравців" folded until needed (remembered in the browser).
+- Progress of the running video beside "Обробка" and in the tab title on every page; a message when it is ready.
+- New event without required fields; first visit explains the program; text size in "Налаштування"; words in "Довідка".
+- Plain wording everywhere (DESIGN §8), "ти" and "ви" were mixed.
+- Fixed on the way: hints of disabled menu items were never visible; the ring said "17 %, Обробку завершено" for a
+  video that was only prepared; "Довідка" listed keys 1–6 instead of 1–9; the scoreboard asked to add a rally although
+  there were some.
+- Not touched: upload and processing toolbar, "Гравці на старті".
+- UI only: no migration, no new package, no API change.
+
+### How to verify
+- `./scripts/dev.sh`, make a new event with a short video and follow the steps on its page.
+- "Довідка", "Відкрити демо-матч": go to another page and wait for the message.
+- "Налаштування", "Розмір тексту": "Найбільший", also on a phone-wide window.
+
+## Players and numbers suggested at the start of a set (D62)
+
+- "Гравці на старті" has the button "Знайти гравців і номери". It suggests who stands on the frame and which number
+  they wear. The owner confirms, corrects or dismisses; nothing is saved without that.
+- Not processed yet: a job `starters` looks at 75 s around the frame. Processed: the answer comes from the tracks at once.
+- Numbers that were not read: the team's earlier numbers are offered as buttons, also for the owner's own clicks.
+- Checked by eye on four clips from three matches (about 47 players on the frames): 29 numbers were marked as read
+  surely, 28 of them right (a far 15 was read as 5). Numbers marked "не певно" are often wrong, mostly in the far half.
+- Not measured: how long the search takes on the laptop GPU, and a whole match. Detection ran on a CPU here, with
+  the same model exported to OpenVINO.
+- The whole job on a fifth clip of only 14 s: 10 players, 9 numbers marked sure, all right. One blue player right at
+  the net was put on the other team's side, so the yellow player with the same number got none.
+- Known limits: with little to go by, a player at the net can get the wrong team (it can be changed in the list);
+  now and then somebody standing right beside the court is suggested, the ✕ removes them.
+
+### How to verify
+- Calibrate a new video, open "Гравці на старті", press "Знайти гравців і номери" at the first serve, then
+  "Підтвердити прочитані" and "Зберегти гравців".
+- `uv run pytest tests/unit/test_starters.py`
+
+## Attack efficiency, pairs, runs of points and scouting 2026-12-24
+
+- Tab "Дії": "Ефективність атаки" (per player, after reception and in counter-attack) and "Пас і атака".
+  "Огляд": the longest runs of points. New page "Розбір гри" of a team over all its matches (D61, SPEC §5.9e, §5.9h).
+- `/events/{id}/shots` now says per attack how it came about and who set it. No migration, no new package.
+- Checked with the drawn match and with invented matches only. Built on the found actions (D54), which were
+  right in 63 to 76 % on short clips, so all of it is an estimate until the actions are checked. Limits of 5
+  and 10 cases are a first guess.
+- Not in Excel, the PDF report or the player profile.
+
+### How to verify
+- Open a processed match, "Дії" → "Ефективність атаки", "Пас і атака"; "Огляд" → "Серії очок".
+- "Дії" → "Розбір гри: …" or "Команди" → "Розбір гри".
+- `uv run pytest tests/unit/test_shots.py tests/integration/test_scout.py`
+
+## Quick recompute after corrections (D64)
+
+- `cv/reuse.py` keeps jumps, actions, serve speeds and player statistics by a hash of their inputs.
+- Faster in every run, also the first one: the jump search (camera part worked out once per person), the ball
+  trajectory (a lookup that grew with the square of the length), boxes of bridged gaps, ball hints.
+- A rally added, moved or deleted by hand queues `stats`. Before, its actions were missing or old until the
+  next track edit. Auto rallies found again keep their id, so an open rally stays open.
+- A stats run no longer overwrites a point or border the owner entered while it was running.
+
+Measured on a drawn match of 88 minutes (2.2 M boxes, 3031 tracks, 270 rallies), cloud CPU, video already read once,
+wall time of the jobs:
+
+| Correction | Before | Now |
+|---|---|---|
+| Jersey number for a player | 418 s | 35 s |
+| Track to another slot | not timed, about the same | 47 s |
+| Split / delete / merge a track | not timed, about the same | 52 / 45 / 49 s |
+| Rally moved | not recomputed | 6 s |
+
+- "Before" was timed once for the jersey number and once for a run without any correction (425 s): the old code
+  redid everything each time. Other work ran on the same computer, so read the times as rough.
+- The first run after an update has nothing kept: 180 to 260 s there, instead of 425 s.
+- Old and new code gave identical files for that match (it has no jumps and no measured serves). Jumps were
+  compared on 120 simulated people and one real clip: the same ones, differences below 1e-14 m.
+- Not measured: a real match, the owner's laptop. New calibration points still redo everything.
+
+### How to verify
+- On a processed match give a player a number, then look at "Черга": the first run fills the kept files, the
+  second correction is quick.
+- Add a rally on the timeline: its actions appear after a few seconds.
+- `uv run pytest tests/unit/test_reuse.py`, `uv run pytest -m e2e -k full_run`
+
+## Who serves (D63) 2026-12-24
+
+Asked for by the owner: accuracy first. The server feeds the score, the rotations and the serve speed,
+and serve speed had been found for only 4 of 13 rallies.
+
+**Control set.** 54 real serves from seven matches in seven halls, plus four starts in the middle of a rally,
+with the right answer for each (which half, at what second). `scripts/check-serves.py` measures any change
+of the rules on them in under a minute, without GPU or videos. The set is not in the repo, because it comes
+from other people's videos. Two halls (7 serves) are for checking only.
+
+**Causes.** From behind the court the depth of a far ball is nearly free, so tosses were read as serves of
+the other team; far servers hide behind their own team, or their feet are cut off by the picture; jump
+servers had already left the service zone when they were looked for; aces had no second touch and were
+dropped.
+
+| 1 s of video before the hit | before | after |
+|---|---|---|
+| Five halls used while writing the rules, 47 serves: right team | 33 | 46 |
+| … wrong team | 4 | 0 |
+| … right team and right moment | 25 | 44 |
+| … server named (track found) | 15 | 36 |
+| … serve speed | 15 | 31 |
+| Two halls never used for it, 7 serves: right team | 5 | 7 |
+| … server named / serve speed | 2 / 2 | 2 / 2 |
+| Older labels of all actions (63): right team and name | 48 | 48 |
+
+With 2 and 3 s before the hit: right team 45 and 43 of 47, wrong 1 and 2 (before: 32 and 33, wrong 3 and 3).
+Working out one rally takes 0.34 s instead of 0.25 s on the cloud machine.
+
+**Limits.**
+- The labels were made by Claude from single frames, and the rules were written on the five halls, so those
+  numbers flatter them. Seven serves in new halls say little.
+- "Server named" means that a track was given. They were looked at by eye; two wrong ones (a front player
+  whose hidden feet put them behind the line) were removed afterwards, one more is doubtful.
+- Not measured: a whole match, the score at its end, the laptop. The points lost in the owner's match were
+  not looked at, because it is not known which ones they are.
+- A serve into the net that nobody touches (1 of 47) still gets no team.
+
+**How to verify:** press "Обробити" again on a video, then compare score, server and serve speed in the tab
+"Дії" with the picture. With the control set: `cd backend && uv run python ../scripts/check-serves.py FOLDER`.
+
+## Court found by its lines (D65) 2026-12-24
+
+- "Розмітка поля" of a video without calibration searches for the court by itself and asks whether it is right.
+  Nothing is stored before "Так, зберегти"; every point can be corrected. SPEC §5.2a.
+- `cv/court_lines.py`, `POST /videos/{id}/calibration/suggest`. No migration, no new package.
+- Checked by eye on 72 one-minute clips from seven halls (not in the repo). The minimum score was set on the same
+  clips, so other halls may do worse:
+
+| | clips | proposed | right court | not proposed |
+|---|---|---|---|---|
+| six halls, camera behind the court or in a corner | 62 | 57 | 57 | 5 (4 of them would have been right) |
+| owner's hall, corner camera, far lines faded | 10 | 0 | – | 10 |
+
+- In one hall (9 of the 57) the near attack line usually lands on a badminton line 20–30 cm beside the real one.
+- 8 of the 57 have too few readable lines: four points, accuracy "unknown", with a warning.
+- Owner's hall: after two clicks on the near corners the court was found in all 7 clips tried. The sidelines fit,
+  but the length is a rough guess: with the same fixed camera the far end differed by up to about 2 m from clip to
+  clip. So the far corners have to be corrected by hand there.
+- Wrong clicks usually give no proposal, but not always (1 of the tried clips gave a wrong court).
+- Takes 16 to 26 s per search on the cloud processor; not measured on the laptop. One search at a time.
+
+### How to verify
+- `./scripts/dev.sh`, upload a video, open "Розмітити поле" and wait: the drawn lines must lie on the volleyball lines.
+- Owner's hall: click the two near corners, then "Знайти решту точок автоматично", then check the far corners.
+- `uv run pytest tests/unit/test_court_lines.py`
+
+## Check of the joined night branches 2026-12-24
+
+PRs 54–60 were joined on one branch and the joined code was read and tested. Found and fixed:
+
+- **Texts lost by the merge.** PRs 56 and 60 both added `calibration.suggest` to `uk.json`; the second group silently
+  replaced the first, so the page would have shown raw keys. PR 60's texts are now `calibration.findCourt`. A new test
+  (`i18n/texts.test.ts`) fails on a doubled key and on a key that has no text.
+- **A correction waited behind a whole match.** With all files of a match queued at once, the statistics after a correction
+  came last. Ready `postprocess`/`stats` jobs now run before the next video (SPEC §7).
+- **"Це не розіграш" in the review of doubtful rallies**, and taking it back, left the statistics as they were. Both now
+  queue the same recomputation as deleting a rally does.
+- **Unsure numbers were taken in bulk.** "Підтвердити прочитані" also filled in numbers read without certainty on players
+  already marked. They now need a click each, like all other unsure ones.
+- **A second attack in a row** (touches in between missed) counted as an attack after the reception; it is a counter-attack.
+- The search for players showed the progress of the whole processing in the menu and tab title; now its own.
+- Check before the start: choosing "—" as the near team stopped the start with "team not found".
+- Folding away "Дії гравців" left an action waiting unseen, and the next key did not open the panel.
+- A damaged file of kept results stopped the recomputation instead of only making it slower.
+- The queue shows the running video first, also when it is a correction. Leftover words ("Клікніть", "черга",
+  "експорт") follow DESIGN §8.
+
+**Limits.** Drawn matches, short clips and the control set of serves only: no whole real match, no laptop, no GPU.

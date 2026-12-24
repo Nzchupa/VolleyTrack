@@ -5,6 +5,7 @@ import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
 import type { Team } from '@/lib/api'
 
+import { NumberChoices } from './NumberChoices'
 import { anchorLabel, type DraftAnchor, type ResolvedAnchor } from './anchors'
 
 interface AnchorsPanelProps {
@@ -14,6 +15,9 @@ interface AnchorsPanelProps {
   savedFrames: number[]
   frameIdx: number
   saving: boolean
+  // Number read on a marked player without one, and the numbers their team played with.
+  hints: Record<string, number>
+  choices: (teamId: string | null) => number[]
   onChange: (key: string, patch: Partial<DraftAnchor>) => void
   onRemove: (key: string) => void
   onSave: () => void
@@ -29,6 +33,8 @@ export function AnchorsPanel({
   savedFrames,
   frameIdx,
   saving,
+  hints,
+  choices,
   onChange,
   onRemove,
   onSave,
@@ -114,6 +120,21 @@ export function AnchorsPanel({
                     })
                   }
                 />
+                {!anchor.number &&
+                  (hints[anchor.key] !== undefined ? (
+                    <Button
+                      size="sm"
+                      onClick={() => onChange(anchor.key, { number: String(hints[anchor.key]) })}
+                    >
+                      {t('calibration.suggest.isIt', { number: hints[anchor.key] })}{' '}
+                      {t('calibration.suggest.yes')}
+                    </Button>
+                  ) : (
+                    <NumberChoices
+                      numbers={choices(anchor.effectiveTeamId)}
+                      onPick={(number) => onChange(anchor.key, { number: String(number) })}
+                    />
+                  ))}
                 <label className="flex items-center gap-1 text-sm">
                   <input
                     type="checkbox"

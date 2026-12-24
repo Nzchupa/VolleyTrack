@@ -8,6 +8,7 @@ nicht aus einem früheren Lauf der App.
 from __future__ import annotations
 
 import io
+import json
 import re
 
 import cv2
@@ -20,7 +21,8 @@ from sqlalchemy import delete, func, select
 from volleytrack.cv import ball as ball_cv
 from volleytrack.cv import drawn_match as sm
 from volleytrack.db import session as db_session_module
-from volleytrack.db.models import Base, Calibration, Job, Video
+from volleytrack.db.models import Base, Calibration, Job, User, Video
+from volleytrack.services import track_edits as track_edits_service
 from volleytrack.worker import processor as processor_module
 
 pytestmark = pytest.mark.e2e
@@ -208,6 +210,54 @@ class OtherOrder(sm.PixelDetector):
     kinds = ("staff", "B", "A")
 
 
+def test_a_correction_gives_the_numbers_of_a_full_run(match: App) -> None:
+    """Kept results change nothing: without them the same comes out, only later.
+
+    DE: Aufgehobene Ergebnisse ändern nichts: ohne sie kommt dasselbe heraus, nur später.
+    """
+    video = match.ids["video1"]
+    folder = next(p.parent for p in match.data_dir.rglob("tracks_raw.parquet") if video in str(p))
+    kept = ("kept_jumps.json.gz", "kept_stats.json.gz")
+
+    def results() -> dict:
+        names = ("stats.json", "touches.json", "ball_hints.json", "serves.json", "jumps.json")
+        return {name: json.loads((folder / name).read_text()) for name in names}
+
+    def expect_same_as_a_full_run() -> None:
+        quick = results()
+        for name in kept:
+            (folder / name).unlink()
+        with db_session_module.get_session_factory()() as db:
+            user = db.scalar(select(User))
+            track_edits_service.enqueue_refresh(db, user, video_id=video)
+        match.work()
+        assert results() == quick
+
+    rallies = match.get(f"/videos/{video}/rallies")
+    tracks = match.get(f"/videos/{video}/tracks")
+    player = max((t for t in tracks if t["team_id"]), key=lambda t: t["frame_to"] - t["frame_from"])
+    cut = rallies[1]["frame_start"] - 50
+    payload = {"track_no": player["track_no"], "frame_idx": cut}
+    match.post(f"/videos/{video}/track-edits", op="split", payload=payload)
+    match.work()
+    expect_same_as_a_full_run()
+
+    # A rally the program missed: its actions appear without processing the video again.
+    # DE: Ein übersehener Ballwechsel: seine Aktionen kommen ohne neue Verarbeitung.
+    missed = rallies[1]
+    match.call("DELETE", f"/rallies/{missed['id']}")
+    match.work()
+    assert missed["id"] not in results()["touches.json"]
+    # Found again, the others are still the same rows (DE: die anderen bleiben dieselben).
+    left = [r["id"] for r in match.get(f"/videos/{video}/rallies")]
+    assert left == [r["id"] for r in rallies if r is not missed]
+    span = {key: missed[key] for key in ("frame_start", "frame_end")}
+    added = match.post(f"/videos/{video}/rallies", **span)
+    match.work()
+    assert len(results()["touches.json"][added["id"]]["touches"]) >= 3
+    expect_same_as_a_full_run()
+
+
 def test_processing_again_keeps_the_owners_work(match: App, footage: Footage, monkeypatch) -> None:
     enter_lineups(match)
     video = match.ids["video1"]
@@ -353,6 +403,28 @@ def test_attack_map_and_reception_quality(match: App, footage: Footage) -> None:
     rated = [r["quality"] for r in found["receptions"] if r["quality"] is not None]
     assert len(rated) >= 3
     assert rated.count(3) >= 0.7 * len(rated)
+
+    # Every rally is drawn as serve, reception, set, attack, dig, set, attack …
+    # DE: Jeder Ballwechsel ist als Aufschlag, Annahme, Pass, Angriff, Abwehr … gezeichnet.
+    phases: dict[str, list[str | None]] = {}
+    for attack in sorted(attacks, key=lambda s: s["t_s"]):
+        phases.setdefault(attack["rally_id"], []).append(attack["phase"])
+    firsts = [mine[0] for mine in phases.values()]
+    later = [phase for mine in phases.values() for phase in mine[1:]]
+    assert firsts.count("reception") >= 0.7 * len(firsts)
+    assert later and set(later) == {"counter"}
+    assert sum(s["setter"] is not None for s in attacks) >= 0.7 * len(attacks)
+
+    # The same shots, once per team, on the scouting pages.
+    # DE: Dieselben Schläge, je Team, auf den Seiten zur Gegneranalyse.
+    event = match.get(f"/events/{match.ids['event']}")
+    seen = []
+    for team_id in (event["team_a_id"], event["team_b_id"]):
+        scouted = match.get(f"/teams/{team_id}/scout")
+        mine = next(e for e in scouted["events"] if e["event_id"] == event["id"])
+        assert {s["team_id"] for s in mine["shots"]} <= {team_id}
+        seen += [s["id"] for s in mine["shots"]]
+    assert sorted(seen) == sorted(s["id"] for s in found["shots"])
 
 
 def test_power_cut_during_detection(match: App, monkeypatch) -> None:
@@ -592,3 +664,35 @@ def test_training_without_teams(empty_app: App, footage: Footage) -> None:
     # DE: Mit halb so vielen Frames geht mal jemand verloren: weitere Tracks sind in Ordnung.
     slots = {f"{side}{n}" for side in "AB" for n in range(1, 7)}
     assert slots <= {p["label"] for p in stats["players"].values()}
+
+
+def test_whole_match_from_one_calibration(empty_app: App, footage: Footage) -> None:
+    """Two files, one calibrated: the check offers it for the other, one start does both."""
+    app = empty_app
+    teams = {
+        name: app.post("/teams", name=f"Команда {name}", color_primary=sm.HEX[name])["id"]
+        for name in ("A", "B")
+    }
+    event = app.post("/events", title="E", team_a_id=teams["A"], team_b_id=teams["B"])["id"]
+    videos = [app.upload(event, path) for path in footage.paths]
+    app.work()
+    app.calibrate(videos[0], teams[footage.truth[0].near])
+
+    checked = app.get(f"/events/{event}/preflight")["videos"]
+    assert [(v["reason"], v["warnings"]) for v in checked] == [(None, [])] * 2
+    source = checked[1]["calibration"]
+    assert source["video_id"] == videos[0]
+    # The teams changed sides between the files, which only the owner knows.
+    # DE: Zwischen den Dateien wurden die Seiten getauscht, das weiß nur der Besitzer.
+    copied = {
+        "video_id": source["video_id"],
+        "frame_idx": source["frame_idx"],
+        "near_side_team_id": teams[footage.truth[1].near],
+    }
+    items = [{"video_id": videos[0]}, {"video_id": videos[1], "calibration": copied}]
+    assert app.post(f"/events/{event}/process", preset="balanced", videos=items) == {"queued": 2}
+    app.work()
+
+    assert [v["status"] for v in app.get(f"/events/{event}/videos")] == ["processed"] * 2
+    for video, truth in zip(videos, footage.truth, strict=True):
+        assert len(app.get(f"/videos/{video}/rallies")) == len(truth.rallies)

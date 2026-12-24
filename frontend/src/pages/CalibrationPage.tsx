@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { X } from 'lucide-react'
-import { useParams } from 'react-router-dom'
+import { useNavigate, useParams } from 'react-router-dom'
 
 import { BackButton } from '@/components/BackButton'
 import { confirmAction } from '@/components/confirm'
@@ -17,8 +17,18 @@ import {
   type ResolvedAnchor,
 } from '@/features/calibration/anchors'
 import { CalibrationAccuracy } from '@/features/calibration/CalibrationAccuracy'
+import { CalibrationGuide } from '@/features/calibration/CalibrationGuide'
+import { nextPoint } from '@/features/calibration/nextPoint'
 import { CourtDiagram } from '@/features/calibration/CourtDiagram'
+import { CourtSuggestion, type SuggestionState } from '@/features/calibration/CourtSuggestion'
 import { FrameCanvas } from '@/features/calibration/FrameCanvas'
+import { SuggestionsPanel } from '@/features/calibration/SuggestionsPanel'
+import {
+  matchSuggestions,
+  numberChoices,
+  type OpenSuggestion,
+} from '@/features/calibration/suggestions'
+import { canSearchFrom } from '@/features/calibration/hints'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { Select } from '@/components/ui/select'
@@ -27,6 +37,7 @@ import {
   calibrationApi,
   eventsApi,
   notReady,
+  startersApi,
   teamsApi,
   videosApi,
   type PlayerAnchor,
@@ -58,12 +69,30 @@ function toDraft(anchor: PlayerAnchor): DraftAnchor {
 
 let draftCounter = 0
 
+function newDraft(x_px: number, y_px: number, number = '', team_id = ''): DraftAnchor {
+  draftCounter += 1
+  return {
+    key: `new-${draftCounter}`,
+    x_px,
+    y_px,
+    team_id,
+    number,
+    libero: false,
+    savedZone: null,
+  }
+}
+
+// While the slider moves, suggestions are asked only for the frame it rests on.
+// DE: Während der Regler läuft, werden Vorschläge nur für das Ruhebild geholt.
+const SETTLE_MS = 300
+
 export default function CalibrationPage() {
   const { eventId, videoId } = useParams<{
     eventId: string
     videoId: string
   }>()
   const { t } = useTranslation()
+  const navigate = useNavigate()
   const [frameIdx, setFrameIdx] = useState(0)
   const [selectedName, setSelectedName] = useState<string | null>(null)
   const [placedPoints, setPlacedPoints] = useState<Record<string, PlacedPoint>>({})
@@ -103,7 +132,11 @@ export default function CalibrationPage() {
   // DE: Gespeicherte Punkte zeigen; Punkte, die gerade gesetzt werden, bleiben.
   const touched = useRef(false)
   const [pointsDirty, setPointsDirty] = useState(false)
+  // Counts changes, so an answer that comes late can tell that it is out of date.
+  // DE: Zählt Änderungen, damit eine späte Antwort erkennt, dass sie überholt ist.
+  const editRef = useRef(0)
   const touch = (value: boolean) => {
+    editRef.current += 1
     touched.current = value
     setPointsDirty(value)
   }
@@ -120,6 +153,7 @@ export default function CalibrationPage() {
     setNearSideTeamId(saved.data.near_side_team_id ?? '')
   }, [saved.data])
 
+  const placedNames = Object.keys(placedPoints)
   const width = video.data?.width ?? 1280
   const height = video.data?.height ?? 720
   const frameCount = Math.round((video.data?.duration_s ?? 0) * (video.data?.fps ?? 25))
@@ -156,6 +190,8 @@ export default function CalibrationPage() {
       }),
     onSuccess: (calibration) => {
       touch(false)
+      setSuggestion(null)
+      setSelectedName(null)
       toast.success(t('common.saved'))
       queryClient.setQueryData(['calibration', videoId], calibration)
       void queryClient.invalidateQueries({ queryKey: ['anchors', videoId] })
@@ -238,6 +274,79 @@ export default function CalibrationPage() {
     [drafts, courtMap, sideTeams, dirty],
   )
 
+  // Players and numbers the program found on this frame, offered for confirmation.
+  // DE: Vom Programm in diesem Frame gefundene Spieler und Nummern, zur Bestätigung.
+  const [settledFrame, setSettledFrame] = useState(frameIdx)
+  useEffect(() => {
+    const timer = setTimeout(() => setSettledFrame(frameIdx), SETTLE_MS)
+    return () => clearTimeout(timer)
+  }, [frameIdx])
+  const starters = useQuery({
+    queryKey: ['starters', videoId, settledFrame],
+    queryFn: () => startersApi.get(videoId!, settledFrame),
+    enabled: mode === 'players' && calibrated,
+    refetchInterval: (query) =>
+      ['queued', 'running'].includes(query.state.data?.status ?? '') ? 1500 : false,
+  })
+  const found = settledFrame === frameIdx ? starters.data : undefined
+  const findStarters = useMutation({
+    mutationFn: (frame: number) => startersApi.find(videoId!, frame),
+    onSuccess: (result, frame) => {
+      setDismissed((prev) => prev.filter((key) => !key.startsWith(`${frame}/`)))
+      queryClient.setQueryData(['starters', videoId, frame], result)
+      void queryClient.invalidateQueries({ queryKey: ['jobs'] })
+    },
+    onError: (error) => toast.error(error.message),
+  })
+  const [dismissed, setDismissed] = useState<string[]>([])
+  const { open, hints, sureHints } = useMemo(() => {
+    if (!courtMap || !found?.players?.length) {
+      return { open: [], hints: {}, sureHints: {} }
+    }
+    const matched = matchSuggestions(
+      found.players,
+      resolved,
+      (x_px, y_px) => projectPoint(courtMap, x_px, y_px),
+      sideTeams,
+    )
+    return {
+      ...matched,
+      open: matched.open.filter((player) => !dismissed.includes(`${frameIdx}/${player.key}`)),
+    }
+  }, [courtMap, found, resolved, sideTeams, dismissed, frameIdx])
+  const choices = (teamId: string | null) =>
+    numberChoices(found?.known_numbers, teamId, resolved, open)
+
+  // At the net the feet can seem to be on the other side; the program knows the player by
+  // looks, so then the team is set instead of left to the side of the click.
+  // DE: Am Netz scheinen die Füße manchmal auf der anderen Seite; das Programm erkennt den
+  // Spieler am Aussehen, dann wird das Team gesetzt statt der Seite des Klicks überlassen.
+  function suggestedDraft(player: OpenSuggestion, number: number | null): DraftAnchor {
+    const byFeet =
+      courtMap && projectPoint(courtMap, player.x_px, player.y_px).y_m >= NET_Y_M ? 'far' : 'near'
+    return newDraft(
+      player.x_px,
+      player.y_px,
+      number === null ? '' : String(number),
+      byFeet === player.side ? '' : (player.teamId ?? ''),
+    )
+  }
+
+  function acceptSuggestion(player: OpenSuggestion, number: number | null) {
+    changeDrafts((prev) => [...prev, suggestedDraft(player, number)])
+  }
+
+  function acceptAll() {
+    changeDrafts((prev) => [
+      ...prev.map((draft) =>
+        draft.key in sureHints ? { ...draft, number: String(sureHints[draft.key]) } : draft,
+      ),
+      ...open
+        .filter((player) => player.sure)
+        .map((player) => suggestedDraft(player, player.number)),
+    ])
+  }
+
   const replaceAnchors = (frame: number, anchorsNow: PlayerAnchor[]) => {
     queryClient.setQueryData<PlayerAnchor[]>(['anchors', videoId], (prev) => [
       ...(prev ?? []).filter((a) => a.frame_idx !== frame),
@@ -280,12 +389,70 @@ export default function CalibrationPage() {
     // DE: Die Kopie ersetzt die Anzeige; Speichern der alten Punkte höbe sie auf.
     onSuccess: (calibration) => {
       touch(false)
+      setSuggestion(null)
+      setSelectedName(null)
       queryClient.setQueryData(['calibration', videoId], calibration)
       void queryClient.invalidateQueries({ queryKey: ['anchors', videoId] })
       toast.success(t('calibration.copied'))
     },
     onError: (error) => toast.error(error.message),
   })
+
+  // The court found from its lines, offered until the user saves, corrects or drops it.
+  // DE: Das an den Linien gefundene Feld, angeboten bis zum Speichern, Ändern oder Verwerfen.
+  const [suggestion, setSuggestion] = useState<SuggestionState | null>(null)
+  const { mutate: searchCourt } = useMutation({
+    mutationFn: (points: Record<string, [number, number]>) =>
+      calibrationApi.suggest(videoId!, { frame_idx: frameIdx, points }),
+    onMutate: () => {
+      setSuggestion('searching')
+      return { edit: editRef.current }
+    },
+    onSuccess: (result, points, context) => {
+      // Points placed in the meantime are the user's word and stay.
+      // DE: Inzwischen gesetzte Punkte gelten und bleiben.
+      if (context.edit !== editRef.current) {
+        setSuggestion(null)
+        return
+      }
+      const hinted = Object.keys(points).length > 0
+      if (!result.found) {
+        setSuggestion(hinted ? 'missingHints' : 'missing')
+        if (!hinted) {
+          setSelectedName('corner_bl')
+        }
+        return
+      }
+      touch(true)
+      setPlacedPoints(
+        Object.fromEntries(
+          Object.entries(result.points).map(([name, [x_px, y_px]]) => [name, { x_px, y_px }]),
+        ),
+      )
+      setSelectedName(null)
+      setSuggestion('found')
+    },
+    onError: (_error, _points, context) => {
+      setSuggestion(context?.edit === editRef.current ? 'failed' : null)
+    },
+  })
+
+  // Nothing saved yet: ask for the first point at once instead of waiting for a click on its name.
+  // DE: Noch nichts gespeichert: gleich nach dem ersten Punkt fragen.
+  const fresh = saved.isError && notReady(saved.error)
+  useEffect(() => {
+    if (fresh) {
+      setSelectedName((name) => name ?? nextPoint([], null))
+    }
+  }, [fresh])
+  const searched = useRef(false)
+  const videoLoaded = Boolean(video.data)
+  useEffect(() => {
+    if (fresh && videoLoaded && !searched.current) {
+      searched.current = true
+      searchCourt({})
+    }
+  }, [fresh, videoLoaded, searchCourt])
 
   // 404 = not calibrated yet, which is where everybody starts.
   // DE: 404 = noch nicht kalibriert, der normale Anfang.
@@ -303,6 +470,7 @@ export default function CalibrationPage() {
 
   function removePoint(name: string) {
     touch(true)
+    setSuggestion(null)
     setPlacedPoints((prev) =>
       Object.fromEntries(Object.entries(prev).filter(([key]) => key !== name)),
     )
@@ -311,27 +479,19 @@ export default function CalibrationPage() {
 
   function placePoint(x_px: number, y_px: number) {
     if (mode === 'players') {
-      draftCounter += 1
-      changeDrafts((prev) => [
-        ...prev,
-        {
-          key: `new-${draftCounter}`,
-          x_px,
-          y_px,
-          team_id: '',
-          number: '',
-          libero: false,
-          savedZone: null,
-        },
-      ])
+      changeDrafts((prev) => [...prev, newDraft(x_px, y_px)])
       return
     }
     if (!selectedName) {
       return
     }
     touch(true)
+    setSuggestion(null)
+    const correcting = selectedName in placedPoints
     setPlacedPoints((prev) => ({ ...prev, [selectedName]: { x_px, y_px } }))
-    setSelectedName(null)
+    setSelectedName(
+      correcting ? null : nextPoint([...Object.keys(placedPoints), selectedName], selectedName),
+    )
   }
 
   return (
@@ -345,6 +505,40 @@ export default function CalibrationPage() {
 
       <div className="mt-4 grid gap-6 lg:grid-cols-[1fr_260px]">
         <div className="min-w-0">
+          {mode === 'court' && suggestion && (
+            <CourtSuggestion
+              state={suggestion}
+              rough={placedNames.length < 6}
+              saving={save.isPending}
+              onAccept={() => save.mutate()}
+              onReject={() => {
+                touch(false)
+                setSuggestion(null)
+                setPlacedPoints({})
+                setSelectedName(nextPoint([], null))
+              }}
+            />
+          )}
+          {mode === 'court' && suggestion !== 'found' && (
+            <CalibrationGuide
+              placed={new Set(placedNames)}
+              selected={selectedName}
+              correcting={selectedName !== null && selectedName in placedPoints}
+              onSkip={() => setSelectedName(nextPoint(placedNames, selectedName))}
+            />
+          )}
+          {mode === 'court' &&
+            suggestion !== 'searching' &&
+            suggestion !== 'found' &&
+            (placedNames.length === 0 || (placedNames.length < 6 && canSearchFrom(placedNames))) && (
+              <Button variant="outline" className="mb-3" onClick={() => searchCourt(pointsDict)}>
+                {t(
+                  placedNames.length === 0
+                    ? 'calibration.findCourt.start'
+                    : 'calibration.findCourt.startHints',
+                )}
+              </Button>
+            )}
           <div className="mb-2 flex items-center gap-3">
             <Label htmlFor="calibration-frame" className="text-muted-foreground">
               {t('calibration.frame')}
@@ -359,7 +553,7 @@ export default function CalibrationPage() {
               className="min-w-0 flex-1"
             />
             <span className="text-sm tabular-nums">
-              {frameIdx} · {formatClock(frameIdx / (video.data?.fps ?? 25))}
+              {formatClock(frameIdx / (video.data?.fps ?? 25))}
             </span>
           </div>
 
@@ -370,12 +564,21 @@ export default function CalibrationPage() {
             lines={preview.data?.lines}
             markers={
               mode === 'players'
-                ? resolved.map((anchor, index) => ({
-                    x_px: anchor.x_px,
-                    y_px: anchor.y_px,
-                    label: anchorLabel(anchor, index),
-                    far: anchor.side === 'far',
-                  }))
+                ? [
+                    ...open.map((player) => ({
+                      x_px: player.x_px,
+                      y_px: player.y_px,
+                      label: player.number === null ? '?' : `${player.number}?`,
+                      far: player.side === 'far',
+                      suggested: true,
+                    })),
+                    ...resolved.map((anchor, index) => ({
+                      x_px: anchor.x_px,
+                      y_px: anchor.y_px,
+                      label: anchorLabel(anchor, index),
+                      far: anchor.side === 'far',
+                    })),
+                  ]
                 : undefined
             }
             clickable={mode === 'players' && calibrated}
@@ -405,7 +608,23 @@ export default function CalibrationPage() {
           </div>
 
           {mode === 'players' && (
-            <div className="mt-3">
+            <div className="mt-3 space-y-4">
+              {calibrated && (
+                <SuggestionsPanel
+                  starters={found}
+                  open={open}
+                  hints={Object.keys(sureHints).length}
+                  teams={teams.data ?? []}
+                  requesting={findStarters.isPending}
+                  choices={choices}
+                  onSearch={() => findStarters.mutate(frameIdx)}
+                  onAccept={acceptSuggestion}
+                  onAcceptAll={acceptAll}
+                  onDismiss={(player) =>
+                    setDismissed((prev) => [...prev, `${frameIdx}/${player.key}`])
+                  }
+                />
+              )}
               {calibrated ? (
                 <AnchorsPanel
                   anchors={resolved}
@@ -414,6 +633,8 @@ export default function CalibrationPage() {
                   savedFrames={savedFrames}
                   frameIdx={frameIdx}
                   saving={saveAnchors.isPending || deleteAnchors.isPending}
+                  hints={hints}
+                  choices={choices}
                   onChange={(key, patch) => {
                     changeDrafts((prev) => prev.map((d) => (d.key === key ? { ...d, ...patch } : d)))
                   }}
@@ -478,14 +699,14 @@ export default function CalibrationPage() {
                 </div>
               )}
 
-              <div className="mt-4 flex flex-wrap items-center gap-4">
+              <div className="mt-4 space-y-2">
                 {preview.isError && (
                   <span role="alert" className="text-sm text-destructive">
                     {preview.error.message}
                   </span>
                 )}
                 <div className="flex flex-wrap items-center gap-2">
-                  <Label htmlFor="near-side-team" className="whitespace-nowrap">
+                  <Label htmlFor="near-side-team">
                     {t('calibration.nearSideTeam')}
                   </Label>
                   <Select
@@ -505,7 +726,28 @@ export default function CalibrationPage() {
                     ))}
                   </Select>
                 </div>
+                <p className="text-xs text-muted-foreground">{t('calibration.nearSideHint')}</p>
               </div>
+
+              {save.isSuccess && !pointsDirty && (
+                <div
+                  role="status"
+                  className="mt-4 space-y-3 rounded-lg border border-primary bg-card p-4"
+                >
+                  <p>
+                    <span className="font-semibold">{t('calibration.next.title')}</span>{' '}
+                    {t('calibration.next.text')}
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <Button onClick={() => navigate(`/events/${eventId}`)}>
+                      {t('calibration.next.back')}
+                    </Button>
+                    <Button variant="outline" onClick={() => setMode('players')}>
+                      {t('calibration.next.players')}
+                    </Button>
+                  </div>
+                </div>
+              )}
 
               <div className="mt-4 flex flex-wrap items-center gap-2">
                 <Button

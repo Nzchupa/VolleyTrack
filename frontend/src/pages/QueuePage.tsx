@@ -163,6 +163,8 @@ export default function QueuePage() {
         </Button>
       </div>
 
+      <p className="mt-1 max-w-prose text-muted-foreground">{t('pages.queue.intro')}</p>
+
       {jobs.isError && (
         <p role="alert" className="mt-4 text-sm text-destructive">
           {t('job.offline')}

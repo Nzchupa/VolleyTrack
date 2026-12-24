@@ -17,8 +17,17 @@ from volleytrack.db.repositories import videos as videos_repo
 # "ball" runs right after "detect" so both GPU passes stay together; "stats" uses it.
 # DE: "ball" läuft direkt nach "detect", damit beide GPU-Läufe zusammenbleiben.
 PROCESSING_KINDS = ("detect", "ball", "track", "postprocess", "stats")
+# What a correction asks for: short, and without the GPU.
+# DE: Was eine Korrektur auslöst: kurz und ohne GPU.
+RECOMPUTE_KINDS = ("postprocess", "stats")
 UPSTREAM_FAILED = "upstream failed"
 EXPORT_KIND = "export"
+# Finds the players at the start of a set (services/starters.py).
+# DE: Findet die Spieler am Satzbeginn (services/starters.py).
+STARTERS_KIND = "starters"
+# Not steps of the processing chain: they stop nothing and nothing waits for them.
+# DE: Keine Schritte der Verarbeitungskette: sie stoppen nichts, und nichts wartet auf sie.
+SEPARATE_KINDS = (EXPORT_KIND, STARTERS_KIND)
 ACTIVE_STATUSES = ("queued", "running")
 
 
@@ -79,15 +88,16 @@ def cancel_downstream(db: Session, job: Job, *, error: str = UPSTREAM_FAILED) ->
 
     Separately queued work (another run, a refresh after an edit) is left alone.
 
-    Exports are not part of the chain: cancelling one stops nothing else.
-    DE: Exporte gehören nicht zur Kette: ihr Abbruch stoppt nichts anderes.
+    Exports and searches for players are not part of the chain: cancelling one stops
+    nothing else.
+    DE: Exporte und Spielersuchen gehören nicht zur Kette: ihr Abbruch stoppt nichts anderes.
     """
-    if job.kind == EXPORT_KIND:
+    if job.kind in SEPARATE_KINDS:
         return 0
     later = db.scalars(
         select(Job).where(
             Job.video_id == job.video_id,
-            Job.kind != EXPORT_KIND,
+            Job.kind.not_in(SEPARATE_KINDS),
             Job.created_at > job.created_at,
             Job.created_at <= _chain_window(job)[1],
             Job.status.in_(ACTIVE_STATUSES),
@@ -110,7 +120,7 @@ def cancel_job(db: Session, user: User, job_id: str, storage: Storage | None = N
         if (
             storage is not None
             and video is not None
-            and job.kind != EXPORT_KIND
+            and job.kind not in SEPARATE_KINDS
             and video.status == "processing"
         ):
             video.status = status_after_stop(storage, video, "calibrated")
@@ -171,11 +181,11 @@ def retry_job(db: Session, user: User, job_id: str) -> Job | None:
         start, end = _chain_window(job)
         chain = (
             []
-            if job.kind == EXPORT_KIND
+            if job.kind in SEPARATE_KINDS
             else db.scalars(
                 select(Job).where(
                     Job.video_id == job.video_id,
-                    Job.kind != EXPORT_KIND,
+                    Job.kind.not_in(SEPARATE_KINDS),
                     Job.created_at.between(start, end),
                     Job.status.in_(["failed", "cancelled"]),
                 )
@@ -204,14 +214,14 @@ def _is_ready(db: Session, job: Job) -> bool:
     DE: Ein Job wartet nur auf frühere Arbeit am selben Video, die noch laufen wird.
     Beendete, gescheiterte und abgebrochene Jobs blockieren nie.
     """
-    if job.kind == "proxy":
+    if job.kind in ("proxy", STARTERS_KIND):
         return True
     busy = db.scalar(
         select(Job.id)
         .where(
             Job.video_id == job.video_id,
             Job.id != job.id,
-            Job.kind != EXPORT_KIND,
+            Job.kind.not_in(SEPARATE_KINDS),
             Job.status.in_(ACTIVE_STATUSES),
             Job.created_at < job.created_at,
         )
@@ -239,16 +249,24 @@ def _check_not_processing(db: Session, video_id: str) -> None:
 
 
 def claim_next_job(db: Session) -> Job | None:
-    """Atomically claim the next runnable job, preferring proxy jobs over GPU jobs."""
+    """Atomically claim the next runnable job, preferring proxy jobs over GPU jobs.
+
+    A search for players comes right after them: it takes a minute and the owner waits for it.
+    Then the statistics after a correction, or they would wait hours behind a whole match.
+    DE: Eine Spielersuche folgt direkt danach: sie dauert eine Minute und der Besitzer wartet.
+    Dann die Statistik nach einer Korrektur, sonst wartete sie Stunden hinter einem Match.
+    """
     job = db.scalar(
         select(Job)
-        .where(Job.status == "queued", Job.kind == "proxy")
-        .order_by(Job.created_at)
+        .where(Job.status == "queued", Job.kind.in_(("proxy", STARTERS_KIND)))
+        .order_by(Job.kind != "proxy", Job.created_at)
         .limit(1)
     )
     if job is None:
         for candidate in db.scalars(
-            select(Job).where(Job.status == "queued", Job.kind != "proxy").order_by(Job.created_at)
+            select(Job)
+            .where(Job.status == "queued", Job.kind != "proxy")
+            .order_by(Job.kind.not_in(RECOMPUTE_KINDS), Job.created_at)
         ):
             if _is_ready(db, candidate):
                 job = candidate
@@ -278,23 +296,35 @@ def recover_stuck_jobs(db: Session) -> int:
 
 def enqueue_process(db: Session, user: User, video_id: str, preset: str) -> None | str:
     """Enqueue detect → ball → track → postprocess → stats. Returns the video id or None."""
-    video = videos_repo.get_video(db, user.id, video_id)
-    if video is None:
+    if videos_repo.get_video(db, user.id, video_id) is None:
         return None
-    _check_not_processing(db, video_id)
-    base = utcnow()
-    for index, kind in enumerate(PROCESSING_KINDS):
-        db.add(
-            Job(
-                owner_id=user.id,
-                video_id=video_id,
-                kind=kind,
-                preset=preset if kind in ("detect", "ball", "track") else None,
-                created_at=base + timedelta(microseconds=index),
-            )
-        )
-    db.commit()
+    enqueue_process_all(db, user, [video_id], preset)
     return video_id
+
+
+def enqueue_process_all(db: Session, user: User, video_ids: list[str], preset: str) -> None:
+    """Enqueue the whole chain for each video, one video after the other: all or none.
+
+    The queue runs the oldest job first, so a video is finished before the next one starts,
+    and a video that fails stops only its own chain. The caller has checked the owner.
+    DE: Die ganze Kette je Video anlegen, ein Video nach dem anderen: alle oder keines. Ein
+    Video wird fertig, bevor das nächste beginnt; ein Fehler stoppt nur die eigene Kette.
+    """
+    for video_id in video_ids:
+        _check_not_processing(db, video_id)
+    base = utcnow()
+    for place, video_id in enumerate(video_ids):
+        for index, kind in enumerate(PROCESSING_KINDS):
+            db.add(
+                Job(
+                    owner_id=user.id,
+                    video_id=video_id,
+                    kind=kind,
+                    preset=preset if kind in ("detect", "ball", "track") else None,
+                    created_at=base + timedelta(milliseconds=place, microseconds=index),
+                )
+            )
+    db.commit()
 
 
 def enqueue_ball(db: Session, user: User, video_id: str, preset: str) -> None | str:
@@ -319,3 +349,21 @@ def enqueue_ball(db: Session, user: User, video_id: str, preset: str) -> None | 
     )
     db.commit()
     return video_id
+
+
+def add_stats_job(db: Session, storage: Storage, video: Video) -> None:
+    """Bring the statistics in line after a correction that moves no player (no commit).
+
+    A stats step that still waits reads everything when it starts and covers this one too.
+    DE: Statistik nach einer Korrektur angleichen, die keinen Spieler bewegt. Ein noch
+    wartender Statistikschritt liest alles erst beim Start und deckt sie mit ab.
+    """
+    if not storage.exists(f"{video.storage_dir}/positions.parquet"):
+        return
+    waiting = db.scalar(
+        select(Job.id)
+        .where(Job.video_id == video.id, Job.kind == "stats", Job.status == "queued")
+        .limit(1)
+    )
+    if waiting is None:
+        db.add(Job(owner_id=video.owner_id, video_id=video.id, kind="stats", status="queued"))

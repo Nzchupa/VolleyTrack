@@ -213,6 +213,68 @@ export const videosApi = {
   upload: uploadVideo,
 }
 
+export interface PreflightWarning {
+  code: 'camera_moved' | 'dark' | 'poor_calibration' | 'no_near_team'
+  /** Part of the video with the problem (0–1) and where it shows first. */
+  share?: number
+  at_s?: number
+  error_cm?: number
+}
+
+export interface PreflightVideo {
+  video_id: string
+  name: string
+  processed: boolean
+  /** Why it cannot be started now; null when it can. */
+  reason:
+    | 'preparing'
+    | 'unreadable'
+    | 'media_deleted'
+    | 'already_processing'
+    | 'not_calibrated'
+    | 'other_view'
+    | null
+  /** Calibration of another file that fits this one too; null when it has its own. */
+  calibration: {
+    video_id: string
+    video_name: string
+    frame_idx: number
+    near_side_team_id: string | null
+  } | null
+  warnings: PreflightWarning[]
+  needed_bytes: number
+}
+
+export interface DiskSpace {
+  free_bytes: number
+  reserve_bytes: number
+  /** Windows disk that limits the space inside WSL. */
+  drive: string | null
+}
+
+export interface Preflight {
+  disk: DiskSpace
+  teams_missing: boolean
+  videos: PreflightVideo[]
+}
+
+export interface ProcessItem {
+  video_id: string
+  calibration: { video_id: string; frame_idx: number; near_side_team_id: string | null } | null
+}
+
+export const processingApi = {
+  check: (eventId: string, videoId?: string) =>
+    request<Preflight>(
+      `/events/${eventId}/preflight${videoId ? `?video_id=${encodeURIComponent(videoId)}` : ''}`,
+    ),
+  start: (eventId: string, preset: string, videos: ProcessItem[]) =>
+    request<{ queued: number }>(`/events/${eventId}/process`, {
+      method: 'POST',
+      body: JSON.stringify({ preset, videos }),
+    }),
+}
+
 const EXPORT_PATHS = { xlsx: 'export.xlsx', pdf: 'report.pdf' }
 
 /** Save the event as an Excel workbook or as the PDF report, named after the event. */
@@ -234,6 +296,7 @@ export async function downloadExport(
 }
 
 export const storageApi = {
+  disk: () => request<DiskSpace>('/disk'),
   usage: () =>
     request<{ total_bytes: number; events: { event_id: string; title: string; size_bytes: number; videos: number }[] }>(
       '/settings/storage',
@@ -798,6 +861,12 @@ export interface Shot extends TouchMoment {
   /** Zone of the other team where the ball was touched or came down. */
   zone: number | null
   speed_mps: number | null
+  /** First attack after the other team's serve, or a later one; null: not known, or a serve. */
+  phase: 'reception' | 'counter' | null
+  /** How good the reception before it was. */
+  pass_quality: 0 | 1 | 2 | 3 | null
+  /** Who set the ball; null: no set was seen. */
+  setter: { number: number | null } | null
 }
 
 export interface Reception extends TouchMoment {
@@ -964,6 +1033,30 @@ export const profileApi = {
     ),
 }
 
+/** Rallies won, out of those with a known server and winner. */
+export interface Won {
+  won: number
+  of: number
+}
+
+export interface ScoutEvent {
+  event_id: string
+  title: string
+  date: string | null
+  kind: string
+  opponent: string | null
+  shots: Shot[]
+  receptions: Reception[]
+  serve: Won
+  receive: Won
+}
+
+export const scoutApi = {
+  /** How a team plays, event by event, newest first. */
+  team: (teamId: string) =>
+    request<{ team_id: string; team: string; events: ScoutEvent[] }>(`/teams/${teamId}/scout`),
+}
+
 export const calibrationApi = {
   get: (videoId: string) => request<Calibration>(`/videos/${videoId}/calibration`),
   preview: (videoId: string, data: CalibrationInput) =>
@@ -971,6 +1064,15 @@ export const calibrationApi = {
       method: 'POST',
       body: JSON.stringify(data),
     }),
+  // Looks for the painted lines; takes several seconds and stores nothing.
+  suggest: (
+    videoId: string,
+    data: { frame_idx: number; points: Record<string, [number, number]> },
+  ) =>
+    request<{ found: boolean; points: Record<string, [number, number]> }>(
+      `/videos/${videoId}/calibration/suggest`,
+      { method: 'POST', body: JSON.stringify(data) },
+    ),
   save: (videoId: string, data: CalibrationInput) =>
     request<Calibration>(`/videos/${videoId}/calibration`, {
       method: 'PUT',
@@ -1003,6 +1105,32 @@ export interface PlayerAnchorInput {
   team_id: string | null
   number: number | null
   libero: boolean
+}
+
+/** A player found on a frame (feet in picture pixels); `sure` = the number was read often. */
+export interface StarterSuggestion {
+  x_px: number
+  y_px: number
+  side: 'near' | 'far'
+  number: number | null
+  sure: boolean
+}
+
+export interface Starters {
+  status: 'none' | 'queued' | 'running' | 'ready' | 'failed'
+  progress: number
+  stage: string | null
+  error: string | null
+  players: StarterSuggestion[]
+  // Team id → numbers from earlier lineups, the latest first.
+  known_numbers: Record<string, number[]>
+}
+
+export const startersApi = {
+  get: (videoId: string, frameIdx: number) =>
+    request<Starters>(`/videos/${videoId}/anchors/${frameIdx}/suggestions`),
+  find: (videoId: string, frameIdx: number) =>
+    request<Starters>(`/videos/${videoId}/anchors/${frameIdx}/suggestions`, { method: 'POST' }),
 }
 
 export const anchorsApi = {

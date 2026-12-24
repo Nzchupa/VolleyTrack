@@ -18,7 +18,7 @@ export interface MenuItem {
   icon?: ReactNode
   onSelect: () => void
   disabled?: boolean
-  /** Why it is disabled, or what it does. */
+  /** Why it is disabled, or what it does; shown under the label. */
   hint?: string
   destructive?: boolean
   /** Set for a choice of one: the current one gets a tick. */
@@ -135,18 +135,24 @@ export function Menu({
               aria-checked={item.checked}
               tabIndex={-1}
               disabled={item.disabled}
-              title={item.hint}
               onClick={() => {
                 close()
                 item.onSelect()
               }}
               className={cn(
-                'flex min-h-11 w-full items-center gap-2 whitespace-nowrap rounded px-3 text-left text-sm hover:bg-accent focus-visible:bg-accent focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50 lg:min-h-9',
+                'flex min-h-11 w-full items-center gap-2 whitespace-nowrap rounded px-3 py-1.5 text-left text-sm hover:bg-accent focus-visible:bg-accent focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50 lg:min-h-9',
                 item.destructive && 'text-destructive',
               )}
             >
               {item.icon}
-              <span className="flex-1">{item.label}</span>
+              <span className="flex-1">
+                {item.label}
+                {item.hint && (
+                  <span className="block max-w-56 whitespace-normal text-xs text-muted-foreground">
+                    {item.hint}
+                  </span>
+                )}
+              </span>
               {item.checked && <Check size={16} aria-hidden />}
             </button>
           ))}

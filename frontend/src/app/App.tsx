@@ -8,6 +8,7 @@ import EventsPage from '@/pages/EventsPage'
 import HelpPage from '@/pages/HelpPage'
 import ProfilePage from '@/pages/ProfilePage'
 import QueuePage from '@/pages/QueuePage'
+import ScoutPage from '@/pages/ScoutPage'
 import SettingsPage from '@/pages/SettingsPage'
 import TeamsPage from '@/pages/TeamsPage'
 import TrackEditorPage from '@/pages/TrackEditorPage'
@@ -28,6 +29,7 @@ export default function App() {
         />
         <Route path="teams" element={<TeamsPage />} />
         <Route path="teams/:teamId/players/:number" element={<ProfilePage />} />
+        <Route path="teams/:teamId/scout" element={<ScoutPage />} />
         <Route path="compare" element={<ComparePage />} />
         <Route path="queue" element={<QueuePage />} />
         <Route path="settings" element={<SettingsPage />} />

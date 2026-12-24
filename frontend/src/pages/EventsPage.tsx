@@ -14,9 +14,9 @@ import { Button, buttonVariants } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
-import { DemoButton } from '@/features/events/DemoButton'
 import { EventDialog } from '@/features/events/EventDialog'
 import { EventWizard } from '@/features/events/EventWizard'
+import { FirstSteps } from '@/features/events/FirstSteps'
 import { eventsApi, teamsApi, type Event } from '@/lib/api'
 import { formatDate } from '@/lib/format'
 import { cn } from '@/lib/utils'
@@ -33,6 +33,8 @@ export default function EventsPage() {
     queryKey: ['events', kindFilter, search],
     queryFn: () => eventsApi.list({ kind: kindFilter || undefined, q: search || undefined }),
   })
+  // Nothing to search or filter yet.  DE: Noch nichts zu suchen oder zu filtern.
+  const firstVisit = events.data?.length === 0 && !kindFilter && !search
   const teams = useQuery({ queryKey: ['teams'], queryFn: teamsApi.list })
 
   const remove = useMutation({
@@ -71,13 +73,15 @@ export default function EventsPage() {
     <div>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h1 className="text-2xl font-bold md:text-3xl">{t('pages.events.title')}</h1>
-        <Button onClick={openCreate}>
-          <Plus size={16} />
-          {t('pages.events.action')}
-        </Button>
+        {!firstVisit && (
+          <Button onClick={openCreate}>
+            <Plus size={16} />
+            {t('pages.events.action')}
+          </Button>
+        )}
       </div>
 
-      <div className="mt-4 flex flex-wrap gap-2">
+      {!firstVisit && <div className="mt-4 flex flex-wrap gap-2">
         <Select
           className="w-40"
           aria-label={t('events.kind')}
@@ -96,7 +100,7 @@ export default function EventsPage() {
           value={search}
           onChange={(event) => setSearch(event.target.value)}
         />
-      </div>
+      </div>}
 
       {events.isPending ? (
         <p className="mt-6 text-muted-foreground">{t('common.loading')}</p>
@@ -172,15 +176,12 @@ export default function EventsPage() {
           </Button>
         </EmptyState>
       ) : (
-        <EmptyState text={t('pages.events.empty')}>
-          <div className="flex flex-wrap justify-center gap-2">
-            <Button onClick={openCreate}>
-              <Plus size={16} />
-              {t('pages.events.action')}
-            </Button>
-            <DemoButton />
-          </div>
-        </EmptyState>
+        <FirstSteps>
+          <Button onClick={openCreate}>
+            <Plus size={16} />
+            {t('pages.events.action')}
+          </Button>
+        </FirstSteps>
       )}
 
       <EventWizard open={creating} onClose={() => setCreating(false)} />

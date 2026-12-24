@@ -265,6 +265,7 @@ export default function TrackEditorPage() {
     <div>
       <BackButton fallback={`/events/${eventId}`} />
       <h1 className="text-2xl font-bold md:text-3xl">{t('editor.title')}</h1>
+      <p className="mt-1 max-w-prose text-muted-foreground">{t('editor.intro')}</p>
 
       <div className="mt-4 grid gap-4 lg:grid-cols-[minmax(0,1fr)_380px]">
         <div ref={playerRef} className="min-w-0 scroll-mt-4 space-y-3">
@@ -291,7 +292,7 @@ export default function TrackEditorPage() {
             track={selectedTrack}
             onChange={seekFrame}
           />
-          <p className="text-xs text-muted-foreground">{t('editor.keysHint')}</p>
+          <p className="hidden text-xs text-muted-foreground lg:block">{t('editor.keysHint')}</p>
           <div className="grid gap-x-6 gap-y-3 rounded-md border border-border bg-card p-3 sm:grid-cols-2">
             <div className="text-sm font-medium sm:col-span-2">
               {selectedTrack
@@ -302,81 +303,87 @@ export default function TrackEditorPage() {
                 : t('editor.selectHint')}
             </div>
             <div className="space-y-3">
-              <div className="space-y-2">
-                <Label htmlFor="editor-team">{t('editor.team')}</Label>
-                <Select id="editor-team" value={teamId} onChange={(event) => setTeamId(event.target.value)}>
-                  <option value="">—</option>
-                  {teams.data?.map((team) => (
-                    <option key={team.id} value={team.id}>
-                      {team.name}
-                    </option>
-                  ))}
-                </Select>
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="editor-number">{t('editor.number')}</Label>
-                <Input
-                  id="editor-number"
-                  ref={numberInput}
-                  type="number"
-                  min={1}
-                  value={number}
-                  onChange={(event) => setNumber(event.target.value)}
-                />
-              </div>
-              {slot && (
-                <label className="flex items-center gap-2 text-sm">
-                  <input
-                    type="checkbox"
-                    checked={wholeSlot}
-                    onChange={(event) => setWholeSlot(event.target.checked)}
-                  />
-                  {t('editor.wholeSlot', { slot })}
-                </label>
-              )}
-              <Button
-                className="w-full"
-                disabled={!canAssign}
-                onClick={() => assign.mutate()}
-              >
-                {t('editor.assign')}
-              </Button>
+              {/* Nothing to fill in before a player is picked.
+                  DE: Vor der Auswahl eines Spielers gibt es nichts auszufüllen. */}
+              {selectedTrack && (
+                <>
+                  <div className="space-y-2">
+                    <Label htmlFor="editor-team">{t('editor.team')}</Label>
+                    <Select id="editor-team" value={teamId} onChange={(event) => setTeamId(event.target.value)}>
+                      <option value="">—</option>
+                      {teams.data?.map((team) => (
+                        <option key={team.id} value={team.id}>
+                          {team.name}
+                        </option>
+                      ))}
+                    </Select>
+                  </div>
+                  <div className="space-y-2">
+                    <Label htmlFor="editor-number">{t('editor.number')}</Label>
+                    <Input
+                      id="editor-number"
+                      ref={numberInput}
+                      type="number"
+                      min={1}
+                      value={number}
+                      onChange={(event) => setNumber(event.target.value)}
+                    />
+                  </div>
+                  {slot && (
+                    <label className="flex items-center gap-2 text-sm">
+                      <input
+                        type="checkbox"
+                        checked={wholeSlot}
+                        onChange={(event) => setWholeSlot(event.target.checked)}
+                      />
+                      {t('editor.wholeSlot', { slot })}
+                    </label>
+                  )}
+                  <Button
+                    className="w-full"
+                    disabled={!canAssign}
+                    onClick={() => assign.mutate()}
+                  >
+                    {t('editor.assign')}
+                  </Button>
 
-              <div className="space-y-2">
-                <Label htmlFor="editor-slot">{t('editor.moveToSlot')}</Label>
-                <div className="flex gap-2">
-                  <Input
-                    id="editor-slot"
-                    value={moveTo}
-                    maxLength={8}
-                    placeholder="A3"
-                    onChange={(event) => setMoveTo(event.target.value.toUpperCase())}
-                  />
+                  <div className="space-y-2">
+                    <Label htmlFor="editor-slot">{t('editor.moveToSlot')}</Label>
+                    <div className="flex gap-2">
+                      <Input
+                        id="editor-slot"
+                        value={moveTo}
+                        maxLength={8}
+                        placeholder="A3"
+                        onChange={(event) => setMoveTo(event.target.value.toUpperCase())}
+                      />
+                      <Button
+                        variant="outline"
+                        disabled={selected == null || !moveTo.trim()}
+                        onClick={() => {
+                          edit.mutate(() => tracksApi.setIdentity(videoId!, selected!, moveTo.trim()))
+                          setMoveTo('')
+                        }}
+                      >
+                        {t('editor.move')}
+                      </Button>
+                    </div>
+                  </div>
+
                   <Button
                     variant="outline"
-                    disabled={selected == null || !moveTo.trim()}
-                    onClick={() => {
-                      edit.mutate(() => tracksApi.setIdentity(videoId!, selected!, moveTo.trim()))
-                      setMoveTo('')
-                    }}
+                    className="w-full"
+                    disabled={!selectedTrack || edit.isPending}
+                    onClick={
+                      selectedTrack?.hidden
+                        ? () => edit.mutate(() => tracksApi.restore(videoId!, selectedTrack.track_no))
+                        : hide
+                    }
                   >
-                    {t('editor.move')}
+                    {t(selectedTrack?.hidden ? 'editor.restore' : 'editor.delete')}
                   </Button>
-                </div>
-              </div>
-
-              <Button
-                variant="outline"
-                className="w-full"
-                disabled={!selectedTrack || edit.isPending}
-                onClick={
-                  selectedTrack?.hidden
-                    ? () => edit.mutate(() => tracksApi.restore(videoId!, selectedTrack.track_no))
-                    : hide
-                }
-              >
-                {t(selectedTrack?.hidden ? 'editor.restore' : 'editor.delete')}
-              </Button>
+                </>
+              )}
               <Button
                 variant="outline"
                 className="w-full"

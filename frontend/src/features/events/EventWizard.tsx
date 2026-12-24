@@ -10,15 +10,15 @@ import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { useUploadVideos } from '@/features/upload/useUploadVideos'
 import { eventsApi } from '@/lib/api'
-import { formatBytes } from '@/lib/format'
+import { formatBytes, formatDate } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
-import { toForm, toPayload } from './eventForm'
+import { toForm, today, toPayload } from './eventForm'
 import { EventDetails, EventTeams } from './EventFields'
 
 const STEPS = ['details', 'teams', 'videos'] as const
 
-/** New event in three steps; only the title is required, the rest can be added later. */
+/** New event in three steps; nothing is required, all of it can be added later. */
 export function EventWizard({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { t } = useTranslation()
   return (
@@ -35,12 +35,17 @@ function Steps({ onClose }: { onClose: () => void }) {
   const uploadVideos = useUploadVideos()
   const fileRef = useRef<HTMLInputElement>(null)
   const [step, setStep] = useState(0)
-  const [form, setForm] = useState(() => toForm(null))
+  const [form, setForm] = useState(() => ({ ...toForm(null), date: today() }))
   const [files, setFiles] = useState<File[]>([])
+  const kind = t(form.kind === 'match' ? 'events.kindMatch' : 'events.kindTraining')
+  const suggestedTitle = t('events.titlePlaceholder', {
+    kind,
+    date: form.date ? formatDate(form.date) : '',
+  }).trim()
   const last = step === STEPS.length - 1
 
   const create = useMutation({
-    mutationFn: () => eventsApi.create(toPayload(form)),
+    mutationFn: () => eventsApi.create(toPayload({ ...form, title: form.title.trim() || suggestedTitle })),
     onSuccess: (event) => {
       void queryClient.invalidateQueries({ queryKey: ['events'] })
       uploadVideos(event.id, files)
@@ -78,7 +83,9 @@ function Steps({ onClose }: { onClose: () => void }) {
         ))}
       </ol>
 
-      {step === 0 && <EventDetails form={form} onChange={setForm} />}
+      {step === 0 && (
+        <EventDetails form={form} onChange={setForm} suggestedTitle={suggestedTitle} />
+      )}
       {step === 1 && (
         <>
           <p className="text-sm text-muted-foreground">{t('events.teamsHint')}</p>

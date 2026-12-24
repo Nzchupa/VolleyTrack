@@ -16,6 +16,7 @@ from volleytrack.core.storage import Storage, get_storage
 from volleytrack.db.models import User
 from volleytrack.db.session import get_db
 from volleytrack.services import anchors as anchors_service
+from volleytrack.services import starters as starters_service
 
 router = APIRouter(tags=["anchors"])
 
@@ -71,6 +72,29 @@ def save_anchors(
     if saved is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "video not found")
     return saved
+
+
+@router.get("/videos/{video_id}/anchors/{frame_idx}/suggestions")
+def get_suggestions(video_id: str, frame_idx: int, db: Db, user: CurrentUser, storage: StorageDep):
+    found = starters_service.get_suggestions(db, user, storage, video_id, frame_idx)
+    if found is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "video not found")
+    return found
+
+
+@router.post("/videos/{video_id}/anchors/{frame_idx}/suggestions")
+def request_suggestions(
+    video_id: str, frame_idx: int, db: Db, user: CurrentUser, storage: StorageDep
+):
+    if frame_idx < 0:
+        raise HTTPException(422, "frame_idx must be >= 0")
+    try:
+        found = starters_service.request_suggestions(db, user, storage, video_id, frame_idx)
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    if found is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "video not found")
+    return found
 
 
 @router.delete("/videos/{video_id}/anchors/{frame_idx}", status_code=status.HTTP_204_NO_CONTENT)

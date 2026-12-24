@@ -28,4 +28,15 @@ describe('groupJobs', () => {
     expect(groups[0].past.map((item) => item.id)).toEqual(['1'])
     expect(groups[1].open.map((item) => item.id)).toEqual(['3'])
   })
+
+  it('lists the files of a match in the order they are processed', () => {
+    const groups = groupJobs([
+      job('1', 'old', 'detect', 'done'),
+      job('2', 'a', 'detect', 'running'),
+      job('3', 'a', 'stats', 'queued'),
+      job('4', 'b', 'detect', 'queued'),
+      job('5', 'c', 'detect', 'queued'),
+    ])
+    expect(groups.map((group) => group.videoId)).toEqual(['a', 'b', 'c', 'old'])
+  })
 })

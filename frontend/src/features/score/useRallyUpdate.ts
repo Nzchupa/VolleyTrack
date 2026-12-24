@@ -6,6 +6,8 @@ import { ralliesApi, type Rally, type RallyUpdate } from '@/lib/api'
 
 /** Everything that changes with a rally or its point winner. */
 export const DERIVED_FROM_RALLIES = [
+  // New borders queue a new look at the actions (DE: neue Grenzen lösen eine Neuberechnung aus).
+  'jobs',
   'score',
   'rallies',
   'event-stats',

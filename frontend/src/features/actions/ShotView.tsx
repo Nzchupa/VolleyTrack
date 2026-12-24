@@ -45,14 +45,10 @@ interface ShotViewProps {
   onWatch: (videoId: string, time: number) => void
 }
 
-/** Where the attacks and serves of a team or player started and where the ball went. */
+/** The map for an event, a set or a rally. */
 export function ShotView({ eventId, part, teams, onWatch }: ShotViewProps) {
   const { t } = useTranslation()
   const data = useShots(eventId, part)
-  const [kind, setKind] = useState<'attack' | 'serve'>('attack')
-  const [team, setTeam] = useState('')
-  const [player, setPlayer] = useState('')
-  const [only, setOnly] = useState<Result | null>(null)
 
   if (data.isPending) {
     return <p className="text-sm text-muted-foreground">{t('common.loading')}</p>
@@ -60,7 +56,32 @@ export function ShotView({ eventId, part, teams, onWatch }: ShotViewProps) {
   if (data.isError && !data.data) {
     return <ErrorState error={data.error} onRetry={() => void data.refetch()} />
   }
-  const all = data.data?.shots ?? []
+  return (
+    <ShotMap
+      all={data.data?.shots ?? []}
+      teams={teams}
+      stale={data.isPlaceholderData}
+      onWatch={onWatch}
+    />
+  )
+}
+
+interface ShotMapProps {
+  all: Shot[]
+  teams: Team[]
+  /** Old shots are still shown while the new ones load. */
+  stale?: boolean
+  onWatch: (videoId: string, time: number) => void
+}
+
+/** Where the attacks and serves of a team or player started and where the ball went. */
+export function ShotMap({ all, teams, stale, onWatch }: ShotMapProps) {
+  const { t } = useTranslation()
+  const [kind, setKind] = useState<'attack' | 'serve'>('attack')
+  const [team, setTeam] = useState('')
+  const [player, setPlayer] = useState('')
+  const [only, setOnly] = useState<Result | null>(null)
+
   // The teams come from all shots, so that switching to serves keeps the chosen one.
   // DE: Teams aus allen Schlägen, damit der Wechsel zu Aufschlägen das gewählte behält.
   const picked = pick(all, teams, team, player)
@@ -97,7 +118,7 @@ export function ShotView({ eventId, part, teams, onWatch }: ShotViewProps) {
   )
 
   return (
-    <div className={cn('space-y-4', data.isPlaceholderData && 'opacity-50')}>
+    <div className={cn('space-y-4', stale && 'opacity-50')}>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <Chips
           label={t('shots.kind')}

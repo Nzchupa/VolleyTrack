@@ -12,7 +12,7 @@ den Rest erledigen die Spielregeln.
 from __future__ import annotations
 
 from collections.abc import Callable, Collection, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
@@ -69,6 +69,15 @@ class TouchParams:
     turn_cost: float = 40.0  # a turn that explains less than this is none
     unseen_cost: float = 8.0  # per sighting declared a false ball
     max_false: int = 14  # longer flights are not doubted
+    # Where the ball is hit when somebody serves whom the camera does not see.
+    # DE: Wo der Ball getroffen wird, wenn jemand aufschlägt, den die Kamera nicht sieht.
+    served_behind_m: float = 0.8
+    served_z_m: float = 2.6
+    served_sigma_m: tuple[float, float, float] = (3.0, 1.5, 0.5)
+    over_turn_s: float = 0.6
+    toss_s: float = 1.6  # from the toss to the hit, at most
+    tossed_z_m: float = 1.8
+    tossed_sigma_m: tuple[float, float, float] = (3.0, 2.5, 1.0)
     fall_s: float = 0.7  # a flight is followed this long to the floor without being seen
     rules: RuleParams = field(default_factory=RuleParams)
 
@@ -84,6 +93,9 @@ class Touch:
     side: int | None = None
     speed_mps: float = 0.0
     confidence: float = 1.0
+    # False where the ball only came into view on its way, so it was hit earlier.
+    # DE: False, wenn der Ball erst unterwegs ins Bild kam, also früher geschlagen wurde.
+    time_sure: bool = True
 
 
 @dataclass
@@ -102,6 +114,9 @@ class Ending:
 
 
 PeopleAt = Callable[[float, np.ndarray], list[Person]]
+# Time, picture point, half and time of the hit → who stands ready to serve there.
+# DE: Zeit, Bildpunkt, Hälfte und Zeit des Schlags → wer dort zum Aufschlag bereitsteht.
+ServerAt = Callable[[float, np.ndarray, int, float], Person | None]
 
 
 class PeopleIndex:
@@ -126,6 +141,7 @@ class PeopleIndex:
         look_s: float = 0.08,
         jump_s: float = 0.5,
         side_s: float = 3.0,
+        height_px: float | None = None,
     ) -> None:
         order = np.argsort(frame_idx, kind="stable")
         self._frames = np.asarray(frame_idx)[order]
@@ -138,6 +154,8 @@ class PeopleIndex:
         self._look = max(1, round(look_s * fps))
         self._jump = max(1, round(jump_s * fps))
         self._side = max(1, round(side_s * fps))
+        # Boxes that end here are cut off by the picture (DE: hier endende Boxen sind beschnitten).
+        self._bottom_px = np.inf if height_px is None else 0.99 * height_px
 
     def _rows(self, frame: int, around: int) -> slice:
         lo = np.searchsorted(self._frames, frame - around, "left")
@@ -153,6 +171,7 @@ class PeopleIndex:
         fps: float,
         renumber: Callable[[np.ndarray, np.ndarray], np.ndarray] | None = None,
         players: Collection[int] | None = None,
+        height_px: float | None = None,
     ) -> PeopleIndex:
         """People of ``tracks_raw.parquet`` in some frame ranges only: skeletons are big.
 
@@ -185,9 +204,10 @@ class PeopleIndex:
             parts.append((frames[mask], tracks[mask], boxes[mask], kp))
         if not parts:
             none = np.zeros(0, dtype=np.int64)
-            return cls(none, none, np.zeros((0, 4)), None, court, fps=fps)
+            return cls(none, none, np.zeros((0, 4)), None, court, fps=fps, height_px=height_px)
         frames, tracks, boxes, kp = (np.concatenate(column) for column in zip(*parts, strict=True))
-        return cls(frames, tracks, boxes, kp if kp.any() else None, court, fps=fps)
+        kp_or_none = kp if kp.any() else None
+        return cls(frames, tracks, boxes, kp_or_none, court, fps=fps, height_px=height_px)
 
     def on_sides(self, sides: dict[int, int]) -> PeopleAt:
         """Ask with the side of the net known for these tracks (from their team).
@@ -199,6 +219,67 @@ class PeopleIndex:
             return [replace(p, side=sides.get(p.track, p.side)) for p in self(t_s, pixel)]
 
         return people_at
+
+    def known(self, frame_start: int, frame_end: int, sides: dict[int, int]) -> list:
+        """All that answers about these frames follow from (for ``cv/reuse.py``).
+
+        DE: Alles, woraus Antworten zu diesen Frames folgen (für ``cv/reuse.py``).
+        """
+        reach = max(self._look, self._jump, self._side)
+        lo = int(np.searchsorted(self._frames, frame_start - reach, "left"))
+        rows = slice(lo, int(np.searchsorted(self._frames, frame_end + reach, "right")))
+        nos = np.unique(self._tracks[rows])
+        return [
+            self._frames[rows],
+            self._tracks[rows],
+            self._boxes[rows],
+            None if self._kp is None else self._kp[rows],
+            [(no, sides[no]) for no in nos.tolist() if no in sides],
+            self._court.key(),
+            (self._fps, self._look, self._jump, self._side, self._bottom_px),
+        ]
+
+    def server_on(self, sides: dict[int, int]) -> ServerAt:
+        """Ask who served when nobody was seen with a hand at the ball.
+
+        Only the server may stand behind the end line when the ball is hit, so the player seen
+        there is the one, even if the hands are hidden or cut off by the edge of the picture.
+        DE: Fragt, wer aufschlug, wenn niemand mit der Hand am Ball zu sehen war. Hinter der
+        Grundlinie darf beim Schlag nur der Aufschläger stehen; wer dort zu sehen ist, war es,
+        auch wenn die Hände verdeckt oder vom Bildrand abgeschnitten sind.
+        """
+
+        def server_at(t_s: float, pixel: np.ndarray, side: int, hit_s: float) -> Person | None:
+            frame = round(t_s * self._fps)
+            rows = self._rows(frame, self._jump)
+            if rows.start == rows.stop:
+                return None
+            kp = None if self._kp is None else self._kp[rows]
+            gaps = ball_gap(np.asarray(pixel, dtype=np.float64), self._boxes[rows], kp)
+            spots = self._court.to_court(self._feet[rows])
+            tracks, frames = self._tracks[rows], self._frames[rows]
+            found = []
+            for track in np.unique(tracks):
+                mine = np.flatnonzero(tracks == track)
+                if sides.get(int(track), side) != side:
+                    continue
+                k = mine[np.argmin(np.abs(frames[mine] - frame))]
+                x_m, y_m = spots[k]
+                cut = bool(self._boxes[rows][k, 3] >= self._bottom_px)
+                if cut and y_m < NET_Y_M:
+                    y_m = min(y_m, -CUT_BEHIND_M) if y_m < CUT_INSIDE_M else y_m
+                behind_m = y_m - COURT_LENGTH_M if side else -y_m
+                if not (SERVER_BEHIND_M[0] <= behind_m <= SERVER_BEHIND_M[1]):
+                    continue
+                if not -SERVER_ASIDE_M <= x_m <= COURT_WIDTH_M + SERVER_ASIDE_M:
+                    continue
+                height = float(self._boxes[rows][k, 3] - self._boxes[rows][k, 1])
+                gap = float(gaps[mine].min())
+                if gap <= SERVER_GAP and not self._inside_at(track, round(hit_s * self._fps), side):
+                    found.append(Person(int(track), float(x_m), float(y_m), gap, height, side, cut))
+            return min(found, key=_gap, default=None)
+
+        return server_at
 
     def __call__(self, t_s: float, pixel: np.ndarray) -> list[Person]:
         frame = round(t_s * self._fps)
@@ -223,13 +304,89 @@ class PeopleIndex:
             stood = stood[stood[:, 1] >= np.median(stood[:, 1])]
             side = int(np.median(self._court.to_court(stood)[:, 1]) >= NET_Y_M)
             gap, height = float(gaps[best]), float(box[3] - box[1])
-            out.append(Person(int(track), float(x_m), float(y_m), gap, height, side))
+            cut = bool(box[3] >= self._bottom_px)
+            came = self._came_from_y_m(track, frame)
+            out.append(Person(int(track), float(x_m), float(y_m), gap, height, side, cut, came))
         return out
+
+    def _inside_at(self, track: int, frame: int, side: int) -> bool:
+        """Seen inside the court then: hidden feet had only put them behind the line.
+
+        DE: Dann im Feld gesehen: nur verdeckte Füße hatten sie hinter die Linie gestellt.
+        """
+        rows = self._rows(frame, self._look)
+        feet = self._feet[rows][self._tracks[rows] == track]
+        if not len(feet):
+            return False
+        y_m = float(np.median(self._court.to_court(feet)[:, 1]))
+        return (COURT_LENGTH_M - y_m if side else y_m) > SERVER_LANDS_M
+
+    def _came_from_y_m(self, track: int, frame: int) -> float | None:
+        """Where they stood before they could jump: a jump serve lands well inside the court.
+
+        DE: Wo sie vor einem Sprung standen: ein Sprungaufschlag landet weit im Feld.
+        """
+        first, last = (round(s * self._fps) for s in RUN_UP_S)
+        lo = np.searchsorted(self._frames, frame - first, "left")
+        rows = slice(int(lo), int(np.searchsorted(self._frames, frame - last, "right")))
+        feet = self._feet[rows][self._tracks[rows] == track]
+        return float(np.median(self._court.to_court(feet)[:, 1])) if len(feet) else None
 
 
 # People further from the ball than this many body heights are not looked at.
 # DE: Personen weiter vom Ball weg als so viele Körperhöhen werden nicht betrachtet.
 NEAR_GAP = 0.6
+# Where a server stands: metres behind the end line and beside the court; and how far from the
+# ball, in body heights. DE: Wo ein Aufschläger steht: Meter hinter der Grundlinie und neben dem
+# Feld; und wie weit vom Ball, in Körperhöhen.
+SERVER_BEHIND_M = (-0.5, 8.0)
+SERVER_ASIDE_M = 1.0
+SERVER_LANDS_M = 2.5  # a jump serve carries them this far into the court while the ball is hit
+SERVER_GAP = 0.7
+# The run-up of a jump serve begins this long before the hit (first, last).
+# DE: So lange vor dem Schlag beginnt der Anlauf eines Sprungaufschlags (von, bis).
+RUN_UP_S = (1.2, 0.6)
+# Somebody seen no further than this inside the near end line whose feet the picture cuts off
+# is taken to stand this far behind it. DE: Wer höchstens so weit innerhalb der nahen Grundlinie
+# zu sehen ist und dessen Füße der Bildrand abschneidet, steht wohl so weit dahinter.
+CUT_INSIDE_M = 4.0
+CUT_BEHIND_M = 0.5
+
+
+def touches_to_json(touches: Sequence[Touch], ending: Ending | None) -> dict:
+    """The result of ``rally_touches`` for a file (floats survive JSON exactly).
+
+    DE: Das Ergebnis von ``rally_touches`` für eine Datei (Floats bleiben exakt erhalten).
+    """
+
+    def plain(item) -> dict:
+        return {name: _plain(value) for name, value in asdict(item).items()}
+
+    return {
+        "touches": [plain(touch) for touch in touches],
+        "ending": plain(ending) if ending is not None else None,
+    }
+
+
+def _plain(value):
+    if isinstance(value, dict):
+        return {name: _plain(inner) for name, inner in value.items()}
+    return value.tolist() if isinstance(value, np.ndarray | np.generic) else value
+
+
+def touches_from_json(data: dict) -> tuple[list[Touch], Ending | None]:
+    touches = [
+        Touch(
+            **{
+                **touch,
+                "place": np.array(touch["place"]),
+                "pixel": np.array(touch["pixel"]),
+                "person": Person(**touch["person"]) if touch["person"] else None,
+            }
+        )
+        for touch in data["touches"]
+    ]
+    return touches, Ending(**data["ending"]) if data["ending"] else None
 
 
 def rally_touches(
@@ -240,6 +397,7 @@ def rally_touches(
     width_px: float,
     height_px: float,
     people_at: PeopleAt,
+    server_at: ServerAt | None = None,
     params: TouchParams | None = None,
     camera: Camera | None = None,
 ) -> tuple[list[Touch], Ending | None]:
@@ -260,13 +418,29 @@ def rally_touches(
     points = CourtMap.of(court).straighten(pixels)
     chains = _chains(times_s, points, camera, width_px, params)
     best: tuple[list[Touch], Ending | None] = ([], None)
+    lone_serves = []
     for chain in chains:
         touches, ending, _cost = _read_chain(
-            chain, times_s, points, pixels, camera, width_px, people_at, params
+            chain, times_s, points, pixels, camera, width_px, people_at, server_at, params
         )
         if len(touches) > len(best[0]):
             best = (touches, ending)
-    return best
+        if len(touches) == 1 and touches[0].kind == SERVE and touches[0].person is not None:
+            lone_serves.append(touches[0])
+    return _with_serve(*best, lone_serves, params)
+
+
+def _with_serve(touches, ending, serves, params: TouchParams):
+    """Put a serve in front whose flight was not seen (DE: Aufschlag ohne sichtbaren Flug)."""
+    if touches and touches[0].kind != SERVE:
+        soonest_s, latest_s = params.rules.serve_flight_s
+        for serve in serves:
+            flown_s = touches[0].t_s - serve.t_s
+            if soonest_s <= flown_s <= latest_s and touches[0].side != serve.side:
+                if touches[0].kind == DIG:
+                    touches[0].kind = RECEPTION
+                return [serve, *touches], ending
+    return touches, ending
 
 
 @dataclass
@@ -352,12 +526,15 @@ def _fit_chain(
     params: TouchParams,
     at_floor: dict,
     grounded: Sequence[int] = (),
+    served: tuple[int, int] | None = None,
 ) -> tuple[np.ndarray, float]:
     """Places of all nodes (n, 3): every flight starts where the one before ended.
 
     ``at_floor``: node → known floor position of the person who touched the ball there.
+    ``served``: a node and the half behind whose end line the ball was served there.
     DE: Orte aller Knoten: jeder Flug beginnt, wo der vorige endete. ``at_floor``: Knoten →
-    Bodenposition der Person, die den Ball dort berührte.
+    Bodenposition der Person, die den Ball dort berührte. ``served``: Knoten und die Hälfte,
+    hinter deren Grundlinie dort aufgeschlagen wurde.
     """
     n = len(chain.nodes)
     noise = params.noise_px * width_px / 1920.0
@@ -375,6 +552,16 @@ def _fit_chain(
     for node in grounded:
         prior[node] = 1.0 / np.square([5.0, 9.0, 0.05])
         mean[node] = (MID_COURT[0], MID_COURT[1], BALL_RADIUS_M)
+    if served is not None:
+        node, side = served
+        line_m = COURT_LENGTH_M + params.served_behind_m if side else -params.served_behind_m
+        prior[node] = 1.0 / np.square(params.served_sigma_m)
+        mean[node] = (MID_COURT[0], line_m, params.served_z_m)
+        if node:
+            # What came before was the toss, out of the same hands.
+            # DE: Davor lag der Aufwurf, aus denselben Händen.
+            prior[node - 1] = 1.0 / np.square(params.tossed_sigma_m)
+            mean[node - 1] = (MID_COURT[0], line_m, params.tossed_z_m)
 
     # The picture says little about the depth of a short flight; a ball rarely flies faster
     # than this along the floor. DE: Das Bild sagt wenig über die Tiefe eines kurzen Flugs;
@@ -478,7 +665,7 @@ class _Solved:
 
 
 def _read_chain(
-    chain, times_s, points, pixels, camera, width_px, people_at, params
+    chain, times_s, points, pixels, camera, width_px, people_at, server_at, params
 ) -> tuple[list[Touch], Ending | None, float]:
     known: dict[tuple, list[Person]] = {}
 
@@ -487,8 +674,8 @@ def _read_chain(
         k = np.argmin(np.abs(times_s[chain.seen] - chain.nodes[node]))
         return pixels[chain.seen[k]]
 
-    def fit(chain: _Chain, floor: dict, grounded: Sequence[int] = ()):
-        return _fit_chain(chain, times_s, points, camera, width_px, params, floor, grounded)
+    def fit(chain: _Chain, floor: dict, grounded: Sequence[int] = (), served=None):
+        return _fit_chain(chain, times_s, points, camera, width_px, params, floor, grounded, served)
 
     def solve(chain: _Chain) -> _Solved:
         around = {}
@@ -537,12 +724,34 @@ def _read_chain(
     n = len(chain.nodes)
     floor = _nearest(around, params)
     reading: Reading | None = None
+    servers = [_servers(chain, k, picture, server_at, params) for k in range(n)]
     for _ in range(2):
         held, cost = fit(chain, floor)
         contacts = []
         for k in range(n):
             others = {node: spot for node, spot in floor.items() if node != k}
-            free, _cost = fit(chain, others)
+            free, free_cost = fit(chain, others)
+            # Seen from behind the court the depth of a ball is nearly free: ask how well each
+            # end line fits instead of trusting one number.
+            # DE: Von hinten gesehen ist die Tiefe des Balls fast frei: fragen, wie gut jede
+            # Grundlinie passt, statt einer Zahl zu trauen.
+            served = []
+            for side in (0, 1):
+                # Somebody of the server's team near the ball right after must not hold it back.
+                # DE: Mitspieler nahe am Ball gleich danach dürfen ihn nicht festhalten.
+                rest = {
+                    node: spot
+                    for node, spot in others.items()
+                    if not k < node <= k + 2 or int(spot[1] >= NET_Y_M) != side
+                }
+                fair_cost = free_cost if len(rest) == len(others) else fit(chain, rest)[1]
+                spots, cost_there = fit(chain, rest, (), (k, side))
+                served.append((spots, cost_there - fair_cost))
+            # Over the first false turn after it, too (DE: auch über eine falsche Wende hinweg).
+            far = int(np.searchsorted(chain.nodes, chain.nodes[k] + params.over_turn_s))
+            far = min(far, n - 1)
+            flown_s = chain.nodes[far] - chain.nodes[k] if far > k else np.nan
+            away_mps = [(spots[far, 1] - spots[k, 1]) / flown_s for spots, _cost in served]
             turned = fit(_without(chain, k), {})[1] - cost if 0 < k < n - 1 else 0.0
             leaves = _speeds(chain, free)[0][k]
             # On the floor here; and maybe a second time at the next turn, as a dead ball does.
@@ -563,6 +772,9 @@ def _read_chain(
                         speed_out=v_out[k],
                         leaves=leaves,
                         weight=_clearness(turned, params),
+                        served_cost=(served[0][1], served[1][1]),
+                        served_mps=(away_mps[0], -away_mps[1]),
+                        servers=servers[k],
                     )
                 )
             contacts.append(min(options, key=lambda c: floor_reading(c, params.rules)))
@@ -594,10 +806,33 @@ def _read_chain(
                 role=play.role,
                 speed_mps=float(np.linalg.norm(out)),
                 confidence=play.confidence,
+                time_sure=play.delay_s >= 0,
             )
         )
     ending = _ending(chain, places, after, touches, bool(grounded), params)
     return _name_touches(touches, ending, params), ending, reading.cost
+
+
+def _servers(chain, node: int, picture, server_at: ServerAt | None, params: TouchParams):
+    """Who would have served from each half, seen at the hit or else at the toss before it.
+
+    DE: Wer von jeder Hälfte aufgeschlagen hätte, beim Schlag oder sonst beim Aufwurf gesehen.
+    """
+    if server_at is None:
+        return (None, None)
+    hit_s = float(chain.nodes[node])
+    looks = [j for j in (node, node - 1) if j >= 0 and hit_s - chain.nodes[j] <= params.toss_s]
+    return tuple(
+        next(
+            (
+                person
+                for j in looks
+                if (person := server_at(float(chain.nodes[j]), picture(chain, j), side, hit_s))
+            ),
+            None,
+        )
+        for side in (0, 1)
+    )
 
 
 def _clearness(turned: float, params: TouchParams) -> float:

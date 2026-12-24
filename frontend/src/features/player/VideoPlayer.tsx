@@ -5,6 +5,7 @@ import { Pause, Play, SkipBack, SkipForward, StepBack, StepForward } from 'lucid
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
+import { Popover } from '@/components/ui/popover'
 import { overlayApi, teamsApi, type Rally, type TrackDisplay } from '@/lib/api'
 import { cssVar, readableOn } from '@/lib/canvas'
 import { durationText, formatClock } from '@/lib/format'
@@ -571,37 +572,42 @@ export function VideoPlayer({
             )}
           </label>
         )}
-        <label className="flex items-center gap-1 text-sm">
-          <input type="checkbox" checked={showBoxes} onChange={(event) => setShowBoxes(event.target.checked)} />
-          {t('player.boxes')}
-        </label>
-        <label className="flex items-center gap-1 text-sm">
-          <input
-            type="checkbox"
-            checked={showSkeletons}
-            onChange={(event) => setShowSkeletons(event.target.checked)}
-          />
-          {t('player.skeletons')}
-        </label>
-        <label className="flex items-center gap-1 text-sm">
-          <input type="checkbox" checked={showIds} onChange={(event) => setShowIds(event.target.checked)} />
-          {t('player.ids')}
-        </label>
-        <label className="flex items-center gap-1 text-sm">
-          <input type="checkbox" checked={showBall} onChange={(event) => setShowBall(event.target.checked)} />
-          {t('player.ball')}
-        </label>
-        {onAllPeopleChange && (
-          <label className="flex items-center gap-1 text-sm" title={t('player.allPeopleHint')}>
-            <input
-              type="checkbox"
+        <Popover label={t('player.show')}>
+          <Shown checked={showBoxes} onChange={setShowBoxes} label={t('player.boxes')} />
+          <Shown checked={showIds} onChange={setShowIds} label={t('player.ids')} />
+          <Shown checked={showBall} onChange={setShowBall} label={t('player.ball')} />
+          <Shown checked={showSkeletons} onChange={setShowSkeletons} label={t('player.skeletons')} />
+          {onAllPeopleChange && (
+            <Shown
               checked={allPeople}
-              onChange={(event) => onAllPeopleChange(event.target.checked)}
+              onChange={onAllPeopleChange}
+              label={t('player.allPeople')}
+              hint={t('player.allPeopleHint')}
             />
-            {t('player.allPeople')}
-          </label>
-        )}
+          )}
+        </Popover>
       </div>
     </div>
+  )
+}
+
+interface ShownProps {
+  checked: boolean
+  onChange: (value: boolean) => void
+  label: string
+  hint?: string
+}
+
+/** One thing drawn over the picture, on or off. */
+function Shown({ checked, onChange, label, hint }: ShownProps) {
+  return (
+    <label className="flex items-center gap-2 text-sm" title={hint}>
+      <input
+        type="checkbox"
+        checked={checked}
+        onChange={(event) => onChange(event.target.checked)}
+      />
+      {label}
+    </label>
   )
 }

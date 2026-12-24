@@ -75,6 +75,7 @@ from volleytrack.cv.rallies import Rally as CvRally
 from volleytrack.cv.rallies import activity_signal, base_track_no, detect_rallies, serving_teams
 from volleytrack.cv.recognise import people_of, sides_by_look
 from volleytrack.cv.reel import ClipOverlay, ReelClip, render_reel
+from volleytrack.cv.reuse import Kept
 from volleytrack.cv.rows import Rows
 from volleytrack.cv.schedule import idle_stride_for
 from volleytrack.cv.serve_speed import measure_serve
@@ -110,6 +111,7 @@ from volleytrack.services import looks as looks_service
 from volleytrack.services import measures as measures_service
 from volleytrack.services import plays as plays_service
 from volleytrack.services import rallies as rallies_service
+from volleytrack.services import starters as starters_service
 from volleytrack.services import track_edits as track_edits_service
 from volleytrack.services import tracks as tracks_service
 from volleytrack.services import video_export as video_export_service
@@ -117,6 +119,11 @@ from volleytrack.services.calibration import court_map
 from volleytrack.services.videos import original_key
 
 logger = logging.getLogger("volleytrack.worker")
+
+# Results of the slow steps kept from run to run (``cv/reuse.py``); safe to delete.
+# DE: Ergebnisse der langsamen Schritte von Lauf zu Lauf; dürfen gelöscht werden.
+KEPT_JUMPS_FILE = "kept_jumps.json.gz"
+KEPT_STATS_FILE = "kept_stats.json.gz"
 
 
 @dataclass(frozen=True)
@@ -148,6 +155,11 @@ class BallPlan:
 # DE: Liegt in ``ball_detections/``, wenn der Ball schon mit den Spielern gesucht wurde; der
 # Ball-Job baut dann nur die Flugbahn.
 BALL_DONE_FILE = "with_players.json"
+
+
+# The same model as "eco" and "accurate", so its file is mostly there already.
+# DE: Dasselbe Modell wie "eco" und "accurate", die Datei ist also meist schon da.
+STARTERS_PRESET = "accurate"
 
 
 class JobCancelled(Exception):
@@ -224,7 +236,7 @@ class LocalGPUProcessor:
                 job.status = "failed"
                 job.error = str(exc)
                 job.finished_at = utcnow()
-                if job_kind != jobs_service.EXPORT_KIND:
+                if job_kind not in jobs_service.SEPARATE_KINDS:
                     jobs_service.cancel_downstream(db, job)
                     # Show the failure on the video too, not only in the queue. A failed
                     # export leaves the processed video as it is.
@@ -359,6 +371,18 @@ class LocalGPUProcessor:
             model_label=model_label,
         )
 
+    @staticmethod
+    def _person_detector(plan: DetectPlan, *, demo: bool) -> Detector:
+        # The people of the demo match are drawn, so they are found by colour, without a model.
+        # DE: Die Personen des Demo-Spiels sind gezeichnet und werden über die Farbe gefunden.
+        make_detector = drawn_match.PixelDetector if demo else UltralyticsDetector
+        detector: Detector = make_detector(model_name=plan.model, imgsz=plan.imgsz)
+        if plan.crop is None or plan.crop_imgsz is None:
+            return detector
+        return CropDetector(
+            detector, make_detector(model_name=plan.model, imgsz=plan.crop_imgsz), plan.crop
+        )
+
     def _process_detect(self, db: Session, job: Job, video: Video) -> None:
         plan = self._detect_plan(db, video, job.preset or "balanced")
         if PRESETS[plan.preset].eco:
@@ -374,17 +398,7 @@ class LocalGPUProcessor:
             job.stage = f"detecting {frames_done}/{total}"
             db.commit()
 
-        # The people of the demo match are drawn, so they are found by colour, without a model.
-        # DE: Die Personen des Demo-Spiels sind gezeichnet und werden über die Farbe gefunden.
-        demo = demo_service.is_demo(self.storage, video)
-        make_detector = drawn_match.PixelDetector if demo else UltralyticsDetector
-        detector: Detector = make_detector(model_name=plan.model, imgsz=plan.imgsz)
-        if plan.crop is not None and plan.crop_imgsz is not None:
-            detector = CropDetector(
-                detector,
-                make_detector(model_name=plan.model, imgsz=plan.crop_imgsz),
-                plan.crop,
-            )
+        detector = self._person_detector(plan, demo=demo_service.is_demo(self.storage, video))
         summary = detect_video(
             self._path(video, "proxy.mp4"),
             self._path(video, "detections"),
@@ -708,6 +722,46 @@ class LocalGPUProcessor:
         tracks = tracks_service.populate_tracks(db, video, self.storage, fresh=True)
         job.stage = f"{tracks} tracks{note}"
 
+    def _process_starters(self, db: Session, job: Job, video: Video) -> None:
+        """Players at the start of a set, suggested on the calibration page (SPEC §5.6d).
+
+        DE: Spieler am Satzbeginn als Vorschlag auf der Kalibrierseite.
+        """
+        calibration = db.scalar(select(Calibration).where(Calibration.video_id == video.id))
+        if calibration is None:
+            raise ValueError("video is not calibrated")
+        plan = self._detect_plan(db, video, STARTERS_PRESET)
+        demo = demo_service.is_demo(self.storage, video)
+
+        def detect(clip: Path, folder: Path, stride: int) -> None:
+            detect_video(
+                clip,
+                folder,
+                self._person_detector(plan, demo=demo),
+                stride=stride,
+                resume=False,
+                progress_callback=self._stage_progress(db, job, "detecting", 0.0, 0.7),
+            )
+
+        report: Callable[[int, int], None] | None = None
+
+        def recognising(done: int, total: int) -> None:
+            nonlocal report
+            if report is None:
+                report = self._stage_progress(db, job, "recognising players", 0.7, 1.0)
+            report(done, total)
+
+        found = starters_service.search(
+            self.storage,
+            video,
+            court_map(calibration, video),
+            int((job.checkpoint or {})["frame_idx"]),
+            detect=detect,
+            stop=JobCancelled,
+            progress=recognising,
+        )
+        job.stage = f"{found} players found"
+
     def _process_postprocess(self, db: Session, job: Job, video: Video) -> None:
         calibration = db.scalar(select(Calibration).where(Calibration.video_id == video.id))
         if calibration is None:
@@ -870,8 +924,9 @@ class LocalGPUProcessor:
             if video.width and video.height
             else None
         )
+        store = Kept(self._path(video, KEPT_JUMPS_FILE))
         found = (
-            find_jumps(rows, court, camera, fps=fps, person_of=person_of)
+            find_jumps(rows, court, camera, fps=fps, person_of=person_of, kept=store)
             if camera is not None
             else []
         )
@@ -881,9 +936,15 @@ class LocalGPUProcessor:
             if not any(m.frame_start <= jump.frame_idx <= m.frame_end for m in moving)
         ]
         write_text_atomic(self._path(video, measures_service.JUMPS_FILE), json.dumps(kept))
+        store.save()
 
     def _measure_serves(
-        self, video: Video, plays: dict[str, dict], ball: list[dict], court: CourtMap | None
+        self,
+        video: Video,
+        plays: dict[str, dict],
+        ball: list[dict],
+        court: CourtMap | None,
+        store: Kept,
     ) -> None:
         """Write ``serves.json``: per rally id the serve and its speed (SPEC §5.8c).
 
@@ -902,7 +963,14 @@ class LocalGPUProcessor:
             pixels = np.array([(p["x_px"], p["y_px"]) for p in seen]).reshape(-1, 2)
             for rally_id, play in plays.items():
                 measured = measure_serve(
-                    play, times_s, pixels, court, camera, fps=fps, width_px=float(video.width)
+                    play,
+                    times_s,
+                    pixels,
+                    court,
+                    camera,
+                    fps=fps,
+                    width_px=float(video.width),
+                    kept=store,
                 )
                 if measured is None:
                     continue
@@ -1223,7 +1291,8 @@ class LocalGPUProcessor:
         positions = Rows.read(self._path(video, "positions.parquet"))
         fps = video.fps or 25.0
         track_meta = self._track_meta(db, video)
-        result = compute_stats(positions, fps=fps, track_meta=track_meta)
+        store = Kept(self._path(video, KEPT_STATS_FILE))
+        result = compute_stats(positions, fps=fps, track_meta=track_meta, kept=store)
 
         # Trainings skip auto rallies (SPEC §5.8); manual rallies are always kept.
         # DE: Trainings ohne Auto-Ballwechsel (SPEC §5.8); manuelle bleiben immer.
@@ -1267,18 +1336,35 @@ class LocalGPUProcessor:
         # Ball hints for every rally, manual ones too; derived, so a JSON file (no DB).
         # DE: Ball-Hinweise für jeden Ballwechsel, auch manuelle; abgeleitet → JSON-Datei.
         hints = {}
+        sides_of = {
+            r.id: ball_cv.team_sides(positions, track_teams, r.frame_start, r.frame_end)
+            for r in stored
+        }
         for rally in stored:
-            sides = ball_cv.team_sides(positions, track_teams, rally.frame_start, rally.frame_end)
             hints[rally.id] = ball_cv.rally_hint(
                 rally.frame_start,
                 rally.frame_end,
                 ball,
                 fps=fps,
                 homography=homography,
-                sides=sides,
+                sides=sides_of[rally.id],
                 landing_frame=landings.get(rally.frame_end) if rally.source == "auto" else None,
             )
-        plays = self._find_plays(db, video, stored, positions, track_teams, ball, homography)
+        plays = self._find_plays(db, video, stored, sides_of, ball, homography, store)
+        self._measure_serves(video, plays, ball, homography, store)
+        store.save()
+        serving = dict(zip((r.id for r in stored), teams, strict=True))
+        # The steps above take a while. What the owner corrected meanwhile must not be
+        # overwritten; their correction has queued another run.
+        # DE: Die Schritte oben dauern. Was der Besitzer inzwischen korrigiert hat, darf nicht
+        # überschrieben werden; seine Korrektur hat einen weiteren Lauf eingereiht.
+        db.commit()
+        stored = db.scalars(
+            select(Rally)
+            .where(Rally.id.in_(serving), Rally.deleted.is_(False))
+            .order_by(Rally.frame_start)
+            .execution_options(populate_existing=True)
+        ).all()
         for rally in stored:
             # The flight of the ball knows more than its lowest point in the picture.
             # DE: Der Flug des Balls weiß mehr als sein tiefster Punkt im Bild.
@@ -1287,7 +1373,6 @@ class LocalGPUProcessor:
         _reach_landings(stored, plays, video.fps or 25.0)
         write_text_atomic(self._path(video, "ball_hints.json"), json.dumps(hints, indent=2))
         write_text_atomic(self._path(video, plays_service.TOUCHES_FILE), json.dumps(plays))
-        self._measure_serves(video, plays, ball, homography)
         for rally in stored:
             # A sure ball hint (bounce seen) fills the point winner as 'auto'; a winner the
             # owner entered by hand is never replaced (SPEC §5.8a).
@@ -1300,10 +1385,10 @@ class LocalGPUProcessor:
             winner = (plays.get(rally.id) or {}).get("winner", {}).get("team_id") or winner
             rally.point_team_id = winner
             rally.point_source = "auto" if winner is not None else None
-        for rally, standing in zip(stored, teams, strict=True):
+        for rally in stored:
             # The serve flying over the net says more than who stands behind the line.
             # DE: Der Aufschlag übers Netz sagt mehr als wer hinter der Linie steht.
-            team_id = plays_service.serving_team(plays.get(rally.id)) or standing
+            team_id = plays_service.serving_team(plays.get(rally.id)) or serving[rally.id]
             # Keep a serving team the owner set by hand.
             # DE: Ein von Hand gesetztes Aufschlagteam behalten.
             if rally.serving_source != "manual" and (
@@ -1326,7 +1411,7 @@ class LocalGPUProcessor:
         video.status = "processed"
 
     def _find_plays(
-        self, db: Session, video: Video, rallies, positions: Rows, track_teams, ball, court
+        self, db: Session, video: Video, rallies, sides_of, ball, court, store: Kept
     ) -> dict[str, dict]:
         """Serve, reception, set, attack … of every rally, and its winner (SPEC §5.8b).
 
@@ -1341,7 +1426,7 @@ class LocalGPUProcessor:
                 id=r.id,
                 frame_start=r.frame_start,
                 frame_end=r.frame_end,
-                sides=ball_cv.team_sides(positions, track_teams, r.frame_start, r.frame_end),
+                sides=sides_of[r.id],
                 set_start=bool(r.set_start),
             )
             for r in rallies
@@ -1354,6 +1439,7 @@ class LocalGPUProcessor:
             fps=fps,
             renumber=replay(track_edits_service.non_undone_edits(db, video.id)).track_nos,
             players={no for no, track in info.items() if track["player"]},
+            height_px=video.height,
         )
         return plays_service.find_plays(
             spans,
@@ -1364,6 +1450,7 @@ class LocalGPUProcessor:
             width_px=video.width,
             height_px=video.height,
             tracks=info,
+            kept=store,
         )
 
     def _track_teams(

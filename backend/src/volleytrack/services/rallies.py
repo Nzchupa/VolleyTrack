@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from volleytrack.core.storage import Storage
 from volleytrack.db.models import Event, Rally, RallyReview, User, Video
 from volleytrack.db.repositories import videos as videos_repo
+from volleytrack.services import jobs as jobs_service
 
 POINT_SOURCES = ("manual", "auto")
 # ``Rally.source``: found by the pipeline, found but corrected by the owner, or added by
@@ -59,26 +60,36 @@ def ball_hints(db: Session, user: User, storage: Storage, video_id: str) -> dict
 
 
 def create_rally(
-    db: Session, user: User, *, video_id: str, frame_start: int, frame_end: int
+    db: Session, user: User, storage: Storage, *, video_id: str, frame_start: int, frame_end: int
 ) -> Rally | None:
-    if videos_repo.get_video(db, user.id, video_id) is None:
+    """Add a rally the program missed; what happened in it is worked out in the background.
+
+    DE: Einen übersehenen Ballwechsel anlegen; was darin geschah, wird im Hintergrund ermittelt.
+    """
+    video = videos_repo.get_video(db, user.id, video_id)
+    if video is None:
         return None
     if frame_end <= frame_start:
         raise ValueError("frame_end must be after frame_start")
     rally = Rally(video_id=video_id, frame_start=frame_start, frame_end=frame_end, source="manual")
     db.add(rally)
+    jobs_service.add_stats_job(db, storage, video)
     db.commit()
     db.refresh(rally)
     return rally
 
 
-def update_rally(db: Session, user: User, rally_id: str, **fields) -> Rally | None:
+def update_rally(
+    db: Session, user: User, storage: Storage, rally_id: str, **fields
+) -> Rally | None:
     """Change rally boundaries, point winner, serving team or set-start override.
 
     Setting ``point_team_id`` / ``serving_team_id`` by hand marks its source 'manual';
-    clearing it clears the source. Teams must be the event's team A or B.
+    clearing it clears the source. Teams must be the event's team A or B. New boundaries also
+    ask for new actions; everything else is derived on read.
     DE: Grenzen, Punktgewinner, Aufschlagteam oder Satzbeginn ändern; von Hand gesetzte
     Werte bekommen die Quelle 'manual'. Teams müssen Team A oder B der Veranstaltung sein.
+    Neue Grenzen brauchen auch neue Aktionen; alles andere wird beim Lesen abgeleitet.
     """
     rally = get_rally(db, user, rally_id)
     if rally is None:
@@ -99,11 +110,19 @@ def update_rally(db: Session, user: User, rally_id: str, **fields) -> Rally | No
     before = _span(rally)
     for key, value in fields.items():
         setattr(rally, key, value)
-    if rally.source == "auto" and _span(rally) != before:
-        rally.source = EDITED
+    if _span(rally) != before:
+        if rally.source == "auto":
+            rally.source = EDITED
+        _refresh(db, storage, rally)
     db.commit()
     db.refresh(rally)
     return rally
+
+
+def _refresh(db: Session, storage: Storage, rally: Rally) -> None:
+    video = db.get(Video, rally.video_id)
+    if video is not None:
+        jobs_service.add_stats_job(db, storage, video)
 
 
 def check_event_team(db: Session, rally: Rally, team_id: str) -> None:
@@ -113,10 +132,13 @@ def check_event_team(db: Session, rally: Rally, team_id: str) -> None:
         raise ValueError("team is not team A or B of this event")
 
 
-def delete_rally(db: Session, user: User, rally_id: str) -> bool:
+def delete_rally(db: Session, user: User, storage: Storage, rally_id: str) -> bool:
     rally = get_rally(db, user, rally_id)
     if rally is None:
         return False
+    # Its neighbours follow each other now: who serves next tells who won.
+    # DE: Die Nachbarn folgen nun aufeinander: wer als Nächster aufschlägt, hat gewonnen.
+    _refresh(db, storage, rally)
     # A found rally stays as a marker, or the next stats run would find it again.
     # DE: Ein gefundener Ballwechsel bleibt als Markierung, sonst käme er wieder.
     if rally.source == "manual":
@@ -147,9 +169,11 @@ def populate_rallies(db: Session, video: Video, rallies: list) -> int:
     - An auto rally with a point winner, server or set start entered by hand takes over
       the bounds of the new rally on its spot. Without exactly one such rally it stays as
       it was, so the score never loses a point.
+    - Other auto rallies found again keep their row, so what a screen has open stays there.
     DE: Auto-Ballwechsel an eine neue Erkennung angleichen, ohne Arbeit des Besitzers zu
     verlieren: Eigene und verschobene bleiben, gelöschte kommen nicht wieder, und
     Auto-Ballwechsel mit Eingaben übernehmen nur neue Grenzen oder bleiben unverändert.
+    Andere wiedergefundene behalten ihre Zeile, damit Geöffnetes in der Oberfläche bleibt.
     """
     stored = list(db.scalars(select(Rally).where(Rally.video_id == video.id)))
     fixed = [r for r in stored if not r.deleted and r.source != "auto"]
@@ -171,20 +195,26 @@ def populate_rallies(db: Session, video: Video, rallies: list) -> int:
 
     reviewed = set(db.scalars(select(RallyReview.rally_id).where(RallyReview.video_id == video.id)))
     claims: dict[int | None, list[Rally]] = defaultdict(list)
+    plain: list[tuple[Rally, int | None]] = []
     for prev in old_auto:
-        if not (
+        shares = [_overlap_share(_span(prev), span) for span in new]
+        best = max(range(len(new)), key=shares.__getitem__, default=None)
+        if best is not None and shares[best] <= SAME_RALLY_SHARE:
+            best = None
+        if (
             prev.point_source == "manual"
             or prev.serving_source == "manual"
             or prev.set_start is not None
             or prev.id in reviewed
         ):
+            claims[best].append(prev)
+        else:
+            plain.append((prev, best))
+    for prev, best in plain:
+        if best is None or best in claims:
             db.delete(prev)
-            continue
-        shares = [_overlap_share(_span(prev), span) for span in new]
-        best = max(range(len(new)), key=shares.__getitem__, default=None)
-        if best is not None and shares[best] <= SAME_RALLY_SHARE:
-            best = None
-        claims[best].append(prev)
+        else:
+            claims[best].append(prev)
     for index, claimed in claims.items():
         if index is not None and len(claimed) == 1:
             claimed[0].frame_start, claimed[0].frame_end = new[index]

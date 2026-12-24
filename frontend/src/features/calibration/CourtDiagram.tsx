@@ -95,7 +95,7 @@ export function CourtDiagram({ placedNames, selectedName, players, visible }: Co
       const { x, y } = courtToCanvas(point.x_m, point.y_m, width, height)
       const placed = placedNames.has(point.name)
       const selected = selectedName === point.name
-      if (selected || placed) {
+      if (placed) {
         ctx.fillStyle = accent
         ctx.beginPath()
         ctx.arc(x, y, radius, 0, Math.PI * 2)
@@ -105,6 +105,18 @@ export function CourtDiagram({ placedNames, selectedName, players, visible }: Co
         ctx.beginPath()
         ctx.arc(x, y, radius * 0.6, 0, Math.PI * 2)
         ctx.fill()
+      }
+      if (selected) {
+        // Kept inside the picture: the corners lie on its edge.
+        // DE: Im Bild gehalten: die Ecken liegen auf dem Rand.
+        const ring = radius * 1.6
+        const inside = (value: number, size: number) =>
+          Math.min(size - ring - 2, Math.max(ring + 2, value))
+        ctx.strokeStyle = cssVar('--warning')
+        ctx.lineWidth = 3
+        ctx.beginPath()
+        ctx.arc(inside(x, width), inside(y, height), ring, 0, Math.PI * 2)
+        ctx.stroke()
       }
     }
 

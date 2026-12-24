@@ -31,6 +31,8 @@ export function stageText(t: TFunction, stage: string | null): string {
   if (ball) return t('job.stage.ballSeen', { percent: ball[1] })
   const tracks = /^(\d+) tracks/.exec(text)
   if (tracks) return t('job.stage.tracks', { count: Number(tracks[1]) })
+  const players = /^(\d+) players found$/.exec(text)
+  if (players) return t('job.stage.playersFound', { count: Number(players[1]) })
   if (text.startsWith('skipped')) return t('job.stage.skipped')
 
   return known(text) ? where(known(text)) : stage

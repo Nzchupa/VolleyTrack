@@ -55,6 +55,6 @@ def answer(rally_id: str, body: ReviewIn, db: Db, user: CurrentUser, storage: St
 
 
 @router.delete("/rallies/{rally_id}/review", status_code=status.HTTP_204_NO_CONTENT)
-def take_back(rally_id: str, db: Db, user: CurrentUser) -> None:
-    if not review_service.take_back(db, user, rally_id):
+def take_back(rally_id: str, db: Db, user: CurrentUser, storage: StorageDep) -> None:
+    if not review_service.take_back(db, user, storage, rally_id):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "review not found")

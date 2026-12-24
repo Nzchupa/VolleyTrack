@@ -173,6 +173,20 @@ class CalibrationPreviewResponse(CalibrationQuality):
     lines: list[list[list[float]]]
 
 
+class CalibrationSuggestRequest(BaseModel):
+    frame_idx: int = Field(ge=0)
+    # Points already placed: the court is searched through them.
+    # DE: Schon gesetzte Punkte: das Feld wird durch sie hindurch gesucht.
+    points: CourtPoints = {}
+
+
+class CalibrationSuggestion(BaseModel):
+    # False: no court fits well enough, the owner places the points.
+    # DE: False: kein Feld passt gut genug, der Besitzer setzt die Punkte.
+    found: bool
+    points: dict[str, tuple[float, float]]
+
+
 class CalibrationSaveRequest(BaseModel):
     frame_idx: int = Field(ge=0)
     points: CourtPoints
@@ -191,6 +205,27 @@ class CalibrationOut(CalibrationQuality):
 
 class ProcessRequest(BaseModel):
     preset: str = "balanced"
+
+
+class CalibrationSource(BaseModel):
+    """Calibration taken over from another video, as the check before the start proposed.
+
+    DE: Von einem anderen Video übernommene Kalibrierung, wie von der Prüfung vorgeschlagen.
+    """
+
+    video_id: str
+    frame_idx: int = Field(ge=0)
+    near_side_team_id: str | None = None
+
+
+class ProcessItem(BaseModel):
+    video_id: str
+    calibration: CalibrationSource | None = None
+
+
+class ProcessEventRequest(BaseModel):
+    preset: str = "balanced"
+    videos: list[ProcessItem] = Field(min_length=1)
 
 
 class JobOut(BaseModel):

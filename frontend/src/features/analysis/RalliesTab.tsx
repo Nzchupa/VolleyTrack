@@ -37,7 +37,7 @@ function BallCell({
       {landing && (
         <span className="ml-1 text-xs sm:ml-0 sm:block text-muted-foreground">({landing})</span>
       )}
-      {hint.confidence === 'low' && <span className="ml-1 text-xs text-muted-foreground">?</span>}
+      {hint.confidence === 'low' && <span className="ml-1 text-xs text-muted-foreground sm:ml-0 sm:block">{t('rallies.unsure')}</span>}
     </span>
   )
 }

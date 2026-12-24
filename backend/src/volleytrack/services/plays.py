@@ -12,6 +12,7 @@ Besitzers stehen in der Datenbank und gelten immer mehr; beides kommt beim Lesen
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,7 +21,17 @@ import numpy as np
 
 from volleytrack.core.storage import Storage
 from volleytrack.cv.geometry import NET_Y_M, Court
-from volleytrack.cv.touches import SERVE, Ending, PeopleIndex, Touch, rally_touches
+from volleytrack.cv.reuse import Kept, key_of
+from volleytrack.cv.rules import Person
+from volleytrack.cv.touches import (
+    SERVE,
+    Ending,
+    PeopleIndex,
+    Touch,
+    rally_touches,
+    touches_from_json,
+    touches_to_json,
+)
 from volleytrack.db.models import Video
 
 TOUCHES_FILE = "touches.json"
@@ -32,6 +43,10 @@ TAIL_S = 1.5
 # With a longer break a rally in between may have been missed, so the next server says nothing.
 # DE: Bei längerer Pause kann ein Ballwechsel fehlen; dann sagt der nächste Aufschlag nichts.
 NEXT_SERVE_S = 45.0
+# A serve nobody touched afterwards counts from this height and speed on.
+# DE: Ein Aufschlag, den danach niemand berührte, zählt ab dieser Höhe und diesem Tempo.
+ALONE_Z_M = 1.8
+ALONE_MPS = 9.0
 
 
 @dataclass(frozen=True)
@@ -66,10 +81,14 @@ def find_plays(
     width_px: float,
     height_px: float,
     tracks: dict[int, dict],
+    kept: Kept | None = None,
 ) -> dict[str, dict]:
     """Rally id → ``{"touches", "ending", "winner"}``, JSON-ready.
 
-    ``tracks``: track number → its ``team_id``, ``number`` and ``identity``.
+    ``tracks``: track number → its ``team_id``, ``number`` and ``identity``. ``kept``: rallies
+    with the same ball and people as in an earlier run are not worked out again.
+    DE: ``kept``: Ballwechsel mit demselben Ball und denselben Personen wie in einem früheren
+    Lauf werden nicht erneut ausgewertet.
     """
     seen = [p for p in ball if not p.get("interpolated")]
     frames = np.array([int(p["frame_idx"]) for p in seen], dtype=np.int64)
@@ -82,13 +101,15 @@ def find_plays(
             for no, track in tracks.items()
             if track.get("team_id") in rally.sides
         }
-        touches, ending = rally_touches(
+        touches, ending = _rally_touches(
             frames[mine] / fps,
             pixels[mine],
+            people,
+            sides,
             court,
-            width_px=width_px,
-            height_px=height_px,
-            people_at=people.on_sides(sides),
+            fps=fps,
+            size_px=(width_px, height_px),
+            kept=kept,
         )
         team_on = _team_on(rally.sides)
         out[rally.id] = {
@@ -98,6 +119,68 @@ def find_plays(
         }
     _check_with_next_serve(rallies, out, fps)
     return out
+
+
+# Moments asked about lie between the sightings, at times a little outside.
+# DE: Gefragt wird nach Momenten zwischen den Sichtungen, manchmal etwas außerhalb.
+ASKED_BESIDE_S = 2.0
+
+
+def _rally_touches(
+    times_s: np.ndarray,
+    pixels: np.ndarray,
+    people: PeopleIndex,
+    sides: dict[int, int],
+    court: Court,
+    *,
+    fps: float,
+    size_px: tuple[float, float],
+    kept: Kept | None,
+) -> tuple[list[Touch], Ending | None]:
+    """``rally_touches``, or its result from an earlier run with the same input.
+
+    DE: ``rally_touches`` oder dessen Ergebnis aus einem früheren Lauf mit gleicher Eingabe.
+    """
+    answer, serving = people.on_sides(sides), people.server_on(sides)
+    if kept is None or not len(times_s):
+        return rally_touches(
+            times_s,
+            pixels,
+            court,
+            width_px=size_px[0],
+            height_px=size_px[1],
+            people_at=answer,
+            server_at=serving,
+        )
+    lo = math.floor((times_s[0] - ASKED_BESIDE_S) * fps)
+    hi = math.ceil((times_s[-1] + ASKED_BESIDE_S) * fps)
+    key = key_of("touches", times_s, pixels, size_px, *people.known(lo, hi, sides))
+    if key in kept:
+        return touches_from_json(kept[key])
+    asked: list[float] = []
+
+    def people_at(t_s: float, pixel: np.ndarray) -> list[Person]:
+        asked.append(t_s * fps)
+        return answer(t_s, pixel)
+
+    def server_at(t_s: float, pixel: np.ndarray, side: int, hit_s: float) -> Person | None:
+        asked.extend((t_s * fps, hit_s * fps))
+        return serving(t_s, pixel, side, hit_s)
+
+    touches, ending = rally_touches(
+        times_s,
+        pixels,
+        court,
+        width_px=size_px[0],
+        height_px=size_px[1],
+        people_at=people_at,
+        server_at=server_at,
+    )
+    # A question outside the hashed frames: the key does not cover the answer.
+    # DE: Eine Frage außerhalb der gehashten Frames: der Schlüssel deckt sie nicht ab.
+    if not asked or (lo <= min(asked) and max(asked) <= hi):
+        kept[key] = touches_to_json(touches, ending)
+    return touches, ending
 
 
 def _team_on(sides: dict[str, int]) -> dict[int, str]:
@@ -126,6 +209,7 @@ def _touch(touch: Touch, tracks: dict[int, dict], team_on: dict[int, str], fps: 
         "z_m": round(float(touch.place[2]), 2),
         "speed_mps": round(touch.speed_mps, 1),
         "confidence": round(touch.confidence, 2),
+        "time_sure": touch.time_sure,
     }
 
 
@@ -182,11 +266,19 @@ def _check_with_next_serve(rallies: Sequence[RallySpan], plays: dict[str, dict],
 def serving_team(play: dict | None) -> str | None:
     """Team of the serve seen in the ball flight (DE: Team des gesehenen Aufschlags)."""
     first = play["touches"][0] if play and play["touches"] else None
-    # Alone, a "serve" may be a ball rolled back between two rallies.
-    # DE: Allein kann ein „Aufschlag“ auch ein zurückgerollter Ball zwischen zwei Rallyes sein.
-    if first is None or first["kind"] != SERVE or len(play["touches"]) < 2:
+    if first is None or first["kind"] != SERVE:
         return None
-    return first["team_id"] if play["touches"][1]["side"] != first["side"] else None
+    if len(play["touches"]) > 1:
+        return first["team_id"] if play["touches"][1]["side"] != first["side"] else None
+    # Alone, a "serve" may be a ball rolled back between two rallies; an ace or a serve into the
+    # net is hit hard and from high up, and either the server or the landing was seen.
+    # DE: Allein kann ein „Aufschlag“ auch ein zurückgerollter Ball sein; ein Ass oder ein
+    # Netzaufschlag wird fest und von oben geschlagen, und Aufschläger oder Aufprall waren zu
+    # sehen.
+    if first["stand_m"] is None and not (play.get("ending") or {}).get("seen"):
+        return None
+    hard = first["z_m"] >= ALONE_Z_M and first["speed_mps"] >= ALONE_MPS
+    return first["team_id"] if hard else None
 
 
 def path(storage: Storage, video: Video) -> Path:

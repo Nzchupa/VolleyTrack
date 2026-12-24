@@ -115,6 +115,26 @@ def test_chain_ordering(factory) -> None:
     session.close()
 
 
+def test_a_correction_does_not_wait_for_the_other_videos_of_a_match(factory) -> None:
+    session = factory()
+    video = session.scalar(select(Video))
+    other = Video(
+        owner_id=video.owner_id, event_id=video.event_id, original_filename="b.mp4", storage_dir="b"
+    )
+    session.add(other)
+    session.commit()
+    user = session.scalar(select(User))
+    jobs_service.enqueue_process(session, user, other.id, "balanced")
+    session.add(Job(owner_id=user.id, video_id=video.id, kind="stats", status="queued"))
+    session.commit()
+    # The later statistics of the video that is done first, not those of the waiting one.
+    # DE: Zuerst die spätere Statistik des fertigen Videos, nicht die des wartenden.
+    first, second = (jobs_service.claim_next_job(session) for _ in range(2))
+    assert (first.kind, first.video_id) == ("stats", video.id)
+    assert (second.kind, second.video_id) == ("detect", other.id)
+    session.close()
+
+
 def test_proxy_jobs_preferred(factory) -> None:
     session = factory()
     video = session.scalar(select(Video))

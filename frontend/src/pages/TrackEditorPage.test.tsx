@@ -62,7 +62,7 @@ describe('TrackEditorPage', () => {
   afterEach(cleanup)
 
   it('merges with the chosen track and splits at the chosen frame', async () => {
-    const select = await screen.findByLabelText('Обʼєднати з треком')
+    const select = await screen.findByLabelText('Це той самий гравець, що й')
     // Track 2 is on screen together with track 1, so it is not offered.
     expect([...select.querySelectorAll('option')].map((o) => o.value)).toEqual(['', '3'])
     fireEvent.change(select, { target: { value: '3' } })

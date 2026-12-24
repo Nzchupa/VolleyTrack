@@ -7,6 +7,7 @@ DE: Spieler- und Event-Statistiken (SPEC §5.9).
 
 from __future__ import annotations
 
+import json
 import math
 from collections import defaultdict
 from collections.abc import Iterator
@@ -17,6 +18,7 @@ import numpy as np
 
 from volleytrack.cv.geometry import EXTENDED_COURT, NET_Y_M
 from volleytrack.cv.postprocess import SPEED_CAP_MPS
+from volleytrack.cv.reuse import Kept, key_of
 from volleytrack.cv.rows import Rows
 
 SPRINT_SPEED_MPS = 4.0
@@ -267,15 +269,32 @@ def serve_formation(positions: Rows | list[dict], rallies: list, *, fps: float) 
     return formations
 
 
+def _player_stats(positions: Rows, fps: float, kept: Kept | None) -> dict:
+    """``player_stats``, or its result from an earlier run (DE: … aus einem früheren Lauf)."""
+    if kept is None:
+        return player_stats(positions, fps=fps)
+    key = key_of("stats", fps, positions.names, *map(positions.column, positions.names))
+    if key not in kept:
+        # Through JSON either way, so a first and a repeated run read the same (keys are text).
+        # DE: Immer über JSON, damit erster und wiederholter Lauf gleich aussehen.
+        kept[key] = json.loads(json.dumps(player_stats(positions, fps=fps)))
+    return kept[key]
+
+
 def compute_stats(
-    positions: Rows | list[dict], *, fps: float, track_meta: dict | None = None
+    positions: Rows | list[dict],
+    *,
+    fps: float,
+    track_meta: dict | None = None,
+    kept: Kept | None = None,
 ) -> dict:
     """Aggregate stats, keyed by player (team + number) where assigned, else by track.
 
     ``track_meta`` maps a track id to ``{"team_id", "number"}`` or, for tracks only
     stitched into a slot, ``{"team_id", "identity"}``. Assigned tracks use a
     stable player key so the same player can be summed across videos; unassigned tracks
-    keep a per-video track key.
+    keep a per-video track key. ``kept``: players whose positions are as in an earlier run
+    keep their numbers from there.
     DE: Statistiken nach Spieler (Team + Nummer) gruppiert, sonst nach Track.
     """
     meta = track_meta or {}
@@ -312,7 +331,7 @@ def compute_stats(
         key_positions = Rows.concat(parts, rows.names)
         track_ids = track_ids_by_key[key]
         players[key] = {
-            **player_stats(key_positions, fps=fps),
+            **_player_stats(key_positions, fps, kept),
             **info[key],
             "key": key,
             # First track id lets the UI fetch a heatmap; all ids are listed too.

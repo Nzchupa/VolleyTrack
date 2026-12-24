@@ -50,9 +50,11 @@ export function readiness({ event, videos, numbered, rallies }: Facts): Step[] {
     {
       key: 'processing',
       done: usable.length > 0 && processed.length === usable.length,
-      open: calibrated.length > processed.length,
+      // One calibrated file is enough: the start takes it over for the others.
+      // DE: Eine kalibrierte Datei genügt: der Start übernimmt sie für die anderen.
+      open: calibrated.length > 0 && usable.length > processed.length,
       count: [processed.length, usable.length],
-      videoId: usable.find((video) => video.status === 'calibrated')?.id,
+      videoId: (usable.find((video) => video.status === 'calibrated') ?? ready)?.id,
     },
     {
       key: 'numbers',
