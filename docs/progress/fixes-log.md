@@ -881,12 +881,13 @@ wall time of the jobs:
 
 | Correction | Before | Now |
 |---|---|---|
-| Jersey number for a player | about 425 s | 35 s |
-| Track to another slot | about 425 s | 47 s |
-| Split / delete / merge a track | about 425 s | 52 / 45 / 49 s |
+| Jersey number for a player | 418 s | 35 s |
+| Track to another slot | not timed, about the same | 47 s |
+| Split / delete / merge a track | not timed, about the same | 52 / 45 / 49 s |
 | Rally moved | not recomputed | 6 s |
 
-- "Before" was measured once, for a run without any correction: the old code did the same work for each of them.
+- "Before" was timed once for the jersey number and once for a run without any correction (425 s): the old code
+  redid everything each time. Other work ran on the same computer, so read the times as rough.
 - The first run after an update has nothing kept: 180 to 260 s there, instead of 425 s.
 - Old and new code gave identical files for that match (it has no jumps and no measured serves). Jumps were
   compared on 120 simulated people and one real clip: the same ones, differences below 1e-14 m.
