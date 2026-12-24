@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { X } from 'lucide-react'
-import { useParams } from 'react-router-dom'
+import { useNavigate, useParams } from 'react-router-dom'
 
 import { BackButton } from '@/components/BackButton'
 import { confirmAction } from '@/components/confirm'
@@ -17,6 +17,8 @@ import {
   type ResolvedAnchor,
 } from '@/features/calibration/anchors'
 import { CalibrationAccuracy } from '@/features/calibration/CalibrationAccuracy'
+import { CalibrationGuide } from '@/features/calibration/CalibrationGuide'
+import { nextPoint } from '@/features/calibration/nextPoint'
 import { CourtDiagram } from '@/features/calibration/CourtDiagram'
 import { FrameCanvas } from '@/features/calibration/FrameCanvas'
 import { Button } from '@/components/ui/button'
@@ -64,6 +66,7 @@ export default function CalibrationPage() {
     videoId: string
   }>()
   const { t } = useTranslation()
+  const navigate = useNavigate()
   const [frameIdx, setFrameIdx] = useState(0)
   const [selectedName, setSelectedName] = useState<string | null>(null)
   const [placedPoints, setPlacedPoints] = useState<Record<string, PlacedPoint>>({})
@@ -120,6 +123,7 @@ export default function CalibrationPage() {
     setNearSideTeamId(saved.data.near_side_team_id ?? '')
   }, [saved.data])
 
+  const placedNames = Object.keys(placedPoints)
   const width = video.data?.width ?? 1280
   const height = video.data?.height ?? 720
   const frameCount = Math.round((video.data?.duration_s ?? 0) * (video.data?.fps ?? 25))
@@ -156,6 +160,7 @@ export default function CalibrationPage() {
       }),
     onSuccess: (calibration) => {
       touch(false)
+      setSelectedName(null)
       toast.success(t('common.saved'))
       queryClient.setQueryData(['calibration', videoId], calibration)
       void queryClient.invalidateQueries({ queryKey: ['anchors', videoId] })
@@ -280,12 +285,22 @@ export default function CalibrationPage() {
     // DE: Die Kopie ersetzt die Anzeige; Speichern der alten Punkte höbe sie auf.
     onSuccess: (calibration) => {
       touch(false)
+      setSelectedName(null)
       queryClient.setQueryData(['calibration', videoId], calibration)
       void queryClient.invalidateQueries({ queryKey: ['anchors', videoId] })
       toast.success(t('calibration.copied'))
     },
     onError: (error) => toast.error(error.message),
   })
+
+  // Nothing saved yet: ask for the first point at once instead of waiting for a click on its name.
+  // DE: Noch nichts gespeichert: gleich nach dem ersten Punkt fragen.
+  const fresh = saved.isError && notReady(saved.error)
+  useEffect(() => {
+    if (fresh) {
+      setSelectedName((name) => name ?? nextPoint([], null))
+    }
+  }, [fresh])
 
   // 404 = not calibrated yet, which is where everybody starts.
   // DE: 404 = noch nicht kalibriert, der normale Anfang.
@@ -330,8 +345,11 @@ export default function CalibrationPage() {
       return
     }
     touch(true)
+    const correcting = selectedName in placedPoints
     setPlacedPoints((prev) => ({ ...prev, [selectedName]: { x_px, y_px } }))
-    setSelectedName(null)
+    setSelectedName(
+      correcting ? null : nextPoint([...Object.keys(placedPoints), selectedName], selectedName),
+    )
   }
 
   return (
@@ -345,6 +363,14 @@ export default function CalibrationPage() {
 
       <div className="mt-4 grid gap-6 lg:grid-cols-[1fr_260px]">
         <div className="min-w-0">
+          {mode === 'court' && (
+            <CalibrationGuide
+              placed={new Set(placedNames)}
+              selected={selectedName}
+              correcting={selectedName !== null && selectedName in placedPoints}
+              onSkip={() => setSelectedName(nextPoint(placedNames, selectedName))}
+            />
+          )}
           <div className="mb-2 flex items-center gap-3">
             <Label htmlFor="calibration-frame" className="text-muted-foreground">
               {t('calibration.frame')}
@@ -359,7 +385,7 @@ export default function CalibrationPage() {
               className="min-w-0 flex-1"
             />
             <span className="text-sm tabular-nums">
-              {frameIdx} · {formatClock(frameIdx / (video.data?.fps ?? 25))}
+              {formatClock(frameIdx / (video.data?.fps ?? 25))}
             </span>
           </div>
 
@@ -478,14 +504,14 @@ export default function CalibrationPage() {
                 </div>
               )}
 
-              <div className="mt-4 flex flex-wrap items-center gap-4">
+              <div className="mt-4 space-y-2">
                 {preview.isError && (
                   <span role="alert" className="text-sm text-destructive">
                     {preview.error.message}
                   </span>
                 )}
                 <div className="flex flex-wrap items-center gap-2">
-                  <Label htmlFor="near-side-team" className="whitespace-nowrap">
+                  <Label htmlFor="near-side-team">
                     {t('calibration.nearSideTeam')}
                   </Label>
                   <Select
@@ -505,7 +531,28 @@ export default function CalibrationPage() {
                     ))}
                   </Select>
                 </div>
+                <p className="text-xs text-muted-foreground">{t('calibration.nearSideHint')}</p>
               </div>
+
+              {save.isSuccess && !pointsDirty && (
+                <div
+                  role="status"
+                  className="mt-4 space-y-3 rounded-lg border border-primary bg-card p-4"
+                >
+                  <p>
+                    <span className="font-semibold">{t('calibration.next.title')}</span>{' '}
+                    {t('calibration.next.text')}
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <Button onClick={() => navigate(`/events/${eventId}`)}>
+                      {t('calibration.next.back')}
+                    </Button>
+                    <Button variant="outline" onClick={() => setMode('players')}>
+                      {t('calibration.next.players')}
+                    </Button>
+                  </div>
+                </div>
+              )}
 
               <div className="mt-4 flex flex-wrap items-center gap-2">
                 <Button

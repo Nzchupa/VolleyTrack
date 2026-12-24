@@ -78,8 +78,8 @@ describe('ExportPanel', () => {
     expect(link).toHaveAttribute('href', '/api/exports/e1/download')
     expect(screen.getByText(/Скелети · 0:00–1:05/)).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: /Експорт MP4/ }))
+    fireEvent.click(screen.getByRole('button', { name: /Зберегти відео \(MP4\)/ }))
     expect(screen.getByRole('dialog')).toBeInTheDocument()
-    expect(screen.getByText('Почати експорт')).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Зберегти відео' })).toBeEnabled()
   })
 })

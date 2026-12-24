@@ -866,3 +866,23 @@ Measured on the 11 hand-labelled rallies of the owner's hall:
 ### How to verify
 - Press "Знайти м'яч" on a processed video, watch the yellow dot in a rally and in the break after it.
 - `uv run pytest tests/unit/test_ball.py tests/unit/test_ball_net.py`
+
+## Simpler interface for newcomers 2026-12-24
+
+- Match page: a large "Крок N із 6" with the reason and one button; reports, edit and delete moved into two menus.
+- Court markup asks for one point after the other instead of waiting for a click on a name; after saving it says
+  what comes next.
+- Player: overlay switches in "Що показувати", "Дії гравців" folded until needed (remembered in the browser).
+- Progress of the running video beside "Обробка" and in the tab title on every page; a message when it is ready.
+- New event without required fields; first visit explains the program; text size in "Налаштування"; words in "Довідка".
+- Plain wording everywhere (DESIGN §8), "ти" and "ви" were mixed.
+- Fixed on the way: hints of disabled menu items were never visible; the ring said "17 %, Обробку завершено" for a
+  video that was only prepared; "Довідка" listed keys 1–6 instead of 1–9; the scoreboard asked to add a rally although
+  there were some.
+- Not touched: upload and processing toolbar, "Гравці на старті".
+- UI only: no migration, no new package, no API change.
+
+### How to verify
+- `./scripts/dev.sh`, make a new event with a short video and follow the steps on its page.
+- "Довідка", "Відкрити демо-матч": go to another page and wait for the message.
+- "Налаштування", "Розмір тексту": "Найбільший", also on a phone-wide window.

@@ -169,7 +169,7 @@ def _highlights(rows: list[dict], rallies: list[dict]) -> list[tuple[str, str, s
 
 def _player_table(page: _Page, rows: list[dict], with_actions: bool, limit: int) -> None:
     if not rows:
-        page.text("Гравців з номерами ще немає. Вкажіть номери на калібруванні або в редакторі.")
+        page.text("Гравців з номерами ще немає. Натисніть на гравця у відео й запишіть номер.")
         return
     shown = rows[:limit]
     body = []

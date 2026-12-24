@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 
 import { useQueries, useQuery } from '@tanstack/react-query'
-import { Check, X } from 'lucide-react'
+import { Check, ChevronDown, ChevronUp, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { ErrorState } from '@/components/ErrorState'
@@ -19,6 +19,7 @@ import {
   type Team,
 } from '@/lib/api'
 import { formatClock } from '@/lib/format'
+import { useStoredFlag } from '@/lib/useStored'
 import { cn } from '@/lib/utils'
 
 import { rallyAt } from './rallyAt'
@@ -50,6 +51,17 @@ export function ActionPanel({
   const { t } = useTranslation()
   const { pending, picked, saved } = tagging
   const [showAll, setShowAll] = useState(false)
+  // Folded away until asked for: most people only watch. A key 1–9 opens it too.
+  // DE: Eingeklappt, bis es gebraucht wird; die Tasten 1–9 öffnen es ebenfalls.
+  const [wanted, setWanted] = useStoredFlag('volleytrack.actionPanel', false)
+  const open = wanted || fullList
+  const started = pending !== null
+  useEffect(() => {
+    if (started && !wanted) {
+      setWanted(true)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [started])
   const tags = useQuery({
     queryKey: ['actions', videoId],
     queryFn: () => actionsApi.list(videoId),
@@ -97,6 +109,24 @@ export function ActionPanel({
   const inRally = rally ? all.filter((tag) => rallyAt(rallies, tag.frame_idx, fps) === rally) : []
   const shown = showAll ? all : inRally
 
+  if (!open) {
+    return (
+      <section
+        className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-border bg-card p-3"
+        aria-label={t('actions.title')}
+      >
+        <h3 className="text-sm font-semibold">{t('actions.title')}</h3>
+        <p className="min-w-0 flex-1 basis-56 text-sm text-muted-foreground">
+          {t('actions.closedHint')}
+        </p>
+        <Button size="sm" variant="outline" aria-expanded={false} onClick={() => setWanted(true)}>
+          {t('common.show')}
+          <ChevronDown size={16} aria-hidden />
+        </Button>
+      </section>
+    )
+  }
+
   return (
     <section
       className="space-y-3 rounded-lg border border-border bg-card p-3"
@@ -116,6 +146,18 @@ export function ActionPanel({
             <kbd className="font-sans text-xs opacity-70">{index + 1}</kbd>
           </Button>
         ))}
+        {!fullList && (
+          <Button
+            size="sm"
+            variant="ghost"
+            className="ml-auto"
+            aria-expanded
+            onClick={() => setWanted(false)}
+          >
+            {t('common.hide')}
+            <ChevronUp size={16} aria-hidden />
+          </Button>
+        )}
       </div>
 
       <div className="text-sm" aria-live="polite">

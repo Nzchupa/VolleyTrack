@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ChartColumn, Download, Pencil, Trash2, Upload } from 'lucide-react'
+import { ChartColumn, Download, EllipsisVertical, Pencil, Trash2, Upload } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner'
@@ -11,6 +11,7 @@ import { confirmAction } from '@/components/confirm'
 import { EmptyState } from '@/components/EmptyState'
 import { ErrorState } from '@/components/ErrorState'
 import { Button } from '@/components/ui/button'
+import { Menu } from '@/components/ui/menu'
 import { Progress } from '@/components/ui/progress'
 import { Select } from '@/components/ui/select'
 import { Tabs } from '@/components/ui/tabs'
@@ -72,6 +73,12 @@ export default function EventPage() {
 
   const event = useQuery({ queryKey: ['event', eventId], queryFn: () => eventsApi.get(eventId!) })
 
+  const videos = useQuery({
+    queryKey: ['videos', eventId],
+    queryFn: () => videosApi.list(eventId!),
+  })
+  const anyProcessed = videos.data?.some((video) => video.status === 'processed')
+
   const teams = useQuery({ queryKey: ['teams'], queryFn: teamsApi.list })
   const teamNames = [event.data?.team_a_id, event.data?.team_b_id]
     .map((id) => teams.data?.find((team) => team.id === id)?.name)
@@ -107,33 +114,49 @@ export default function EventPage() {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <Button variant="outline" disabled={!event.data} onClick={() => setEditOpen(true)}>
-            <Pencil size={16} />
-            {t('event.edit')}
-          </Button>
-          {(['pdf', 'xlsx'] as const).map((format) => (
-            <Button
-              key={format}
-              variant="outline"
-              disabled={!event.data || save.isPending}
-              onClick={() => save.mutate(format)}
-            >
-              <Download size={16} />
-              {t(`event.export.${format}`)}
-            </Button>
-          ))}
-          <Button
-            variant="ghost"
-            onClick={async () => {
-              if (await confirmAction(t('confirm.deleteEvent'), t('common.delete'))) {
-                remove.mutate()
-              }
-            }}
-            disabled={remove.isPending}
-          >
-            <Trash2 size={16} />
-            {t('common.delete')}
-          </Button>
+          <Menu
+            label={t('event.export.menu')}
+            trigger={
+              <>
+                <Download size={16} aria-hidden />
+                {t('event.export.menu')}
+              </>
+            }
+            triggerProps={{ variant: 'outline', size: 'default' }}
+            align="left"
+            items={(['pdf', 'xlsx'] as const).map((format) => ({
+              key: format,
+              label: t(`event.export.${format}`),
+              disabled: !event.data || !anyProcessed || save.isPending,
+              hint: anyProcessed ? undefined : t('event.export.notYet'),
+              onSelect: () => save.mutate(format),
+            }))}
+          />
+          <Menu
+            label={t('event.more')}
+            trigger={<EllipsisVertical size={18} aria-hidden />}
+            items={[
+              {
+                key: 'edit',
+                label: t('event.edit'),
+                icon: <Pencil size={16} aria-hidden />,
+                disabled: !event.data,
+                onSelect: () => setEditOpen(true),
+              },
+              {
+                key: 'delete',
+                label: t('event.delete'),
+                icon: <Trash2 size={16} aria-hidden />,
+                destructive: true,
+                disabled: remove.isPending,
+                onSelect: async () => {
+                  if (await confirmAction(t('confirm.deleteEvent'), t('common.delete'))) {
+                    remove.mutate()
+                  }
+                },
+              },
+            ]}
+          />
         </div>
       </div>
 
@@ -542,7 +565,7 @@ function VideoTab({
                   index < list.length - 1 && !reorder.isPending ? () => move(video, 1) : undefined
                 }
                 onDeleteMedia={async () => {
-                  if (await confirmAction(t('event.confirmDeleteMedia'), t('event.deleteMedia'))) {
+                  if (await confirmAction(t('event.confirmDeleteMedia'), t('event.deleteMediaYes'))) {
                     deleteMedia.mutate(video.id)
                   }
                 }}

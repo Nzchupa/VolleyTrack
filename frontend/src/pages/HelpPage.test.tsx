@@ -27,7 +27,7 @@ describe('HelpPage', () => {
         </MemoryRouter>
       </Providers>,
     )
-    expect(screen.getByText('Перший матч крок за кроком')).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'Перший матч крок за кроком' })).toBeTruthy()
     expect(screen.getAllByRole('listitem').length).toBeGreaterThan(20)
     fireEvent.click(screen.getByRole('button', { name: 'Відкрити демо-матч' }))
     await waitFor(() => expect(screen.getByText('demo event')).toBeTruthy())

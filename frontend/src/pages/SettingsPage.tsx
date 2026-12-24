@@ -4,6 +4,8 @@ import { toast } from 'sonner'
 
 import { ErrorState } from '@/components/ErrorState'
 import { useTheme } from '@/app/theme'
+import { TEXT_SIZES, useTextSize } from '@/app/textSize'
+import { Chips } from '@/components/ui/chips'
 import { Label } from '@/components/ui/label'
 import { Select } from '@/components/ui/select'
 import { BackupsPanel } from '@/features/backups/BackupsPanel'
@@ -13,6 +15,7 @@ import { formatBytes } from '@/lib/format'
 export default function SettingsPage() {
   const { t } = useTranslation()
   const { theme, setTheme } = useTheme()
+  const [textSize, setTextSize] = useTextSize()
   const queryClient = useQueryClient()
 
   const settings = useQuery({ queryKey: ['settings'], queryFn: settingsApi.get })
@@ -48,6 +51,16 @@ export default function SettingsPage() {
         </div>
 
         <div className="space-y-2">
+          <p className="text-sm font-medium">{t('settings.textSize')}</p>
+          <Chips
+            label={t('settings.textSize')}
+            items={TEXT_SIZES.map((size) => ({ value: size, label: t(`settings.textSizes.${size}`) }))}
+            value={textSize}
+            onChange={(value) => setTextSize(value as typeof textSize)}
+          />
+        </div>
+
+        <div className="space-y-2">
           <Label htmlFor="settings-preset">{t('settings.defaultPreset')}</Label>
           <Select
             id="settings-preset"
@@ -61,6 +74,7 @@ export default function SettingsPage() {
             <option value="eco">{t('preset.eco')}</option>
             <option value="cloud">{t('preset.cloud')}</option>
           </Select>
+          <p className="text-sm text-muted-foreground">{t(`preset.about.${defaultPreset}`)}</p>
           {settings.isError && (
             <ErrorState error={settings.error} onRetry={() => void settings.refetch()} />
           )}

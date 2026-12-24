@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { Button } from '@/components/ui/button'
+import { Chips } from '@/components/ui/chips'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select } from '@/components/ui/select'
@@ -22,21 +23,27 @@ interface FieldsProps {
   onChange: (form: EventForm) => void
 }
 
+interface DetailsProps extends FieldsProps {
+  /** Title used when the field is left empty; without it the title is required. */
+  suggestedTitle?: string
+}
+
 /** Kind, title, date and place of an event. */
-export function EventDetails({ form, onChange }: FieldsProps) {
+export function EventDetails({ form, onChange, suggestedTitle }: DetailsProps) {
   const { t } = useTranslation()
   return (
     <>
       <div className="space-y-2">
-        <Label htmlFor="event-kind">{t('events.kind')}</Label>
-        <Select
-          id="event-kind"
+        <p className="text-sm font-medium">{t('events.kind')}</p>
+        <Chips
+          label={t('events.kind')}
+          items={[
+            { value: 'match', label: t('events.kindMatch') },
+            { value: 'training', label: t('events.kindTraining') },
+          ]}
           value={form.kind}
-          onChange={(change) => onChange({ ...form, kind: change.target.value })}
-        >
-          <option value="match">{t('events.kindMatch')}</option>
-          <option value="training">{t('events.kindTraining')}</option>
-        </Select>
+          onChange={(kind) => onChange({ ...form, kind })}
+        />
       </div>
       <div className="space-y-2">
         <Label htmlFor="event-title">{t('events.titleField')}</Label>
@@ -44,8 +51,12 @@ export function EventDetails({ form, onChange }: FieldsProps) {
           id="event-title"
           value={form.title}
           onChange={(change) => onChange({ ...form, title: change.target.value })}
-          required
+          placeholder={suggestedTitle}
+          required={!suggestedTitle}
         />
+        {suggestedTitle && (
+          <p className="text-xs text-muted-foreground">{t('events.titleHint')}</p>
+        )}
       </div>
       <div className="grid gap-4 sm:grid-cols-2">
         <div className="space-y-2">
@@ -158,6 +169,7 @@ export function EventTeams({ form, onChange }: FieldsProps) {
             {t('events.addTeam')}
           </Button>
         </div>
+        <p className="text-xs text-muted-foreground">{t('events.newTeamHint')}</p>
       </div>
     </>
   )

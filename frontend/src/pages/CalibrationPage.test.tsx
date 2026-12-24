@@ -236,4 +236,27 @@ describe('CalibrationPage', () => {
     fireEvent.change(slider, { target: { value: '0' } })
     expect(screen.getByDisplayValue('12')).toBeInTheDocument()
   })
+
+  it('asks for one point after the other on a new video', async () => {
+    vi.mocked(fetch).mockImplementation(async (input) => {
+      const url = String(input)
+      if (url.endsWith('/videos/v9/calibration')) return new Response('{}', { status: 404 })
+      if (url.endsWith('/videos/v9')) {
+        return json({ id: 'v9', width: 1920, height: 1080, fps: 30, duration_s: 10 })
+      }
+      return json([])
+    })
+    render(
+      <Providers>
+        <MemoryRouter initialEntries={['/events/e1/videos/v9/calibrate']}>
+          <Routes>
+            <Route path="/events/:eventId/videos/:videoId/calibrate" element={<CalibrationPage />} />
+          </Routes>
+        </MemoryRouter>
+      </Providers>,
+    )
+    expect(await screen.findByText(/Знайдіть на кадрі: Кут зліва зверху/)).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Її не видно, далі' }))
+    expect(screen.getByText(/Знайдіть на кадрі: Кут справа зверху/)).toBeVisible()
+  })
 })

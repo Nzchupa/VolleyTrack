@@ -47,6 +47,7 @@ const click = (name: string) => fireEvent.click(screen.getByRole('button', { nam
 
 describe('ActionPanel', () => {
   beforeEach(() => {
+    window.localStorage.setItem('volleytrack.actionPanel', 'true')
     video.playing = true
     vi.spyOn(eventsApi, 'get').mockResolvedValue({ id: 'e', team_a_id: 'a', team_b_id: 'b' } as never)
     vi.spyOn(teamsApi, 'list').mockResolvedValue([
@@ -160,5 +161,13 @@ describe('ActionPanel', () => {
     expect(screen.queryByText(/Подача · Вони/)).toBeNull()
     click('Показати всі (3)')
     expect(screen.getByText('1:30 · Подача · Вони')).toBeVisible()
+  })
+
+  it('folds away and comes back with a key', async () => {
+    click('Сховати')
+    expect(screen.queryByRole('button', { name: /Подача/ })).toBeNull()
+    expect(window.localStorage.getItem('volleytrack.actionPanel')).toBe('false')
+    press('Digit1')
+    expect(await screen.findByRole('button', { name: /Подача/ })).toBeVisible()
   })
 })

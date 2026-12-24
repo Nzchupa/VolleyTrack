@@ -863,28 +863,32 @@ advanced: rally thresholds, sprint threshold, speed cap. Defaults from §5.
 ## 9. Screens (UI language: Ukrainian)
 
 Navigation (sidebar on desktop, bottom bar on mobile): **Події**, **Команди**, **Порівняння**,
-**Черга**, **Налаштування**. Responsive from day one (DESIGN.md §6).
+**Обробка**, **Налаштування**. While a job runs, its progress stands beside "Обробка" on every page and in the
+title of the tab; a message says when a video can be marked up, is processed or has stopped. Responsive from day one (DESIGN.md §6).
 
 ### 9.1 Події (list)
 Cards/rows: date, title, kind badge (Матч/Тренування), teams with colour dots, number of videos,
 processing status, button **Статистика** (opens "Огляд") once a video is processed. Filters: kind, team, date range, search. Button **Нова подія** → dialog (kind, title,
-date, location, team A/B from team list or "створити нову").
+date, location, team A/B from team list or "створити нову"). The date starts at today, an empty title
+becomes "Матч 24.12.2026". Without any event the page explains the program in three steps.
 
 ### 9.2 Подія (detail)
-Header: title, date, teams, Excel export button, edit/delete.
+Header: title, date, teams, menu **Завантажити звіт** (PDF, Excel; after the first processing), menu with edit and
+delete. Until everything is done, "Відео" begins with the **next step**: what to do, why, and one button.
 Tabs:
-- **Відео** — ordered list of videos (drag to reorder) with status and actions (Калібрувати, Обробити
-  [preset], Редактор треків, Видалити медіа). Upload zone (drag & drop, multiple files, progress).
+- **Відео** — ordered list of videos (drag to reorder) with status and actions (Розмітити поле, Обробити
+  [preset], Виправити гравців, Звільнити місце на диску). Upload zone (drag & drop, multiple files, progress).
   Below: **player view** for the selected video: video with canvas overlay (boxes, ID/number labels,
   toggles), synced minimap with a **scoreboard** above it (teams, sets, points, serving team, server
   number; during a rally the score before it, after it the score after it; one click on a team sets the
   rally's point winner; serving team and set boundary can be overridden), timeline with rallies (drag
   boundaries, add/delete; a stripe in the point winner's colour) and camera-motion segments
   highlighted, playback speed 0.5/1/2×, frame step. **Лише розіграші** skips the pauses (from 1 s before
-  a rally to 2 s after it) and stops after the last one. **Дії гравців**: keys 1–9 or buttons tag an
+  a rally to 2 s after it) and stops after the last one. What is drawn over the video is chosen in the menu **Що
+  показувати**. **Дії гравців** (folded until opened or a key is pressed): keys 1–9 or buttons tag an
   action; the player is clicked before or after, meanwhile the video waits. Actions found by the program
   are listed as "авто" ("не певно" below 0.6) with a tick to confirm and a cross to remove. **Нотатки**: key N stops the
-  video and opens a text field for this moment. Under the timeline: **Експорт MP4** button (dialog
+  video and opens a text field for this moment. Under the timeline: **Зберегти відео (MP4)** button (dialog
   with the §5.12 options, custom range starts at the playhead) and the video's exports with progress,
   cancel, download and delete.
 - **Огляд** — the event or one set at a glance: score; best players (points, attacks, distance, top
@@ -915,13 +919,14 @@ Tabs:
   a list with checkboxes, look of the video, "Зібрати відео", finished videos to download (§5.12a, 5.12b).
   The player's card in "Гравці" leads to the clips of that player.
 
-### 9.3 Калібрування
-Left: video frame (choose frame via slider), zoom/pan, click to place a point, then pick its name from
-the catalog (dropdown with a small court diagram highlighting the point). Right: court diagram
+### 9.3 Розмітка поля (calibration)
+Left: video frame (choose the moment via slider), zoom/pan. The page names one point after the other, circled in the
+diagram; a click on the frame places it and the next one is asked for, "Її не видно, далі" skips it. A point can also
+be picked by its name, to move or remove it. After saving, buttons lead back to the match or on to the players. Right: court diagram
 showing placed points, expected error in cm and the deviation of each point, "Показати лінії" overlay toggle, near-side team selector,
 "Скопіювати з попереднього відео", **Зберегти**. Requires ≥ 4 points, asks for 6.
 
-### 9.4 Редактор треків
+### 9.4 Виправити гравців (track editor)
 List of tracks (thumbnail, duration, team guess + confidence, assigned number, hidden flag).
 Actions: assign team + number (keyboard friendly), merge selected (must not overlap in time),
 split at a chosen moment (player before/after shown), delete/restore, undo last action. A mini player shows the selected track
@@ -938,17 +943,17 @@ season and match/training filter, key numbers, charts from event to event, table
 Pick my team's players and events. Charts: distance/min per event (line), max speed (bar), sprints
 per rally (bar), zone distribution (stacked bar per event). Empty state if < 2 processed events.
 
-### 9.7 Черга
+### 9.7 Обробка (queue)
 Jobs list: video, kind, preset, status, progress bar with stage text and ETA, cancel/retry.
 
 ### 9.8 Налаштування
-Theme, default preset, include unreliable segments, advanced thresholds (collapsed), storage usage per
-event with "Видалити медіа" shortcuts, data folder path (read-only), app version.
+Theme, text size (three steps, scales the whole page), default preset with a line on what it is good for, include unreliable segments, advanced thresholds (collapsed), storage usage per
+event with "Звільнити місце на диску" shortcuts, data folder path (read-only), app version.
 "Резервні копії" (§5.13): make, restore, download, add from file, delete.
 
 ### 9.9 Довідка (`/help`)
 - The guide: first match step by step, how to film, what there is after processing, how exact the numbers
-  are, what to do when something is wrong, where the data is, keys. Text in `uk.json` under `help`.
+  are, what to do when something is wrong, what the words mean, where the data is, keys. Text in `uk.json` under `help`.
 - Linked at the foot of the sidebar and in the phone header. Opens the demo event, like the empty "Події".
 
 ## 10. Non-functional

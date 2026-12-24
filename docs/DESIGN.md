@@ -113,3 +113,25 @@ tables/timelines may scroll inside their own container).
 - Text contrast ≥ 4.5:1 for body, ≥ 3:1 for large numbers. Keyboard: all actions reachable; track
   editor has shortcuts (`A` assign, `M` merge, `S` split, `Del` delete, `Ctrl+Z` undo, `←/→` frame step,
   `Space` play/pause).
+- Sizes are in `rem`: the setting "Розмір тексту" scales the root to 112.5 % or 125 %.
+
+## 8. Words and guidance
+
+The app is for coaches and players, not for IT people.
+
+- One next step at a time: say what to do, why, and offer one main button. Rarely used controls go into a
+  menu or a folded panel; keys are a shortcut, never the only way.
+- Plain words, always "ви". In the interface write:
+
+| Not | But |
+|---|---|
+| калібрування, калібрувати | розмітка поля, розмітити поле |
+| черга, джоб | обробка |
+| пресет | якість обробки |
+| редактор треків, трек | виправити гравців, шматок (руху) |
+| слот | гравець A3 |
+| медіа | файл відео |
+| експорт, рендер | зберегти відео |
+
+- A hint must be readable without hovering: under the control, not only in `title`.
+- Before something is deleted, say what is lost and what stays.
