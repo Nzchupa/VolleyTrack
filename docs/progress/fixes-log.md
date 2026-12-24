@@ -1044,3 +1044,26 @@ Working out one rally takes 0.34 s instead of 0.25 s on the cloud machine.
 - `./scripts/dev.sh`, upload a video, open "Розмітити поле" and wait: the drawn lines must lie on the volleyball lines.
 - Owner's hall: click the two near corners, then "Знайти решту точок автоматично", then check the far corners.
 - `uv run pytest tests/unit/test_court_lines.py`
+
+## Check of the joined night branches 2026-12-24
+
+PRs 54–60 were joined on one branch and the joined code was read and tested. Found and fixed:
+
+- **Texts lost by the merge.** PRs 56 and 60 both added `calibration.suggest` to `uk.json`; the second group silently
+  replaced the first, so the page would have shown raw keys. PR 60's texts are now `calibration.findCourt`. A new test
+  (`i18n/texts.test.ts`) fails on a doubled key and on a key that has no text.
+- **A correction waited behind a whole match.** With all files of a match queued at once, the statistics after a correction
+  came last. Ready `postprocess`/`stats` jobs now run before the next video (SPEC §7).
+- **"Це не розіграш" in the review of doubtful rallies**, and taking it back, left the statistics as they were. Both now
+  queue the same recomputation as deleting a rally does.
+- **Unsure numbers were taken in bulk.** "Підтвердити прочитані" also filled in numbers read without certainty on players
+  already marked. They now need a click each, like all other unsure ones.
+- **A second attack in a row** (touches in between missed) counted as an attack after the reception; it is a counter-attack.
+- The search for players showed the progress of the whole processing in the menu and tab title; now its own.
+- Check before the start: choosing "—" as the near team stopped the start with "team not found".
+- Folding away "Дії гравців" left an action waiting unseen, and the next key did not open the panel.
+- A damaged file of kept results stopped the recomputation instead of only making it slower.
+- The queue shows the running video first, also when it is a correction. Leftover words ("Клікніть", "черга",
+  "експорт") follow DESIGN §8.
+
+**Limits.** Drawn matches, short clips and the control set of serves only: no whole real match, no laptop, no GPU.

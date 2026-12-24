@@ -299,9 +299,9 @@ export default function CalibrationPage() {
     onError: (error) => toast.error(error.message),
   })
   const [dismissed, setDismissed] = useState<string[]>([])
-  const { open, hints } = useMemo(() => {
+  const { open, hints, sureHints } = useMemo(() => {
     if (!courtMap || !found?.players?.length) {
-      return { open: [], hints: {} }
+      return { open: [], hints: {}, sureHints: {} }
     }
     const matched = matchSuggestions(
       found.players,
@@ -339,7 +339,7 @@ export default function CalibrationPage() {
   function acceptAll() {
     changeDrafts((prev) => [
       ...prev.map((draft) =>
-        draft.key in hints ? { ...draft, number: String(hints[draft.key]) } : draft,
+        draft.key in sureHints ? { ...draft, number: String(sureHints[draft.key]) } : draft,
       ),
       ...open
         .filter((player) => player.sure)
@@ -613,7 +613,7 @@ export default function CalibrationPage() {
                 <SuggestionsPanel
                   starters={found}
                   open={open}
-                  hints={Object.keys(hints).length}
+                  hints={Object.keys(sureHints).length}
                   teams={teams.data ?? []}
                   requesting={findStarters.isPending}
                   choices={choices}

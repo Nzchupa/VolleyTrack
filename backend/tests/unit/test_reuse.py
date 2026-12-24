@@ -49,8 +49,11 @@ def test_a_broken_file_is_no_file(tmp_path) -> None:
     kept = Kept(path)
     kept["a"] = 1
     kept.save()
-    path.write_bytes(path.read_bytes()[:20])
-    assert "a" not in Kept(path)
+    whole = path.read_bytes()
+    # Cut off, and with damaged bytes in the middle (DE: abgeschnitten und mittendrin defekt).
+    for broken in (whole[:20], whole[:10] + b"\xff" * 8 + whole[18:]):
+        path.write_bytes(broken)
+        assert "a" not in Kept(path)
 
 
 def test_jumps_of_unchanged_people_are_kept(view, tmp_path) -> None:  # noqa: F811

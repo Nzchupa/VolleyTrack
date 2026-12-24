@@ -53,6 +53,17 @@ describe('matchSuggestions', () => {
     ])
   })
 
+  it('leaves a number read without certainty to a look of its own', () => {
+    const { hints, sureHints } = matchSuggestions(
+      [found(100, 7), { ...found(400, 9), sure: false }],
+      [marked('a', 100), marked('b', 400)],
+      toCourt,
+      teams,
+    )
+    expect(hints).toEqual({ a: 7, b: 9 })
+    expect(sureHints).toEqual({ a: 7 })
+  })
+
   it('gives each found player to the closest click only', () => {
     const { open, hints } = matchSuggestions(
       [found(100, 7)],

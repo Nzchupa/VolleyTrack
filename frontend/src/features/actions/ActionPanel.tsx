@@ -152,7 +152,12 @@ export function ActionPanel({
             variant="ghost"
             className="ml-auto"
             aria-expanded
-            onClick={() => setWanted(false)}
+            onClick={() => {
+              // An action waiting for its player would wait on unseen.
+              // DE: Eine Aktion, die auf ihren Spieler wartet, bliebe sonst unsichtbar offen.
+              tagging.cancel()
+              setWanted(false)
+            }}
           >
             {t('common.hide')}
             <ChevronUp size={16} aria-hidden />

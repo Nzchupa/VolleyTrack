@@ -16,6 +16,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import json
+import zlib
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -68,7 +69,7 @@ class Kept:
             entries = json.loads(gzip.decompress(path.read_bytes()))
             if isinstance(entries, dict):
                 self._entries = entries
-        except (OSError, EOFError, ValueError):
+        except (OSError, EOFError, ValueError, zlib.error):
             pass
 
     def __contains__(self, key: str) -> bool:

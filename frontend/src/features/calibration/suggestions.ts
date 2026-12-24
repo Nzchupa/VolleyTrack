@@ -25,14 +25,19 @@ export function suggestionKey(player: StarterSuggestion): string {
 
 /**
  * Pairs marked players with found ones, closest first. What stays unpaired is open;
- * `hints` holds the number read on a marked player who has none yet.
+ * `hints` holds the number read on a marked player who has none yet, `sureHints` those of them
+ * that may be taken without a look at each.
  */
 export function matchSuggestions(
   found: StarterSuggestion[],
   anchors: ResolvedAnchor[],
   toCourt: ToCourt,
   sideTeams: { near: string | null; far: string | null },
-): { open: OpenSuggestion[]; hints: Record<string, number> } {
+): {
+  open: OpenSuggestion[]
+  hints: Record<string, number>
+  sureHints: Record<string, number>
+} {
   const pairs = found
     .flatMap((player) => {
       const at = toCourt(player.x_px, player.y_px)
@@ -46,11 +51,15 @@ export function matchSuggestions(
   const marked = new Set<StarterSuggestion>()
   const paired = new Set<string>()
   const hints: Record<string, number> = {}
+  const sureHints: Record<string, number> = {}
   for (const { player, anchor } of pairs) {
     if (marked.has(player) || paired.has(anchor.key)) continue
     marked.add(player)
     paired.add(anchor.key)
-    if (player.number !== null && !anchor.number) hints[anchor.key] = player.number
+    if (player.number !== null && !anchor.number) {
+      hints[anchor.key] = player.number
+      if (player.sure) sureHints[anchor.key] = player.number
+    }
   }
 
   // A number already given to somebody of that team is not offered a second time.
@@ -59,6 +68,7 @@ export function matchSuggestions(
   for (const anchor of anchors) {
     if (taken.has(`${anchor.effectiveTeamId ?? anchor.side}:${hints[anchor.key]}`)) {
       delete hints[anchor.key]
+      delete sureHints[anchor.key]
     }
   }
   const open = found
@@ -74,7 +84,7 @@ export function matchSuggestions(
         sure: player.sure && !used,
       }
     })
-  return { open, hints }
+  return { open, hints, sureHints }
 }
 
 function takenNumbers(anchors: ResolvedAnchor[]): Set<string> {

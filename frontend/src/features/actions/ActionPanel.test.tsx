@@ -169,5 +169,9 @@ describe('ActionPanel', () => {
     expect(window.localStorage.getItem('volleytrack.actionPanel')).toBe('false')
     press('Digit1')
     expect(await screen.findByRole('button', { name: /Подача/ })).toBeVisible()
+    // Folding away drops the open question, so the next key opens the panel again.
+    click('Сховати')
+    press('Digit1')
+    expect(await screen.findByText(/хто це був/)).toBeVisible()
   })
 })
