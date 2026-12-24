@@ -886,3 +886,29 @@ Measured on the 11 hand-labelled rallies of the owner's hall:
 - `./scripts/dev.sh`, make a new event with a short video and follow the steps on its page.
 - "Довідка", "Відкрити демо-матч": go to another page and wait for the message.
 - "Налаштування", "Розмір тексту": "Найбільший", also on a phone-wide window.
+
+## Court found by its lines (D65) 2026-12-24
+
+- "Розмітка поля" of a video without calibration searches for the court by itself and asks whether it is right.
+  Nothing is stored before "Так, зберегти"; every point can be corrected. SPEC §5.2a.
+- `cv/court_lines.py`, `POST /videos/{id}/calibration/suggest`. No migration, no new package.
+- Checked by eye on 72 one-minute clips from seven halls (not in the repo). The minimum score was set on the same
+  clips, so other halls may do worse:
+
+| | clips | proposed | right court | not proposed |
+|---|---|---|---|---|
+| six halls, camera behind the court or in a corner | 62 | 57 | 57 | 5 (4 of them would have been right) |
+| owner's hall, corner camera, far lines faded | 10 | 0 | – | 10 |
+
+- In one hall (9 of the 57) the near attack line usually lands on a badminton line 20–30 cm beside the real one.
+- 8 of the 57 have too few readable lines: four points, accuracy "unknown", with a warning.
+- Owner's hall: after two clicks on the near corners the court was found in all 7 clips tried. The sidelines fit,
+  but the length is a rough guess: with the same fixed camera the far end differed by up to about 2 m from clip to
+  clip. So the far corners have to be corrected by hand there.
+- Wrong clicks usually give no proposal, but not always (1 of the tried clips gave a wrong court).
+- Takes 16 to 26 s per search on the cloud processor; not measured on the laptop. One search at a time.
+
+### How to verify
+- `./scripts/dev.sh`, upload a video, open "Розмітити поле" and wait: the drawn lines must lie on the volleyball lines.
+- Owner's hall: click the two near corners, then "Знайти решту точок автоматично", then check the far corners.
+- `uv run pytest tests/unit/test_court_lines.py`
