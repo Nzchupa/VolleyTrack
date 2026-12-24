@@ -32,6 +32,10 @@ TAIL_S = 1.5
 # With a longer break a rally in between may have been missed, so the next server says nothing.
 # DE: Bei längerer Pause kann ein Ballwechsel fehlen; dann sagt der nächste Aufschlag nichts.
 NEXT_SERVE_S = 45.0
+# A serve nobody touched afterwards counts from this height and speed on.
+# DE: Ein Aufschlag, den danach niemand berührte, zählt ab dieser Höhe und diesem Tempo.
+ALONE_Z_M = 1.8
+ALONE_MPS = 9.0
 
 
 @dataclass(frozen=True)
@@ -89,6 +93,7 @@ def find_plays(
             width_px=width_px,
             height_px=height_px,
             people_at=people.on_sides(sides),
+            server_at=people.server_on(sides),
         )
         team_on = _team_on(rally.sides)
         out[rally.id] = {
@@ -126,6 +131,7 @@ def _touch(touch: Touch, tracks: dict[int, dict], team_on: dict[int, str], fps: 
         "z_m": round(float(touch.place[2]), 2),
         "speed_mps": round(touch.speed_mps, 1),
         "confidence": round(touch.confidence, 2),
+        "time_sure": touch.time_sure,
     }
 
 
@@ -182,11 +188,19 @@ def _check_with_next_serve(rallies: Sequence[RallySpan], plays: dict[str, dict],
 def serving_team(play: dict | None) -> str | None:
     """Team of the serve seen in the ball flight (DE: Team des gesehenen Aufschlags)."""
     first = play["touches"][0] if play and play["touches"] else None
-    # Alone, a "serve" may be a ball rolled back between two rallies.
-    # DE: Allein kann ein „Aufschlag“ auch ein zurückgerollter Ball zwischen zwei Rallyes sein.
-    if first is None or first["kind"] != SERVE or len(play["touches"]) < 2:
+    if first is None or first["kind"] != SERVE:
         return None
-    return first["team_id"] if play["touches"][1]["side"] != first["side"] else None
+    if len(play["touches"]) > 1:
+        return first["team_id"] if play["touches"][1]["side"] != first["side"] else None
+    # Alone, a "serve" may be a ball rolled back between two rallies; an ace or a serve into the
+    # net is hit hard and from high up, and either the server or the landing was seen.
+    # DE: Allein kann ein „Aufschlag“ auch ein zurückgerollter Ball sein; ein Ass oder ein
+    # Netzaufschlag wird fest und von oben geschlagen, und Aufschläger oder Aufprall waren zu
+    # sehen.
+    if first["stand_m"] is None and not (play.get("ending") or {}).get("seen"):
+        return None
+    hard = first["z_m"] >= ALONE_Z_M and first["speed_mps"] >= ALONE_MPS
+    return first["team_id"] if hard else None
 
 
 def path(storage: Storage, video: Video) -> Path:

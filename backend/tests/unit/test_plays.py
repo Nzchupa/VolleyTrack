@@ -14,7 +14,7 @@ def _play(server: str | None, winner: str | None = None) -> dict:
     touches = []
     if server:
         touches = [
-            {"kind": "serve", "team_id": server, "side": 0},
+            {"kind": "serve", "team_id": server, "side": 0, "stand_m": None, "z_m": 0.4},
             {"kind": "reception", "team_id": "x", "side": 1},
         ]
     by = "landing" if winner else None
@@ -54,6 +54,18 @@ def test_a_ball_rolled_back_is_no_serve() -> None:
     same_side["touches"][1]["side"] = 0
     assert serving_team(alone) is serving_team(same_side) is serving_team(None) is None
     assert serving_team(_play("a")) == "a"
+
+
+def test_an_ace_tells_who_served() -> None:
+    ace = _play("a")
+    ace["touches"].pop()
+    ace["touches"][0] |= {"stand_m": [4.0, -0.4], "z_m": 2.6, "speed_mps": 17.0}
+    assert serving_team(ace) == "a"
+    # Nobody seen behind the line, or a soft low ball: no answer.
+    # DE: Niemand hinter der Linie oder ein weicher, tiefer Ball: keine Antwort.
+    for change in ({"stand_m": None}, {"z_m": 0.8}, {"speed_mps": 4.0}):
+        other = {"touches": [ace["touches"][0] | change]}
+        assert serving_team(other) is None
 
 
 def test_the_ball_of_the_next_rally_is_left_out() -> None:

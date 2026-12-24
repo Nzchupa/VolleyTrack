@@ -1354,6 +1354,7 @@ class LocalGPUProcessor:
             fps=fps,
             renumber=replay(track_edits_service.non_undone_edits(db, video.id)).track_nos,
             players={no for no, track in info.items() if track["player"]},
+            height_px=video.height,
         )
         return plays_service.find_plays(
             spans,

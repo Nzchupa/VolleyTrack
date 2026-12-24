@@ -207,6 +207,8 @@ def measure_serve(
     # DE: Der Moment des Aufschlags ist nur neben einer Person sicher, die ihn schlug.
     if serve["stand_m"] is None or serve["z_m"] < params.lowest_contact_m:
         return None
+    if not serve.get("time_sure", True):
+        return None
     target = touches[at + 1] if at + 1 < len(touches) else ending
     if target is None:
         return None
