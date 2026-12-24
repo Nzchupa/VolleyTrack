@@ -110,6 +110,7 @@ from volleytrack.services import looks as looks_service
 from volleytrack.services import measures as measures_service
 from volleytrack.services import plays as plays_service
 from volleytrack.services import rallies as rallies_service
+from volleytrack.services import starters as starters_service
 from volleytrack.services import track_edits as track_edits_service
 from volleytrack.services import tracks as tracks_service
 from volleytrack.services import video_export as video_export_service
@@ -148,6 +149,11 @@ class BallPlan:
 # DE: Liegt in ``ball_detections/``, wenn der Ball schon mit den Spielern gesucht wurde; der
 # Ball-Job baut dann nur die Flugbahn.
 BALL_DONE_FILE = "with_players.json"
+
+
+# The same model as "eco" and "accurate", so its file is mostly there already.
+# DE: Dasselbe Modell wie "eco" und "accurate", die Datei ist also meist schon da.
+STARTERS_PRESET = "accurate"
 
 
 class JobCancelled(Exception):
@@ -224,7 +230,7 @@ class LocalGPUProcessor:
                 job.status = "failed"
                 job.error = str(exc)
                 job.finished_at = utcnow()
-                if job_kind != jobs_service.EXPORT_KIND:
+                if job_kind not in jobs_service.SEPARATE_KINDS:
                     jobs_service.cancel_downstream(db, job)
                     # Show the failure on the video too, not only in the queue. A failed
                     # export leaves the processed video as it is.
@@ -359,6 +365,18 @@ class LocalGPUProcessor:
             model_label=model_label,
         )
 
+    @staticmethod
+    def _person_detector(plan: DetectPlan, *, demo: bool) -> Detector:
+        # The people of the demo match are drawn, so they are found by colour, without a model.
+        # DE: Die Personen des Demo-Spiels sind gezeichnet und werden über die Farbe gefunden.
+        make_detector = drawn_match.PixelDetector if demo else UltralyticsDetector
+        detector: Detector = make_detector(model_name=plan.model, imgsz=plan.imgsz)
+        if plan.crop is None or plan.crop_imgsz is None:
+            return detector
+        return CropDetector(
+            detector, make_detector(model_name=plan.model, imgsz=plan.crop_imgsz), plan.crop
+        )
+
     def _process_detect(self, db: Session, job: Job, video: Video) -> None:
         plan = self._detect_plan(db, video, job.preset or "balanced")
         if PRESETS[plan.preset].eco:
@@ -374,17 +392,7 @@ class LocalGPUProcessor:
             job.stage = f"detecting {frames_done}/{total}"
             db.commit()
 
-        # The people of the demo match are drawn, so they are found by colour, without a model.
-        # DE: Die Personen des Demo-Spiels sind gezeichnet und werden über die Farbe gefunden.
-        demo = demo_service.is_demo(self.storage, video)
-        make_detector = drawn_match.PixelDetector if demo else UltralyticsDetector
-        detector: Detector = make_detector(model_name=plan.model, imgsz=plan.imgsz)
-        if plan.crop is not None and plan.crop_imgsz is not None:
-            detector = CropDetector(
-                detector,
-                make_detector(model_name=plan.model, imgsz=plan.crop_imgsz),
-                plan.crop,
-            )
+        detector = self._person_detector(plan, demo=demo_service.is_demo(self.storage, video))
         summary = detect_video(
             self._path(video, "proxy.mp4"),
             self._path(video, "detections"),
@@ -707,6 +715,46 @@ class LocalGPUProcessor:
         self._path(video, identities_service.IDENTITIES_FILE).unlink(missing_ok=True)
         tracks = tracks_service.populate_tracks(db, video, self.storage, fresh=True)
         job.stage = f"{tracks} tracks{note}"
+
+    def _process_starters(self, db: Session, job: Job, video: Video) -> None:
+        """Players at the start of a set, suggested on the calibration page (SPEC §5.6d).
+
+        DE: Spieler am Satzbeginn als Vorschlag auf der Kalibrierseite.
+        """
+        calibration = db.scalar(select(Calibration).where(Calibration.video_id == video.id))
+        if calibration is None:
+            raise ValueError("video is not calibrated")
+        plan = self._detect_plan(db, video, STARTERS_PRESET)
+        demo = demo_service.is_demo(self.storage, video)
+
+        def detect(clip: Path, folder: Path, stride: int) -> None:
+            detect_video(
+                clip,
+                folder,
+                self._person_detector(plan, demo=demo),
+                stride=stride,
+                resume=False,
+                progress_callback=self._stage_progress(db, job, "detecting", 0.0, 0.7),
+            )
+
+        report: Callable[[int, int], None] | None = None
+
+        def recognising(done: int, total: int) -> None:
+            nonlocal report
+            if report is None:
+                report = self._stage_progress(db, job, "recognising players", 0.7, 1.0)
+            report(done, total)
+
+        found = starters_service.search(
+            self.storage,
+            video,
+            court_map(calibration, video),
+            int((job.checkpoint or {})["frame_idx"]),
+            detect=detect,
+            stop=JobCancelled,
+            progress=recognising,
+        )
+        job.stage = f"{found} players found"
 
     def _process_postprocess(self, db: Session, job: Job, video: Video) -> None:
         calibration = db.scalar(select(Calibration).where(Calibration.video_id == video.id))

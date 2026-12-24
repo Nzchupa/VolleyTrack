@@ -866,3 +866,23 @@ Measured on the 11 hand-labelled rallies of the owner's hall:
 ### How to verify
 - Press "Знайти м'яч" on a processed video, watch the yellow dot in a rally and in the break after it.
 - `uv run pytest tests/unit/test_ball.py tests/unit/test_ball_net.py`
+
+## Players and numbers suggested at the start of a set (D62)
+
+- "Гравці на старті" has the button "Знайти гравців і номери". It suggests who stands on the frame and which number
+  they wear. The owner confirms, corrects or dismisses; nothing is saved without that.
+- Not processed yet: a job `starters` looks at 75 s around the frame. Processed: the answer comes from the tracks at once.
+- Numbers that were not read: the team's earlier numbers are offered as buttons, also for the owner's own clicks.
+- Checked by eye on four clips from three matches (about 47 players on the frames): 29 numbers were marked as read
+  surely, 28 of them right (a far 15 was read as 5). Numbers marked "не певно" are often wrong, mostly in the far half.
+- Not measured: how long the search takes on the laptop GPU, and a whole match. Detection ran on a CPU here, with
+  the same model exported to OpenVINO.
+- The whole job on a fifth clip of only 14 s: 10 players, 9 numbers marked sure, all right. One blue player right at
+  the net was put on the other team's side, so the yellow player with the same number got none.
+- Known limits: with little to go by, a player at the net can get the wrong team (it can be changed in the list);
+  now and then somebody standing right beside the court is suggested, the ✕ removes them.
+
+### How to verify
+- Calibrate a new video, open "Гравці на старті", press "Знайти гравців і номери" at the first serve, then
+  "Підтвердити прочитані" and "Зберегти гравців".
+- `uv run pytest tests/unit/test_starters.py`

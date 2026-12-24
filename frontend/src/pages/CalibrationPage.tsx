@@ -19,6 +19,12 @@ import {
 import { CalibrationAccuracy } from '@/features/calibration/CalibrationAccuracy'
 import { CourtDiagram } from '@/features/calibration/CourtDiagram'
 import { FrameCanvas } from '@/features/calibration/FrameCanvas'
+import { SuggestionsPanel } from '@/features/calibration/SuggestionsPanel'
+import {
+  matchSuggestions,
+  numberChoices,
+  type OpenSuggestion,
+} from '@/features/calibration/suggestions'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { Select } from '@/components/ui/select'
@@ -27,6 +33,7 @@ import {
   calibrationApi,
   eventsApi,
   notReady,
+  startersApi,
   teamsApi,
   videosApi,
   type PlayerAnchor,
@@ -57,6 +64,23 @@ function toDraft(anchor: PlayerAnchor): DraftAnchor {
 }
 
 let draftCounter = 0
+
+function newDraft(x_px: number, y_px: number, number = '', team_id = ''): DraftAnchor {
+  draftCounter += 1
+  return {
+    key: `new-${draftCounter}`,
+    x_px,
+    y_px,
+    team_id,
+    number,
+    libero: false,
+    savedZone: null,
+  }
+}
+
+// While the slider moves, suggestions are asked only for the frame it rests on.
+// DE: Während der Regler läuft, werden Vorschläge nur für das Ruhebild geholt.
+const SETTLE_MS = 300
 
 export default function CalibrationPage() {
   const { eventId, videoId } = useParams<{
@@ -238,6 +262,79 @@ export default function CalibrationPage() {
     [drafts, courtMap, sideTeams, dirty],
   )
 
+  // Players and numbers the program found on this frame, offered for confirmation.
+  // DE: Vom Programm in diesem Frame gefundene Spieler und Nummern, zur Bestätigung.
+  const [settledFrame, setSettledFrame] = useState(frameIdx)
+  useEffect(() => {
+    const timer = setTimeout(() => setSettledFrame(frameIdx), SETTLE_MS)
+    return () => clearTimeout(timer)
+  }, [frameIdx])
+  const starters = useQuery({
+    queryKey: ['starters', videoId, settledFrame],
+    queryFn: () => startersApi.get(videoId!, settledFrame),
+    enabled: mode === 'players' && calibrated,
+    refetchInterval: (query) =>
+      ['queued', 'running'].includes(query.state.data?.status ?? '') ? 1500 : false,
+  })
+  const found = settledFrame === frameIdx ? starters.data : undefined
+  const findStarters = useMutation({
+    mutationFn: (frame: number) => startersApi.find(videoId!, frame),
+    onSuccess: (result, frame) => {
+      setDismissed((prev) => prev.filter((key) => !key.startsWith(`${frame}/`)))
+      queryClient.setQueryData(['starters', videoId, frame], result)
+      void queryClient.invalidateQueries({ queryKey: ['jobs'] })
+    },
+    onError: (error) => toast.error(error.message),
+  })
+  const [dismissed, setDismissed] = useState<string[]>([])
+  const { open, hints } = useMemo(() => {
+    if (!courtMap || !found?.players?.length) {
+      return { open: [], hints: {} }
+    }
+    const matched = matchSuggestions(
+      found.players,
+      resolved,
+      (x_px, y_px) => projectPoint(courtMap, x_px, y_px),
+      sideTeams,
+    )
+    return {
+      ...matched,
+      open: matched.open.filter((player) => !dismissed.includes(`${frameIdx}/${player.key}`)),
+    }
+  }, [courtMap, found, resolved, sideTeams, dismissed, frameIdx])
+  const choices = (teamId: string | null) =>
+    numberChoices(found?.known_numbers, teamId, resolved, open)
+
+  // At the net the feet can seem to be on the other side; the program knows the player by
+  // looks, so then the team is set instead of left to the side of the click.
+  // DE: Am Netz scheinen die Füße manchmal auf der anderen Seite; das Programm erkennt den
+  // Spieler am Aussehen, dann wird das Team gesetzt statt der Seite des Klicks überlassen.
+  function suggestedDraft(player: OpenSuggestion, number: number | null): DraftAnchor {
+    const byFeet =
+      courtMap && projectPoint(courtMap, player.x_px, player.y_px).y_m >= NET_Y_M ? 'far' : 'near'
+    return newDraft(
+      player.x_px,
+      player.y_px,
+      number === null ? '' : String(number),
+      byFeet === player.side ? '' : (player.teamId ?? ''),
+    )
+  }
+
+  function acceptSuggestion(player: OpenSuggestion, number: number | null) {
+    changeDrafts((prev) => [...prev, suggestedDraft(player, number)])
+  }
+
+  function acceptAll() {
+    changeDrafts((prev) => [
+      ...prev.map((draft) =>
+        draft.key in hints ? { ...draft, number: String(hints[draft.key]) } : draft,
+      ),
+      ...open
+        .filter((player) => player.sure)
+        .map((player) => suggestedDraft(player, player.number)),
+    ])
+  }
+
   const replaceAnchors = (frame: number, anchorsNow: PlayerAnchor[]) => {
     queryClient.setQueryData<PlayerAnchor[]>(['anchors', videoId], (prev) => [
       ...(prev ?? []).filter((a) => a.frame_idx !== frame),
@@ -311,19 +408,7 @@ export default function CalibrationPage() {
 
   function placePoint(x_px: number, y_px: number) {
     if (mode === 'players') {
-      draftCounter += 1
-      changeDrafts((prev) => [
-        ...prev,
-        {
-          key: `new-${draftCounter}`,
-          x_px,
-          y_px,
-          team_id: '',
-          number: '',
-          libero: false,
-          savedZone: null,
-        },
-      ])
+      changeDrafts((prev) => [...prev, newDraft(x_px, y_px)])
       return
     }
     if (!selectedName) {
@@ -370,12 +455,21 @@ export default function CalibrationPage() {
             lines={preview.data?.lines}
             markers={
               mode === 'players'
-                ? resolved.map((anchor, index) => ({
-                    x_px: anchor.x_px,
-                    y_px: anchor.y_px,
-                    label: anchorLabel(anchor, index),
-                    far: anchor.side === 'far',
-                  }))
+                ? [
+                    ...open.map((player) => ({
+                      x_px: player.x_px,
+                      y_px: player.y_px,
+                      label: player.number === null ? '?' : `${player.number}?`,
+                      far: player.side === 'far',
+                      suggested: true,
+                    })),
+                    ...resolved.map((anchor, index) => ({
+                      x_px: anchor.x_px,
+                      y_px: anchor.y_px,
+                      label: anchorLabel(anchor, index),
+                      far: anchor.side === 'far',
+                    })),
+                  ]
                 : undefined
             }
             clickable={mode === 'players' && calibrated}
@@ -405,7 +499,23 @@ export default function CalibrationPage() {
           </div>
 
           {mode === 'players' && (
-            <div className="mt-3">
+            <div className="mt-3 space-y-4">
+              {calibrated && (
+                <SuggestionsPanel
+                  starters={found}
+                  open={open}
+                  hints={Object.keys(hints).length}
+                  teams={teams.data ?? []}
+                  requesting={findStarters.isPending}
+                  choices={choices}
+                  onSearch={() => findStarters.mutate(frameIdx)}
+                  onAccept={acceptSuggestion}
+                  onAcceptAll={acceptAll}
+                  onDismiss={(player) =>
+                    setDismissed((prev) => [...prev, `${frameIdx}/${player.key}`])
+                  }
+                />
+              )}
               {calibrated ? (
                 <AnchorsPanel
                   anchors={resolved}
@@ -414,6 +524,8 @@ export default function CalibrationPage() {
                   savedFrames={savedFrames}
                   frameIdx={frameIdx}
                   saving={saveAnchors.isPending || deleteAnchors.isPending}
+                  hints={hints}
+                  choices={choices}
                   onChange={(key, patch) => {
                     changeDrafts((prev) => prev.map((d) => (d.key === key ? { ...d, ...patch } : d)))
                   }}

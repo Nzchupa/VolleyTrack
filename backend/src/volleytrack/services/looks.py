@@ -51,16 +51,17 @@ def look_at_people(
     *,
     stop: type[Exception],
     progress: Callable[[int, int], None],
+    source: Path | None = None,
 ) -> tuple[Looks | None, int]:
     """Cut the new tracks in ``tracks_path`` where the person changes.
 
     Returns the looks (for ``save_looks`` once the tracks are in place; None when the step
     was skipped) and the number of cuts. ``stop`` (job cancelled) is the only exception
-    passed on.
+    passed on. ``source``: the video the tracks belong to, by default the proxy.
     DE: Die neuen Tracks schneiden, wo die Person wechselt. Liefert das Aussehen (für
     ``save_looks``, sobald die Tracks an ihrem Platz sind) und die Zahl der Schnitte.
     """
-    proxy = storage.path_for(f"{video.storage_dir}/proxy.mp4")
+    proxy = source or storage.path_for(f"{video.storage_dir}/proxy.mp4")
     if (
         not get_settings().PLAYER_LOOKS
         or demo_service.is_demo(storage, video)
