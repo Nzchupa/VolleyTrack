@@ -75,6 +75,7 @@ from volleytrack.cv.rallies import Rally as CvRally
 from volleytrack.cv.rallies import activity_signal, base_track_no, detect_rallies, serving_teams
 from volleytrack.cv.recognise import people_of, sides_by_look
 from volleytrack.cv.reel import ClipOverlay, ReelClip, render_reel
+from volleytrack.cv.reuse import Kept
 from volleytrack.cv.rows import Rows
 from volleytrack.cv.schedule import idle_stride_for
 from volleytrack.cv.serve_speed import measure_serve
@@ -117,6 +118,11 @@ from volleytrack.services.calibration import court_map
 from volleytrack.services.videos import original_key
 
 logger = logging.getLogger("volleytrack.worker")
+
+# Results of the slow steps kept from run to run (``cv/reuse.py``); safe to delete.
+# DE: Ergebnisse der langsamen Schritte von Lauf zu Lauf; dürfen gelöscht werden.
+KEPT_JUMPS_FILE = "kept_jumps.json.gz"
+KEPT_PLAYS_FILE = "kept_plays.json.gz"
 
 
 @dataclass(frozen=True)
@@ -870,8 +876,9 @@ class LocalGPUProcessor:
             if video.width and video.height
             else None
         )
+        store = Kept(self._path(video, KEPT_JUMPS_FILE))
         found = (
-            find_jumps(rows, court, camera, fps=fps, person_of=person_of)
+            find_jumps(rows, court, camera, fps=fps, person_of=person_of, kept=store)
             if camera is not None
             else []
         )
@@ -881,9 +888,15 @@ class LocalGPUProcessor:
             if not any(m.frame_start <= jump.frame_idx <= m.frame_end for m in moving)
         ]
         write_text_atomic(self._path(video, measures_service.JUMPS_FILE), json.dumps(kept))
+        store.save()
 
     def _measure_serves(
-        self, video: Video, plays: dict[str, dict], ball: list[dict], court: CourtMap | None
+        self,
+        video: Video,
+        plays: dict[str, dict],
+        ball: list[dict],
+        court: CourtMap | None,
+        store: Kept,
     ) -> None:
         """Write ``serves.json``: per rally id the serve and its speed (SPEC §5.8c).
 
@@ -902,7 +915,14 @@ class LocalGPUProcessor:
             pixels = np.array([(p["x_px"], p["y_px"]) for p in seen]).reshape(-1, 2)
             for rally_id, play in plays.items():
                 measured = measure_serve(
-                    play, times_s, pixels, court, camera, fps=fps, width_px=float(video.width)
+                    play,
+                    times_s,
+                    pixels,
+                    court,
+                    camera,
+                    fps=fps,
+                    width_px=float(video.width),
+                    kept=store,
                 )
                 if measured is None:
                     continue
@@ -1267,18 +1287,22 @@ class LocalGPUProcessor:
         # Ball hints for every rally, manual ones too; derived, so a JSON file (no DB).
         # DE: Ball-Hinweise für jeden Ballwechsel, auch manuelle; abgeleitet → JSON-Datei.
         hints = {}
+        sides_of = {
+            r.id: ball_cv.team_sides(positions, track_teams, r.frame_start, r.frame_end)
+            for r in stored
+        }
         for rally in stored:
-            sides = ball_cv.team_sides(positions, track_teams, rally.frame_start, rally.frame_end)
             hints[rally.id] = ball_cv.rally_hint(
                 rally.frame_start,
                 rally.frame_end,
                 ball,
                 fps=fps,
                 homography=homography,
-                sides=sides,
+                sides=sides_of[rally.id],
                 landing_frame=landings.get(rally.frame_end) if rally.source == "auto" else None,
             )
-        plays = self._find_plays(db, video, stored, positions, track_teams, ball, homography)
+        store = Kept(self._path(video, KEPT_PLAYS_FILE))
+        plays = self._find_plays(db, video, stored, sides_of, ball, homography, store)
         for rally in stored:
             # The flight of the ball knows more than its lowest point in the picture.
             # DE: Der Flug des Balls weiß mehr als sein tiefster Punkt im Bild.
@@ -1287,7 +1311,8 @@ class LocalGPUProcessor:
         _reach_landings(stored, plays, video.fps or 25.0)
         write_text_atomic(self._path(video, "ball_hints.json"), json.dumps(hints, indent=2))
         write_text_atomic(self._path(video, plays_service.TOUCHES_FILE), json.dumps(plays))
-        self._measure_serves(video, plays, ball, homography)
+        self._measure_serves(video, plays, ball, homography, store)
+        store.save()
         for rally in stored:
             # A sure ball hint (bounce seen) fills the point winner as 'auto'; a winner the
             # owner entered by hand is never replaced (SPEC §5.8a).
@@ -1326,7 +1351,7 @@ class LocalGPUProcessor:
         video.status = "processed"
 
     def _find_plays(
-        self, db: Session, video: Video, rallies, positions: Rows, track_teams, ball, court
+        self, db: Session, video: Video, rallies, sides_of, ball, court, store: Kept
     ) -> dict[str, dict]:
         """Serve, reception, set, attack … of every rally, and its winner (SPEC §5.8b).
 
@@ -1341,7 +1366,7 @@ class LocalGPUProcessor:
                 id=r.id,
                 frame_start=r.frame_start,
                 frame_end=r.frame_end,
-                sides=ball_cv.team_sides(positions, track_teams, r.frame_start, r.frame_end),
+                sides=sides_of[r.id],
                 set_start=bool(r.set_start),
             )
             for r in rallies
@@ -1364,6 +1389,7 @@ class LocalGPUProcessor:
             width_px=video.width,
             height_px=video.height,
             tracks=info,
+            kept=store,
         )
 
     def _track_teams(

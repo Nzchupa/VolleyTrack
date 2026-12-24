@@ -12,7 +12,7 @@ den Rest erledigen die Spielregeln.
 from __future__ import annotations
 
 from collections.abc import Callable, Collection, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
@@ -200,6 +200,25 @@ class PeopleIndex:
 
         return people_at
 
+    def known(self, frame_start: int, frame_end: int, sides: dict[int, int]) -> list:
+        """All that answers about these frames follow from (for ``cv/reuse.py``).
+
+        DE: Alles, woraus Antworten zu diesen Frames folgen (für ``cv/reuse.py``).
+        """
+        reach = max(self._look, self._jump, self._side)
+        lo = int(np.searchsorted(self._frames, frame_start - reach, "left"))
+        rows = slice(lo, int(np.searchsorted(self._frames, frame_end + reach, "right")))
+        nos = np.unique(self._tracks[rows])
+        return [
+            self._frames[rows],
+            self._tracks[rows],
+            self._boxes[rows],
+            None if self._kp is None else self._kp[rows],
+            [(no, sides[no]) for no in nos.tolist() if no in sides],
+            self._court.key(),
+            (self._fps, self._look, self._jump, self._side),
+        ]
+
     def __call__(self, t_s: float, pixel: np.ndarray) -> list[Person]:
         frame = round(t_s * self._fps)
         rows = self._rows(frame, self._look)
@@ -230,6 +249,42 @@ class PeopleIndex:
 # People further from the ball than this many body heights are not looked at.
 # DE: Personen weiter vom Ball weg als so viele Körperhöhen werden nicht betrachtet.
 NEAR_GAP = 0.6
+
+
+def touches_to_json(touches: Sequence[Touch], ending: Ending | None) -> dict:
+    """The result of ``rally_touches`` for a file (floats survive JSON exactly).
+
+    DE: Das Ergebnis von ``rally_touches`` für eine Datei (Floats bleiben exakt erhalten).
+    """
+
+    def plain(item) -> dict:
+        return {name: _plain(value) for name, value in asdict(item).items()}
+
+    return {
+        "touches": [plain(touch) for touch in touches],
+        "ending": plain(ending) if ending is not None else None,
+    }
+
+
+def _plain(value):
+    if isinstance(value, dict):
+        return {name: _plain(inner) for name, inner in value.items()}
+    return value.tolist() if isinstance(value, np.ndarray | np.generic) else value
+
+
+def touches_from_json(data: dict) -> tuple[list[Touch], Ending | None]:
+    touches = [
+        Touch(
+            **{
+                **touch,
+                "place": np.array(touch["place"]),
+                "pixel": np.array(touch["pixel"]),
+                "person": Person(**touch["person"]) if touch["person"] else None,
+            }
+        )
+        for touch in data["touches"]
+    ]
+    return touches, Ending(**data["ending"]) if data["ending"] else None
 
 
 def rally_touches(

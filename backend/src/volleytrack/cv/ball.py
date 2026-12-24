@@ -602,14 +602,14 @@ def build_ball_track(
             xs[start:end] = np.where(jitter, smooth_x, xs[start:end])
             ys[start:end] = np.where(jitter, smooth_y, ys[start:end])
 
-    known_frames = sorted(times)
-    known_t = [times[f] for f in known_frames]
+    known_frames = np.array(sorted(times), dtype=np.float64)
+    known_t = np.array([times[int(f)] for f in known_frames], dtype=np.float64)
     rows = []
     for k in np.flatnonzero(present):
         frame = first + int(k)
         t_s = times.get(frame)
         if t_s is None:
-            t_s = float(np.interp(frame, known_frames, known_t)) if known_frames else frame / fps
+            t_s = float(np.interp(frame, known_frames, known_t)) if len(times) else frame / fps
         rows.append(
             {
                 "frame_idx": frame,
@@ -772,18 +772,19 @@ def team_sides(
 
     DE: Spielfeldhälfte jedes Teams im Frame-Bereich: 0 = ``y_m < 9``, 1 = jenseits des Netzes.
     """
-    ys: dict[str, list[float]] = defaultdict(list)
     rows = Rows.of(positions)
     if not len(rows):
         return {}
     frames = rows.column("frame_idx")
-    for position in rows.take((frames >= frame_start) & (frames <= frame_end)):
-        if not position.get("visible", True):
-            continue
-        team = track_teams.get(str(position["track_id"]))
+    rows = rows.take((frames >= frame_start) & (frames <= frame_end))
+    if "visible" in rows:
+        rows = rows.take(rows.column("visible").astype(bool))
+    ys: dict[str, list[np.ndarray]] = defaultdict(list)
+    for track_id, track in rows.groups("track_id").items():
+        team = track_teams.get(str(track_id))
         if team:
-            ys[team].append(float(position["y_m"]))
-    return {team: int(np.median(values) >= NET_Y_M) for team, values in ys.items() if values}
+            ys[team].append(track.column("y_m").astype(np.float64))
+    return {team: int(np.median(np.concatenate(v)) >= NET_Y_M) for team, v in ys.items()}
 
 
 def rally_hint(
