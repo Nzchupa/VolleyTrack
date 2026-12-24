@@ -155,6 +155,12 @@ def test_phase_when_touches_were_missed(actions, phase) -> None:
     assert _built(*actions)[0][0] == phase
 
 
+def test_a_second_attack_is_a_counter_attack_when_the_touches_between_were_missed() -> None:
+    serve, first, again = _act("serve", "b", 0), _act("attack", "a", 3), _act("attack", "a", 7)
+    assert [phase for phase, *_ in _built(serve, first, again)] == ["reception", "counter"]
+    assert [phase for phase, *_ in _built(first, again)] == [None, "counter"]
+
+
 def test_a_pair_needs_two_players() -> None:
     serve = _act("serve", "b", 0)
     same = [serve, _by(7, _act("set", "a", 2)), _by(7, _act("attack", "a", 3))]

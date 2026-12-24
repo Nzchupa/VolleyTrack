@@ -152,7 +152,10 @@ def _build_up(played: Sequence[Action], k: int, quality: dict[str, int | None], 
             out["pass_quality"] = quality.get(played[first].id)
             return out
         if played[first].kind in ATTACKS:
-            break
+            # Came back from the other side unseen: no longer the attack after the serve.
+            # DE: Kam ungesehen von drüben zurück: nicht mehr der Angriff nach dem Aufschlag.
+            out["phase"] = "counter"
+            return out
     if first == 0:
         # The rally begins with this team, so the serve was not seen, or it was its own.
         # DE: Der Ballwechsel beginnt mit diesem Team: der Aufschlag fehlt oder war der eigene.

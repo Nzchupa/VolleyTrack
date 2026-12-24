@@ -74,7 +74,7 @@ describe('ProcessDialog', () => {
 
   it('shows a calibration taken over and lets the near team be changed', async () => {
     open([file('one'), file('two', { calibration: copied })])
-    fireEvent.change(await screen.findByLabelText('Команда на ближньому боці'), {
+    fireEvent.change(await screen.findByLabelText('Яка команда ближче до камери?'), {
       target: { value: 'b' },
     })
     expect(start).not.toHaveBeenCalled()
@@ -98,7 +98,7 @@ describe('ProcessDialog', () => {
     expect(await screen.findByText(/приблизно 40 % відео .* уперше близько 32:25/)).toBeDefined()
     expect(screen.getByText(/На диску C: вільно лише/)).toBeDefined()
     expect(screen.getByRole('checkbox', { name: 'two.mp4' })).toHaveProperty('disabled', true)
-    expect(screen.getByRole('link', { name: 'Калібрувати' }).getAttribute('href')).toBe(
+    expect(screen.getByRole('link', { name: 'Розмітити поле' }).getAttribute('href')).toBe(
       '/events/e1/videos/two/calibrate',
     )
     expect(start).not.toHaveBeenCalled()

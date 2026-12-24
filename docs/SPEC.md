@@ -943,6 +943,8 @@ Errors: RFC 7807-style `{type, title, detail}`; 404 also for objects of other ow
 
 - Separate process: `python -m volleytrack.worker`. Polls `jobs` every 1 s, takes the oldest `queued`
   job atomically (`UPDATE … WHERE status='queued' … RETURNING`), runs it via `Processor`.
+  Order: `proxy`, then `starters`, then `postprocess`/`stats` that are ready (a correction must not
+  wait behind the other videos of a match), then the rest by age.
 - `Processor` protocol with `LocalGPUProcessor`; the worker runs `ModalProcessor`, which is the
   local processor plus cloud detection for the `cloud` preset (D39, moved from v2).
 - Cancellation: worker checks a cancel flag between batches; cleans partial files except completed

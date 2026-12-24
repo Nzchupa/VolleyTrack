@@ -21,6 +21,7 @@ from volleytrack.core.storage import Storage
 from volleytrack.db.models import ActionTag, Rally, RallyReview, User, Video
 from volleytrack.db.repositories import videos as videos_repo
 from volleytrack.services import actions as actions_service
+from volleytrack.services import jobs as jobs_service
 from volleytrack.services import plays as plays_service
 from volleytrack.services import rallies as rallies_service
 from volleytrack.services import score as score_service
@@ -167,7 +168,7 @@ def answer(
         )
         db.add(review)
     review.verdict = verdict
-    rally.deleted = verdict == "not_rally"
+    _set_deleted(db, storage, rally, verdict == "not_rally")
     if verdict != "not_rally":
         # "manual" without a team: nobody's point, and no later run fills it.
         # DE: „manual“ ohne Team: niemandes Punkt, und kein späterer Lauf füllt ihn.
@@ -206,7 +207,17 @@ def _keep_actions(db: Session, user: User, storage: Storage, rally: Rally) -> li
     return [tag.id for tag in tags]
 
 
-def take_back(db: Session, user: User, rally_id: str) -> bool:
+def _set_deleted(db: Session, storage: Storage, rally: Rally, deleted: bool) -> None:
+    """Hide or bring back a rally; its neighbours and its own touches are looked at again.
+
+    DE: Ballwechsel aus- oder einblenden; Nachbarn und eigene Berührungen werden neu ermittelt.
+    """
+    if rally.deleted != deleted:
+        rally.deleted = deleted
+        jobs_service.add_stats_job(db, storage, db.get(Video, rally.video_id))
+
+
+def take_back(db: Session, user: User, storage: Storage, rally_id: str) -> bool:
     """Undo an answer: the rally is as the program left it, and in doubt again.
 
     DE: Antwort zurücknehmen: der Ballwechsel ist wie vom Programm hinterlassen.
@@ -215,7 +226,7 @@ def take_back(db: Session, user: User, rally_id: str) -> bool:
     review = _get(db, user, rally_id)
     if rally is None or review is None:
         return False
-    rally.deleted = False
+    _set_deleted(db, storage, rally, False)
     rally.point_team_id = review.found["point_team_id"]
     rally.point_source = review.found["point_source"]
     db.execute(

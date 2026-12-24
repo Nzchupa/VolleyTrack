@@ -44,11 +44,22 @@ export function groupJobs(jobs: Job[]): JobGroup[] {
     const settled = job.status === 'done' || (!isActive(job) && replaced)
     ;(settled ? group.past : group.open).push(job)
   })
-  const rank = (group: JobGroup) => (group.open.some(isActive) ? 0 : group.open.length > 0 ? 1 : 2)
+  // A correction of one video is computed before the next video, so what runs is not always
+  // the oldest.
+  // DE: Eine Korrektur wird vor dem nächsten Video berechnet; das Laufende ist nicht immer
+  // das älteste.
+  const rank = (group: JobGroup) =>
+    group.open.some((job) => job.status === 'running')
+      ? 0
+      : group.open.some(isActive)
+        ? 1
+        : group.open.length > 0
+          ? 2
+          : 3
   return [...groups.values()].sort(
     (a, b) =>
       rank(a) - rank(b) ||
-      (rank(a) === 0
+      (rank(a) <= 1
         ? turn.get(a.videoId)! - turn.get(b.videoId)!
         : order.get(b.videoId)! - order.get(a.videoId)!),
   )

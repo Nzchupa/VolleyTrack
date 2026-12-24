@@ -66,7 +66,7 @@ export function ProcessDialog({ event, teams, videos, videoId, preset, onClose }
           calibration: calibration && {
             video_id: calibration.video_id,
             frame_idx: calibration.frame_idx,
-            near_side_team_id: nearTeams[video_id] ?? calibration.near_side_team_id,
+            near_side_team_id: (nearTeams[video_id] ?? calibration.near_side_team_id) || null,
           },
         })),
       ),

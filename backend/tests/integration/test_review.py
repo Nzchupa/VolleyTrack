@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy import select
 
-from volleytrack.db.models import ActionTag, Rally, RallyReview, User, Video
+from volleytrack.db.models import ActionTag, Job, Rally, RallyReview, User, Video
 from volleytrack.services import plays as plays_service
 from volleytrack.services.rallies import populate_rallies
 
@@ -183,6 +183,24 @@ def test_nobodys_point_and_no_rally(api, match) -> None:
     assert api.session.get(Rally, replayed).frame_end == 610
     assert api.client.delete(f"/api/rallies/{none}/review").status_code == 204
     assert not api.session.get(Rally, none).deleted
+
+
+def test_no_rally_and_its_undo_bring_the_statistics_in_line(api, match) -> None:
+    video = api.session.get(Video, match.video)
+    api.storage.path_for(f"{video.storage_dir}/positions.parquet").write_bytes(b"")
+
+    def waiting() -> list[Job]:
+        jobs = select(Job).where(Job.kind == "stats", Job.status == "queued")
+        return list(api.session.scalars(jobs))
+
+    _answer(api, match.ids[1], verdict="no_point")
+    assert not waiting()  # a point winner is read, not computed
+    _answer(api, match.ids[2], verdict="not_rally")
+    assert len(waiting()) == 1
+    waiting()[0].status = "done"
+    api.session.commit()
+    assert api.client.delete(f"/api/rallies/{match.ids[2]}/review").status_code == 204
+    assert len(waiting()) == 1
 
 
 def test_bad_answers_other_owners_and_deleted_videos(api, match) -> None:

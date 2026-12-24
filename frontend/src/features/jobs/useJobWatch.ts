@@ -11,6 +11,9 @@ import { jobNews } from './news'
 import { latestByStage, overallProgress } from './stages'
 
 const MESSAGE_MS = 15_000
+// Not steps of the processing: they have a progress of their own.
+// DE: Keine Schritte der Verarbeitung: sie haben einen eigenen Fortschritt.
+const SEPARATE = ['export', 'starters']
 
 /**
  * Follows the jobs on every page: the progress of the running video in percent (null when
@@ -58,7 +61,7 @@ export function useJobWatch(): number | null {
   const percent =
     running === undefined
       ? null
-      : running.kind === 'export'
+      : SEPARATE.includes(running.kind)
         ? Math.floor(running.progress * 100)
         : Math.floor(
             overallProgress(latestByStage(jobs!.filter((job) => job.video_id === running.video_id))) *

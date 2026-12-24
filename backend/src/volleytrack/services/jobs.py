@@ -17,6 +17,9 @@ from volleytrack.db.repositories import videos as videos_repo
 # "ball" runs right after "detect" so both GPU passes stay together; "stats" uses it.
 # DE: "ball" läuft direkt nach "detect", damit beide GPU-Läufe zusammenbleiben.
 PROCESSING_KINDS = ("detect", "ball", "track", "postprocess", "stats")
+# What a correction asks for: short, and without the GPU.
+# DE: Was eine Korrektur auslöst: kurz und ohne GPU.
+RECOMPUTE_KINDS = ("postprocess", "stats")
 UPSTREAM_FAILED = "upstream failed"
 EXPORT_KIND = "export"
 # Finds the players at the start of a set (services/starters.py).
@@ -249,7 +252,9 @@ def claim_next_job(db: Session) -> Job | None:
     """Atomically claim the next runnable job, preferring proxy jobs over GPU jobs.
 
     A search for players comes right after them: it takes a minute and the owner waits for it.
+    Then the statistics after a correction, or they would wait hours behind a whole match.
     DE: Eine Spielersuche folgt direkt danach: sie dauert eine Minute und der Besitzer wartet.
+    Dann die Statistik nach einer Korrektur, sonst wartete sie Stunden hinter einem Match.
     """
     job = db.scalar(
         select(Job)
@@ -259,7 +264,9 @@ def claim_next_job(db: Session) -> Job | None:
     )
     if job is None:
         for candidate in db.scalars(
-            select(Job).where(Job.status == "queued", Job.kind != "proxy").order_by(Job.created_at)
+            select(Job)
+            .where(Job.status == "queued", Job.kind != "proxy")
+            .order_by(Job.kind.not_in(RECOMPUTE_KINDS), Job.created_at)
         ):
             if _is_ready(db, candidate):
                 job = candidate
