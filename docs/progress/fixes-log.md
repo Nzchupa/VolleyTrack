@@ -866,3 +866,34 @@ Measured on the 11 hand-labelled rallies of the owner's hall:
 ### How to verify
 - Press "Знайти м'яч" on a processed video, watch the yellow dot in a rally and in the break after it.
 - `uv run pytest tests/unit/test_ball.py tests/unit/test_ball_net.py`
+
+## Quick recompute after corrections (D64)
+
+- `cv/reuse.py` keeps jumps, actions, serve speeds and player statistics by a hash of their inputs.
+- Faster in every run, also the first one: the jump search (camera part worked out once per person), the ball
+  trajectory (a lookup that grew with the square of the length), boxes of bridged gaps, ball hints.
+- A rally added, moved or deleted by hand queues `stats`. Before, its actions were missing or old until the
+  next track edit. Auto rallies found again keep their id, so an open rally stays open.
+- A stats run no longer overwrites a point or border the owner entered while it was running.
+
+Measured on a drawn match of 88 minutes (2.2 M boxes, 3031 tracks, 270 rallies), cloud CPU, video already read once,
+wall time of the jobs:
+
+| Correction | Before | Now |
+|---|---|---|
+| Jersey number for a player | about 425 s | 35 s |
+| Track to another slot | about 425 s | 47 s |
+| Split / delete / merge a track | about 425 s | 52 / 45 / 49 s |
+| Rally moved | not recomputed | 6 s |
+
+- "Before" was measured once, for a run without any correction: the old code did the same work for each of them.
+- The first run after an update has nothing kept: 180 to 260 s there, instead of 425 s.
+- Old and new code gave identical files for that match (it has no jumps and no measured serves). Jumps were
+  compared on 120 simulated people and one real clip: the same ones, differences below 1e-14 m.
+- Not measured: a real match, the owner's laptop. New calibration points still redo everything.
+
+### How to verify
+- On a processed match give a player a number, then look at "Черга": the first run fills the kept files, the
+  second correction is quick.
+- Add a rally on the timeline: its actions appear after a few seconds.
+- `uv run pytest tests/unit/test_reuse.py`, `uv run pytest -m e2e -k full_run`

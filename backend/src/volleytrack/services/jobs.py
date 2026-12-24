@@ -319,3 +319,21 @@ def enqueue_ball(db: Session, user: User, video_id: str, preset: str) -> None | 
     )
     db.commit()
     return video_id
+
+
+def add_stats_job(db: Session, storage: Storage, video: Video) -> None:
+    """Bring the statistics in line after a correction that moves no player (no commit).
+
+    A stats step that still waits reads everything when it starts and covers this one too.
+    DE: Statistik nach einer Korrektur angleichen, die keinen Spieler bewegt. Ein noch
+    wartender Statistikschritt liest alles erst beim Start und deckt sie mit ab.
+    """
+    if not storage.exists(f"{video.storage_dir}/positions.parquet"):
+        return
+    waiting = db.scalar(
+        select(Job.id)
+        .where(Job.video_id == video.id, Job.kind == "stats", Job.status == "queued")
+        .limit(1)
+    )
+    if waiting is None:
+        db.add(Job(owner_id=video.owner_id, video_id=video.id, kind="stats", status="queued"))

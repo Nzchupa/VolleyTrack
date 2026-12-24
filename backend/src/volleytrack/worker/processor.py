@@ -122,7 +122,7 @@ logger = logging.getLogger("volleytrack.worker")
 # Results of the slow steps kept from run to run (``cv/reuse.py``); safe to delete.
 # DE: Ergebnisse der langsamen Schritte von Lauf zu Lauf; dürfen gelöscht werden.
 KEPT_JUMPS_FILE = "kept_jumps.json.gz"
-KEPT_PLAYS_FILE = "kept_plays.json.gz"
+KEPT_STATS_FILE = "kept_stats.json.gz"
 
 
 @dataclass(frozen=True)
@@ -1243,7 +1243,8 @@ class LocalGPUProcessor:
         positions = Rows.read(self._path(video, "positions.parquet"))
         fps = video.fps or 25.0
         track_meta = self._track_meta(db, video)
-        result = compute_stats(positions, fps=fps, track_meta=track_meta)
+        store = Kept(self._path(video, KEPT_STATS_FILE))
+        result = compute_stats(positions, fps=fps, track_meta=track_meta, kept=store)
 
         # Trainings skip auto rallies (SPEC §5.8); manual rallies are always kept.
         # DE: Trainings ohne Auto-Ballwechsel (SPEC §5.8); manuelle bleiben immer.
@@ -1301,8 +1302,21 @@ class LocalGPUProcessor:
                 sides=sides_of[rally.id],
                 landing_frame=landings.get(rally.frame_end) if rally.source == "auto" else None,
             )
-        store = Kept(self._path(video, KEPT_PLAYS_FILE))
         plays = self._find_plays(db, video, stored, sides_of, ball, homography, store)
+        self._measure_serves(video, plays, ball, homography, store)
+        store.save()
+        serving = dict(zip((r.id for r in stored), teams, strict=True))
+        # The steps above take a while. What the owner corrected meanwhile must not be
+        # overwritten; their correction has queued another run.
+        # DE: Die Schritte oben dauern. Was der Besitzer inzwischen korrigiert hat, darf nicht
+        # überschrieben werden; seine Korrektur hat einen weiteren Lauf eingereiht.
+        db.commit()
+        stored = db.scalars(
+            select(Rally)
+            .where(Rally.id.in_(serving), Rally.deleted.is_(False))
+            .order_by(Rally.frame_start)
+            .execution_options(populate_existing=True)
+        ).all()
         for rally in stored:
             # The flight of the ball knows more than its lowest point in the picture.
             # DE: Der Flug des Balls weiß mehr als sein tiefster Punkt im Bild.
@@ -1311,8 +1325,6 @@ class LocalGPUProcessor:
         _reach_landings(stored, plays, video.fps or 25.0)
         write_text_atomic(self._path(video, "ball_hints.json"), json.dumps(hints, indent=2))
         write_text_atomic(self._path(video, plays_service.TOUCHES_FILE), json.dumps(plays))
-        self._measure_serves(video, plays, ball, homography, store)
-        store.save()
         for rally in stored:
             # A sure ball hint (bounce seen) fills the point winner as 'auto'; a winner the
             # owner entered by hand is never replaced (SPEC §5.8a).
@@ -1325,10 +1337,10 @@ class LocalGPUProcessor:
             winner = (plays.get(rally.id) or {}).get("winner", {}).get("team_id") or winner
             rally.point_team_id = winner
             rally.point_source = "auto" if winner is not None else None
-        for rally, standing in zip(stored, teams, strict=True):
+        for rally in stored:
             # The serve flying over the net says more than who stands behind the line.
             # DE: Der Aufschlag übers Netz sagt mehr als wer hinter der Linie steht.
-            team_id = plays_service.serving_team(plays.get(rally.id)) or standing
+            team_id = plays_service.serving_team(plays.get(rally.id)) or serving[rally.id]
             # Keep a serving team the owner set by hand.
             # DE: Ein von Hand gesetztes Aufschlagteam behalten.
             if rally.serving_source != "manual" and (

@@ -8,6 +8,7 @@ nicht aus einem früheren Lauf der App.
 from __future__ import annotations
 
 import io
+import json
 import re
 
 import cv2
@@ -20,7 +21,8 @@ from sqlalchemy import delete, func, select
 from volleytrack.cv import ball as ball_cv
 from volleytrack.cv import drawn_match as sm
 from volleytrack.db import session as db_session_module
-from volleytrack.db.models import Base, Calibration, Job, Video
+from volleytrack.db.models import Base, Calibration, Job, User, Video
+from volleytrack.services import track_edits as track_edits_service
 from volleytrack.worker import processor as processor_module
 
 pytestmark = pytest.mark.e2e
@@ -206,6 +208,54 @@ class OtherOrder(sm.PixelDetector):
     """Finds the same people in another order, so the tracker numbers them differently."""
 
     kinds = ("staff", "B", "A")
+
+
+def test_a_correction_gives_the_numbers_of_a_full_run(match: App) -> None:
+    """Kept results change nothing: without them the same comes out, only later.
+
+    DE: Aufgehobene Ergebnisse ändern nichts: ohne sie kommt dasselbe heraus, nur später.
+    """
+    video = match.ids["video1"]
+    folder = next(p.parent for p in match.data_dir.rglob("tracks_raw.parquet") if video in str(p))
+    kept = ("kept_jumps.json.gz", "kept_stats.json.gz")
+
+    def results() -> dict:
+        names = ("stats.json", "touches.json", "ball_hints.json", "serves.json", "jumps.json")
+        return {name: json.loads((folder / name).read_text()) for name in names}
+
+    def expect_same_as_a_full_run() -> None:
+        quick = results()
+        for name in kept:
+            (folder / name).unlink()
+        with db_session_module.get_session_factory()() as db:
+            user = db.scalar(select(User))
+            track_edits_service.enqueue_refresh(db, user, video_id=video)
+        match.work()
+        assert results() == quick
+
+    rallies = match.get(f"/videos/{video}/rallies")
+    tracks = match.get(f"/videos/{video}/tracks")
+    player = max((t for t in tracks if t["team_id"]), key=lambda t: t["frame_to"] - t["frame_from"])
+    cut = rallies[1]["frame_start"] - 50
+    payload = {"track_no": player["track_no"], "frame_idx": cut}
+    match.post(f"/videos/{video}/track-edits", op="split", payload=payload)
+    match.work()
+    expect_same_as_a_full_run()
+
+    # A rally the program missed: its actions appear without processing the video again.
+    # DE: Ein übersehener Ballwechsel: seine Aktionen kommen ohne neue Verarbeitung.
+    missed = rallies[1]
+    match.call("DELETE", f"/rallies/{missed['id']}")
+    match.work()
+    assert missed["id"] not in results()["touches.json"]
+    # Found again, the others are still the same rows (DE: die anderen bleiben dieselben).
+    left = [r["id"] for r in match.get(f"/videos/{video}/rallies")]
+    assert left == [r["id"] for r in rallies if r is not missed]
+    span = {key: missed[key] for key in ("frame_start", "frame_end")}
+    added = match.post(f"/videos/{video}/rallies", **span)
+    match.work()
+    assert len(results()["touches.json"][added["id"]]["touches"]) >= 3
+    expect_same_as_a_full_run()
 
 
 def test_processing_again_keeps_the_owners_work(match: App, footage: Footage, monkeypatch) -> None:

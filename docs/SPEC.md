@@ -113,6 +113,7 @@ data/
    ├─ identities.json                         derived: raw track_no → player slot (e.g. "A3")
    ├─ positions.parquet                       derived: metres, smoothed (recomputable)
    ├─ stats.json                              derived cache (recomputable)
+   ├─ kept_jumps.json.gz, kept_stats.json.gz  results reused after corrections (§5.11a), deletable
    └─ exports/{job_id}.mp4 + .json            rendered MP4 export + its options (§5.12)
 ```
 
@@ -473,6 +474,8 @@ Result: `positions.parquet`.
   Stored per rally id in `ball_hints.json`, returned as `ball` in `GET /videos/{id}/rallies`.
   No bounce → `confidence: low`, no side, no winner. Hints never change manual rallies.
 - Thresholds live in settings (advanced). Auto rallies are editable (move boundaries, add, delete).
+  Each of these queues the job `stats`, so that actions and winners follow (§5.11a). Score entries do
+  not: the score is derived on read.
 - A new detection replaces only untouched auto rallies. Moved ones become `source = 'edited'` and
   stay, like manual ones; a deleted one leaves a marker so it is not found again; an auto rally
   with a winner, server or set start entered by hand only takes over the new bounds.
@@ -668,6 +671,16 @@ Sheets (Ukrainian headers, bold, frozen first row, number formats, column widths
 6. `Ефективність` — points per team, set and rotation.
 7. `Дії` — tagged actions per player (§5.9a).
 8. `Довідка` — definitions from §5.9 in Ukrainian.
+
+### 5.11a After a correction (D64)
+- A track edit, lineup, click, side switch or calibration queues `postprocess` + `stats`; a rally added,
+  moved or deleted queues `stats` only. Waiting runs are shared.
+- Jumps (per player), actions (per rally), serve speeds (per rally) and player statistics are kept with a
+  hash of everything they follow from (`cv/reuse.py`): positions, skeletons, ball, sides, calibration and
+  the code of `cv/`. Only results with another hash are worked out again; the rest of a run is redone.
+- The result is the same as without the kept files. Kept results unused for 5 runs are dropped, so an undo
+  finds the old ones. The files are not part of backups.
+- A stats run reads the rallies again before it writes, so corrections made meanwhile stay.
 
 ### 5.12 Rendered MP4 export (D33)
 A worker job (`jobs.kind = "export"`) renders one video with the overlay burned in.
@@ -925,7 +938,7 @@ showing placed points, expected error in cm and the deviation of each point, "П
 List of tracks (thumbnail, duration, team guess + confidence, assigned number, hidden flag).
 Actions: assign team + number (keyboard friendly), merge selected (must not overlap in time),
 split at a chosen moment (player before/after shown), delete/restore, undo last action. A mini player shows the selected track
-highlighted. Unassigned tracks are sorted first. Stats recompute after edits (job `stats`).
+highlighted. Unassigned tracks are sorted first. Stats recompute after edits (§5.11a).
 
 ### 9.5 Команди
 List of teams; edit name, colours (colour picker + "взяти колір з кадру" eyedropper on a frame),

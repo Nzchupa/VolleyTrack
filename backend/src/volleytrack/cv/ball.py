@@ -12,6 +12,7 @@ Proxy-Pixeln; die Boden-Homografie gilt nur dort, wo der Ball aufkommt.
 
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
@@ -787,6 +788,10 @@ def team_sides(
     return {team: int(np.median(np.concatenate(v)) >= NET_Y_M) for team, v in ys.items()}
 
 
+def _frame_of(point: dict) -> int:
+    return int(point["frame_idx"])
+
+
 def rally_hint(
     frame_start: int,
     frame_end: int,
@@ -811,7 +816,10 @@ def rally_hint(
     params = params or RallyHintParams()
     lead = int(round(params.lead_s * fps))
     tail = int(round(params.tail_s * fps))
-    window = [p for p in ball if frame_start - lead <= int(p["frame_idx"]) <= frame_end + tail]
+    # ``ball`` is in frame order, and there are hundreds of rallies to a match of ball points.
+    # DE: ``ball`` ist nach Frames geordnet; ein Spiel hat Hunderte Ballwechsel.
+    first = bisect_left(ball, frame_start - lead, key=_frame_of)
+    window = ball[first : bisect_right(ball, frame_end + tail, key=_frame_of)]
     inside = [p for p in window if frame_start <= int(p["frame_idx"]) <= frame_end]
     length = max(1, frame_end - frame_start + 1)
     coverage = len(inside) / length
