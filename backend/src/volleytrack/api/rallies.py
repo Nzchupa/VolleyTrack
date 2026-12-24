@@ -66,11 +66,14 @@ def list_rallies(video_id: str, db: Db, user: CurrentUser, storage: StorageDep):
 
 
 @router.post("/videos/{video_id}/rallies", status_code=status.HTTP_201_CREATED)
-def create_rally(video_id: str, payload: RallyCreate, db: Db, user: CurrentUser):
+def create_rally(
+    video_id: str, payload: RallyCreate, db: Db, user: CurrentUser, storage: StorageDep
+):
     try:
         rally = rallies_service.create_rally(
             db,
             user,
+            storage,
             video_id=video_id,
             frame_start=payload.frame_start,
             frame_end=payload.frame_end,
@@ -83,13 +86,15 @@ def create_rally(video_id: str, payload: RallyCreate, db: Db, user: CurrentUser)
 
 
 @router.patch("/rallies/{rally_id}")
-def update_rally(rally_id: str, payload: RallyUpdate, db: Db, user: CurrentUser):
+def update_rally(
+    rally_id: str, payload: RallyUpdate, db: Db, user: CurrentUser, storage: StorageDep
+):
     fields = payload.model_dump(exclude_unset=True)
     for key in ("frame_start", "frame_end"):
         if key in fields and fields[key] is None:
             fields.pop(key)
     try:
-        rally = rallies_service.update_rally(db, user, rally_id, **fields)
+        rally = rallies_service.update_rally(db, user, storage, rally_id, **fields)
     except ValueError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
     if rally is None:
@@ -98,6 +103,6 @@ def update_rally(rally_id: str, payload: RallyUpdate, db: Db, user: CurrentUser)
 
 
 @router.delete("/rallies/{rally_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_rally(rally_id: str, db: Db, user: CurrentUser) -> None:
-    if not rallies_service.delete_rally(db, user, rally_id):
+def delete_rally(rally_id: str, db: Db, user: CurrentUser, storage: StorageDep) -> None:
+    if not rallies_service.delete_rally(db, user, storage, rally_id):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "rally not found")

@@ -12,6 +12,7 @@ Proxy-Pixeln; die Boden-Homografie gilt nur dort, wo der Ball aufkommt.
 
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
@@ -602,14 +603,14 @@ def build_ball_track(
             xs[start:end] = np.where(jitter, smooth_x, xs[start:end])
             ys[start:end] = np.where(jitter, smooth_y, ys[start:end])
 
-    known_frames = sorted(times)
-    known_t = [times[f] for f in known_frames]
+    known_frames = np.array(sorted(times), dtype=np.float64)
+    known_t = np.array([times[int(f)] for f in known_frames], dtype=np.float64)
     rows = []
     for k in np.flatnonzero(present):
         frame = first + int(k)
         t_s = times.get(frame)
         if t_s is None:
-            t_s = float(np.interp(frame, known_frames, known_t)) if known_frames else frame / fps
+            t_s = float(np.interp(frame, known_frames, known_t)) if len(times) else frame / fps
         rows.append(
             {
                 "frame_idx": frame,
@@ -772,18 +773,23 @@ def team_sides(
 
     DE: Spielfeldhälfte jedes Teams im Frame-Bereich: 0 = ``y_m < 9``, 1 = jenseits des Netzes.
     """
-    ys: dict[str, list[float]] = defaultdict(list)
     rows = Rows.of(positions)
     if not len(rows):
         return {}
     frames = rows.column("frame_idx")
-    for position in rows.take((frames >= frame_start) & (frames <= frame_end)):
-        if not position.get("visible", True):
-            continue
-        team = track_teams.get(str(position["track_id"]))
+    rows = rows.take((frames >= frame_start) & (frames <= frame_end))
+    if "visible" in rows:
+        rows = rows.take(rows.column("visible").astype(bool))
+    ys: dict[str, list[np.ndarray]] = defaultdict(list)
+    for track_id, track in rows.groups("track_id").items():
+        team = track_teams.get(str(track_id))
         if team:
-            ys[team].append(float(position["y_m"]))
-    return {team: int(np.median(values) >= NET_Y_M) for team, values in ys.items() if values}
+            ys[team].append(track.column("y_m").astype(np.float64))
+    return {team: int(np.median(np.concatenate(v)) >= NET_Y_M) for team, v in ys.items()}
+
+
+def _frame_of(point: dict) -> int:
+    return int(point["frame_idx"])
 
 
 def rally_hint(
@@ -810,7 +816,10 @@ def rally_hint(
     params = params or RallyHintParams()
     lead = int(round(params.lead_s * fps))
     tail = int(round(params.tail_s * fps))
-    window = [p for p in ball if frame_start - lead <= int(p["frame_idx"]) <= frame_end + tail]
+    # ``ball`` is in frame order, and there are hundreds of rallies to a match of ball points.
+    # DE: ``ball`` ist nach Frames geordnet; ein Spiel hat Hunderte Ballwechsel.
+    first = bisect_left(ball, frame_start - lead, key=_frame_of)
+    window = ball[first : bisect_right(ball, frame_end + tail, key=_frame_of)]
     inside = [p for p in window if frame_start <= int(p["frame_idx"]) <= frame_end]
     length = max(1, frame_end - frame_start + 1)
     coverage = len(inside) / length

@@ -13,7 +13,7 @@ Stand derselben Person lagen. Füße täuschen, denn sie werden in der Luft ange
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 
 import numpy as np
 
@@ -27,6 +27,7 @@ from volleytrack.cv.keypoints import (
     R_ANKLE,
     R_HIP,
 )
+from volleytrack.cv.reuse import Kept, key_of
 from volleytrack.cv.rows import Rows
 
 FEET_SEEN_S = 0.15
@@ -79,13 +80,16 @@ def find_jumps(
     fps: float,
     person_of: Mapping[str, str] | None = None,
     params: JumpParams | None = None,
+    kept: Kept | None = None,
 ) -> list[Jump]:
     """All jumps of all people, in order of time. ``rows`` carry ``track_id`` and ``kp``.
 
     ``person_of`` names the person behind a track, so that a jump may go on in the next track
-    of the same player; a track it does not know stands for itself.
+    of the same player; a track it does not know stands for itself. ``kept``: people whose rows
+    are as in an earlier run are not looked at again.
     DE: Alle Sprünge, zeitlich geordnet. ``person_of`` nennt die Person hinter einem Track,
-    damit ein Sprung im nächsten Track desselben Spielers weitergehen kann.
+    damit ein Sprung im nächsten Track desselben Spielers weitergehen kann. ``kept``: Personen
+    mit denselben Zeilen wie in einem früheren Lauf werden nicht erneut untersucht.
     """
     rows = Rows.of(rows)
     if not len(rows) or "kp" not in rows:
@@ -99,10 +103,49 @@ def find_jumps(
     out: list[Jump] = []
     for tracks in people.values():
         person = Rows.concat(tracks, ["frame_idx", "track_id", "kp"]).sorted_by("frame_idx")
-        body = _Body.of(person, court)
-        if body is not None:
-            out += _jumps_of(body, camera, fps, params)
+        key = ""
+        if kept is not None:
+            columns = [person.column(name) for name in ("frame_idx", "track_id", "kp")]
+            key = key_of("jumps", *columns, court.key(), camera.matrix, camera.centre, fps, params)
+            if key in kept:
+                out += [Jump(**jump) for jump in kept[key]]
+                continue
+        body = _Body.of(person, court, camera)
+        found = [] if body is None else _jumps_of(body, camera, fps, params)
+        if kept is not None:
+            kept[key] = [asdict(jump) for jump in found]
+        out += found
     return sorted(out, key=lambda jump: jump.frame_idx)
+
+
+@dataclass(frozen=True)
+class _Heights:
+    """Height of picture points above any floor place: ``fixed - per_m · place``.
+
+    The camera part is the same for every place tried, and a match tries millions of them.
+    DE: Höhe von Bildpunkten über einem Bodenort. Der Kamerateil ist für jeden probierten Ort
+    gleich, und ein Spiel probiert Millionen davon.
+    """
+
+    fixed: np.ndarray  # (n,)
+    per_m: np.ndarray  # (n, 2)
+
+    @classmethod
+    def of(cls, camera: Camera, pixels: np.ndarray) -> _Heights:
+        p = camera.matrix
+        a = np.stack(
+            [p[0, :3] - pixels[:, :1] * p[2, :3], p[1, :3] - pixels[:, 1:] * p[2, :3]], axis=1
+        )
+        b = np.column_stack([pixels[:, 0] * p[2, 3] - p[0, 3], pixels[:, 1] * p[2, 3] - p[1, 3]])
+        up = a[:, :, 2]
+        size = (up**2).sum(axis=1)
+        return cls(
+            (up * b).sum(axis=1) / size, np.einsum("ni,nij->nj", up, a[:, :, :2]) / size[:, None]
+        )
+
+    def above(self, floor_m: np.ndarray, rows: slice) -> np.ndarray:
+        per_m = self.per_m[rows]
+        return self.fixed[rows] - per_m[:, 0] * floor_m[:, 0] - per_m[:, 1] * floor_m[:, 1]
 
 
 @dataclass(frozen=True)
@@ -117,9 +160,11 @@ class _Body:
     hips: np.ndarray
     ankles: np.ndarray
     floor: np.ndarray  # metres; only right while the feet are on the floor
+    hips_up: _Heights
+    ankles_up: _Heights
 
     @classmethod
-    def of(cls, person: Rows, court: CourtMap) -> _Body | None:
+    def of(cls, person: Rows, court: CourtMap, camera: Camera) -> _Body | None:
         points = person.column("kp").reshape(-1, NUM_KEYPOINTS, 3).astype(np.float64)
         needed = points[:, [L_HIP, R_HIP, L_ANKLE, R_ANKLE]]
         seen = (needed[:, :, 2] >= KP_MIN_CONF).all(axis=1)
@@ -132,12 +177,15 @@ class _Body:
         needed = needed[seen]
         hips = court.straighten(needed[:, :2, :2].mean(axis=1))
         feet_px = needed[:, 2:, :2].mean(axis=1)
+        ankles = court.straighten(feet_px)
         return cls(
             frames[seen],
             person.column("track_id")[seen],
             hips,
-            court.straighten(feet_px),
+            ankles,
             court.to_court(feet_px),
+            _Heights.of(camera, hips),
+            _Heights.of(camera, ankles),
         )
 
 
@@ -146,11 +194,7 @@ def height_above(camera: Camera, floor_m: np.ndarray, pixels: np.ndarray) -> np.
 
     DE: Wie hoch die Bildpunkte über den Bodenorten liegen, in Metern.
     """
-    p = camera.matrix
-    a = np.stack([p[0, :3] - pixels[:, :1] * p[2, :3], p[1, :3] - pixels[:, 1:] * p[2, :3]], axis=1)
-    b = np.column_stack([pixels[:, 0] * p[2, 3] - p[0, 3], pixels[:, 1] * p[2, 3] - p[1, 3]])
-    left = b - np.einsum("nij,nj->ni", a[:, :, :2], floor_m)
-    return (a[:, :, 2] * left).sum(axis=1) / (a[:, :, 2] ** 2).sum(axis=1)
+    return _Heights.of(camera, pixels).above(floor_m, slice(None))
 
 
 def _jumps_of(body: _Body, camera: Camera, fps: float, params: JumpParams) -> list[Jump]:
@@ -159,10 +203,10 @@ def _jumps_of(body: _Body, camera: Camera, fps: float, params: JumpParams) -> li
     # when the feet are in the air and the place on the floor is too far away.
     # DE: Hüften über den eigenen Füßen: richtig im Stand und in der Luft gut genug für die
     # Suche, auch wenn der Bodenort dann zu weit weg liegt.
-    upright = height_above(camera, body.floor, body.hips)
+    upright = body.hips_up.above(body.floor, slice(None))
     out: list[Jump] = []
     busy_until = -np.inf
-    for first, last in _raised(body, t, camera, upright, params):
+    for first, last in _raised(body, t, upright, params):
         if t[last] <= busy_until:
             continue
         around = np.abs(t - (t[first] + t[last]) / 2) <= params.stand_window_s
@@ -183,7 +227,7 @@ def _density(frames: np.ndarray) -> float:
 
 
 def _raised(
-    body: _Body, t: np.ndarray, camera: Camera, upright: np.ndarray, params: JumpParams
+    body: _Body, t: np.ndarray, upright: np.ndarray, params: JumpParams
 ) -> list[tuple[int, int]]:
     """Stretches (first, last sample) in which the hips are clearly above their usual height.
 
@@ -196,13 +240,14 @@ def _raised(
     if n < params.min_samples:
         return []
     # Lowest feet within half a second to each side. DE: Tiefste Füße in ± einer halben Sekunde.
-    place = np.empty((n, 2))
     lo = np.searchsorted(t, t - 0.5, "left")
     hi = np.searchsorted(t, t + 0.5, "right")
     down = body.ankles[:, 1]
-    for k in range(n):
-        place[k] = body.floor[lo[k] + int(np.argmax(down[lo[k] : hi[k]]))]
-    held = height_above(camera, place, body.hips)
+    lowest = lo.copy()
+    for step in range(1, int((hi - lo).max())):
+        other = np.minimum(lo + step, n - 1)
+        lowest = np.where((lo + step < hi) & (down[other] > down[lowest]), other, lowest)
+    held = body.hips_up.above(body.floor[lowest], slice(None))
     usual = float(np.percentile(upright, 60))
     high = held > usual + 0.5 * params.min_height_m
     edges = np.flatnonzero(np.diff(np.concatenate([[False], high, [False]]).astype(int)))
@@ -234,18 +279,22 @@ def _measure(
     # The parabola has to cover the middle of the stretch (DE: die Mitte muss darin liegen).
     middle = (t[first] + t[last]) / 2
     best: tuple[float, Jump] | None = None
+    holes = np.append(np.flatnonzero(np.diff(t[lo:hi]) > params.max_gap_s) + lo, hi)
+    left = [_ground(body, t, float(t[k]), -1) for k in range(lo, hi)]
+    came = [_ground(body, t, float(t[k]), 1) for k in range(lo, hi)]
     for i in range(lo, hi):
         if t[i] > middle:
             break
+        hole = holes[np.searchsorted(holes, i)]
         for j in range(i + params.min_samples - 1, hi):
             length = t[j] - t[i]
             if length < shortest or t[j] < middle:
                 continue
             if length > longest:
                 break
-            if np.max(np.diff(t[i : j + 1])) > params.max_gap_s:
+            if j > hole:
                 break
-            found = _parabola(body, t, camera, i, j, stand_m, params)
+            found = _parabola(body, t, camera, i, j, stand_m, params, left[i - lo], came[j - lo])
             # Prefer long stretches; the last few centimetres of misfit count less.
             # DE: Lange Abschnitte bevorzugen.
             if found is not None and (best is None or found[0] > best[0]):
@@ -261,7 +310,13 @@ def _parabola(
     j: int,
     stand_m: float,
     params: JumpParams,
+    off: np.ndarray | None,
+    on: np.ndarray | None,
 ) -> tuple[float, Jump] | None:
+    """The parabola over samples ``i``–``j``; ``off``, ``on``: the feet before and after it.
+
+    DE: Die Parabel über die Samples ``i``–``j``; ``off``, ``on``: die Füße davor und danach.
+    """
     span = slice(i, j + 1)
     dt = t[span] - t[i]
     centred = dt - dt.mean()
@@ -278,15 +333,16 @@ def _parabola(
     # DE: Die Höhe braucht den Bodenort, der Ort die Momente von Absprung und Landung, und
     # die folgen aus der Höhe: zwei Durchgänge genügen.
     off_s, on_s = t[i], t[j]
-    for _ in range(3):
-        off, on = _ground(body, t, off_s, -1), _ground(body, t, on_s, 1)
+    for attempt in range(3):
+        if attempt:
+            off, on = _ground(body, t, off_s, -1), _ground(body, t, on_s, 1)
         if off is None and on is None:
             return None
         guessed = off is None or on is None
         off, on = (on if off is None else off), (off if on is None else on)
         share = np.clip((t[span] - off_s) / (on_s - off_s), 0.0, 1.0)
         floor = off + share[:, None] * (on - off)
-        hips = height_above(camera, floor, body.hips[span])
+        hips = body.hips_up.above(floor, span)
         curvature = -2 * float(bend @ hips) / GRAVITY_MPS2
         # Far from gravity already: no better place on the floor will mend that.
         # DE: Weit weg von der Schwerkraft: das behebt auch ein besserer Bodenort nicht.
@@ -313,7 +369,7 @@ def _parabola(
         return None
     if not low <= curvature <= high:
         return None
-    ankles = height_above(camera, floor, body.ankles[span])
+    ankles = body.ankles_up.above(floor, span)
     middle = np.abs(dt - top_s) <= 0.1
     if not middle.any() or np.median(ankles[middle]) < params.min_ankle_share * height_m:
         return None

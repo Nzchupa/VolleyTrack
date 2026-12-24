@@ -14,11 +14,11 @@ import pyarrow.parquet as pq
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, delete, select
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy.orm import Session, sessionmaker
 
 from volleytrack.core.config import Settings
 from volleytrack.core.storage import LocalStorage, get_storage
-from volleytrack.db.models import Base, Team, User, Video
+from volleytrack.db.models import Base, Job, Team, User, Video
 from volleytrack.db.session import get_db
 from volleytrack.main import create_app
 from volleytrack.services import tracks as tracks_service
@@ -804,6 +804,83 @@ def test_owner_changes_to_rallies_survive_new_detections(api, sample_video) -> N
     rallies_service.populate_rallies(session, video, [])
     assert spans() == [(330, 480), (500, 600), (900, 1000)]
     assert client.get(url).json()[1]["point_team_id"] == team_a
+
+
+def test_new_rally_borders_queue_one_stats_run(api, sample_video) -> None:
+    client, session = api.client, api.session
+    _event_id, video_id, team_a, _team_b = _score_event(api, sample_video)
+    video = session.get(Video, video_id)
+    url = f"/api/videos/{video_id}/rallies"
+
+    def queued() -> list[str]:
+        jobs = select(Job).where(Job.video_id == video_id, Job.status == "queued")
+        return [job.kind for job in session.scalars(jobs) if job.kind != "proxy"]
+
+    def finish() -> None:
+        for job in session.scalars(select(Job).where(Job.video_id == video_id)):
+            job.status = "done"
+        session.commit()
+
+    finish()
+    # Nothing processed yet: nothing to bring in line (DE: noch nichts verarbeitet).
+    positions = api.storage.path_for(f"{video.storage_dir}/positions.parquet")
+    content = positions.read_bytes() if positions.exists() else b""
+    positions.unlink(missing_ok=True)
+    first = client.post(url, json={"frame_start": 0, "frame_end": 10}).json()
+    assert queued() == []
+
+    positions.write_bytes(content)
+    client.post(url, json={"frame_start": 20, "frame_end": 30})
+    client.patch(f"/api/rallies/{first['id']}", json={"frame_end": 12})
+    assert queued() == ["stats"]
+    finish()
+    # The score is worked out on read (DE: der Spielstand wird beim Lesen berechnet).
+    client.patch(f"/api/rallies/{first['id']}", json={"point_team_id": team_a, "frame_end": 12})
+    assert queued() == []
+    client.delete(f"/api/rallies/{first['id']}")
+    assert queued() == ["stats"]
+
+
+def test_corrections_during_a_stats_run_are_kept(api, sample_video, monkeypatch) -> None:
+    from volleytrack.cv.rallies import Rally as CvRally
+    from volleytrack.db.models import Rally
+    from volleytrack.services import rallies as rallies_service
+    from volleytrack.worker import processor as processor_module
+
+    client, session = api.client, api.session
+    _event_id, video_id, team_a, team_b = _score_event(api, sample_video)
+    video = session.get(Video, video_id)
+    url = f"/api/videos/{video_id}/rallies"
+    found = [CvRally(0, 5), CvRally(8, 12), CvRally(15, 20)]
+    monkeypatch.setattr(processor_module, "detect_rallies", lambda *_a, **_k: list(found))
+    rallies_service.populate_rallies(session, video, found)
+    scored, moved, deleted = client.get(url).json()
+
+    def busy(_self, _db, _video, rallies, *_args) -> dict:
+        # Meanwhile, in the browser (DE: unterdessen im Browser).
+        client.patch(f"/api/rallies/{scored['id']}", json={"point_team_id": team_a})
+        client.patch(f"/api/rallies/{moved['id']}", json={"frame_end": 14})
+        client.delete(f"/api/rallies/{deleted['id']}")
+        ending = {"frame": 13, "seen": True, "result": "in", "x_m": 1.0, "y_m": 1.0, "side": 0}
+        winner = {"team_id": team_b, "by": "landing", "confidence": 0.9}
+        return {r.id: {"touches": [], "ending": ending, "winner": winner} for r in rallies}
+
+    monkeypatch.setattr(processor_module.LocalGPUProcessor, "_find_plays", busy)
+    job = Job(owner_id=video.owner_id, video_id=video_id, kind="stats", status="running")
+    with Session(session.get_bind(), autoflush=False, expire_on_commit=False) as worker:
+        worker.add(job)
+        worker.commit()
+        processor_module.LocalGPUProcessor(api.storage).process(worker, job)
+        assert job.error is None
+        rows = worker.scalars(
+            select(Rally).where(Rally.video_id == video_id).order_by(Rally.frame_start)
+        ).all()
+        assert [(r.point_team_id, r.point_source) for r in rows[:2]] == [
+            (team_a, "manual"),
+            (team_b, "auto"),
+        ]
+        assert (rows[1].frame_end, rows[1].source) == (14, "edited")
+        assert rows[2].deleted
 
 
 def test_score_server_number_from_lineup(api, sample_video) -> None:

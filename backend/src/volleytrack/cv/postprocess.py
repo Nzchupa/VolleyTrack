@@ -407,35 +407,41 @@ def estimated_boxes(
     }
     frames_of = {tid: track_rows.column("frame_idx") for tid, track_rows in by_track.items()}
 
-    def metre_px(x_m: float, y_m: float) -> float:
-        pts = court.to_image([[x_m - 0.5, y_m], [x_m + 0.5, y_m]])
-        return float(np.hypot(*(pts[1] - pts[0])))
-
-    out: list[dict] = []
+    bases: list[tuple[dict, dict]] = []
+    last, base = None, {}
     for est in estimates:
         track_rows = by_track.get(est["track_id"])
         if track_rows is None:
             continue
         idx = int(np.searchsorted(frames_of[est["track_id"]], int(est["frame_idx"]))) - 1
-        base = track_rows[max(idx, 0)]
-        bx, by = foot_point(base)
-        base_m = court.to_court([[bx, by]])[0]
-        tx, ty = court.to_image([[est["x_m"], est["y_m"]]])[0]
-        ref = metre_px(float(base_m[0]), float(base_m[1]))
-        scale = metre_px(float(est["x_m"]), float(est["y_m"])) / ref if ref > 0 else 1.0
-        scale = min(max(scale, 0.5), 2.0)
+        # The frames of one gap share the last box seen (DE: dieselbe letzte Box je Lücke).
+        if (est["track_id"], idx) != last:
+            last, base = (est["track_id"], idx), track_rows[max(idx, 0)]
+        bases.append((est, base))
+    if not bases:
+        return []
 
-        def move(x: float, y: float) -> tuple[float, float]:
-            return tx + (x - bx) * scale, ty + (y - by) * scale  # noqa: B023
+    # All at once: a match has tens of thousands of them, and each projection has a fixed cost.
+    # DE: Alle auf einmal: ein Spiel hat Zehntausende, und jede Projektion kostet Grundaufwand.
+    def metre_px(places: np.ndarray) -> np.ndarray:
+        half = np.array([0.5, 0.0])
+        return np.hypot(*(court.to_image(places + half) - court.to_image(places - half)).T)
 
-        x1, y1 = move(float(base["x1"]), float(base["y1"]))
-        x2, y2 = move(float(base["x2"]), float(base["y2"]))
+    feet = np.array([foot_point(base) for _, base in bases], dtype=np.float64)
+    places = np.array([(est["x_m"], est["y_m"]) for est, _ in bases], dtype=np.float64)
+    targets = court.to_image(places)
+    ref, there = metre_px(court.to_court(feet)), metre_px(places)
+    scales = np.clip(np.divide(there, ref, out=np.ones(len(ref)), where=ref > 0), 0.5, 2.0)
+
+    out: list[dict] = []
+    for (est, base), foot, target, scale in zip(bases, feet, targets, scales, strict=True):
+        corners = np.array([[base["x1"], base["y1"]], [base["x2"], base["y2"]]], dtype=np.float64)
+        (x1, y1), (x2, y2) = (target + (corners - foot) * scale).tolist()
         kp = None
         if base.get("kp") is not None:
-            arr = np.asarray(base["kp"], dtype=np.float32).reshape(-1, 3).copy()
-            for i in range(len(arr)):
-                arr[i, 0], arr[i, 1] = move(float(arr[i, 0]), float(arr[i, 1]))
-            kp = arr.reshape(-1)
+            points = np.asarray(base["kp"], dtype=np.float32).reshape(-1, 3).copy()
+            points[:, :2] = target + (points[:, :2].astype(np.float64) - foot) * scale
+            kp = points.reshape(-1)
         out.append(
             {
                 "frame_idx": int(est["frame_idx"]),

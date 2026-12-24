@@ -14,13 +14,14 @@ ist der gezeigte Fehler; ein zu unsicherer Aufschlag bekommt kein Tempo.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 
 import numpy as np
 from scipy.optimize import least_squares
 
 from volleytrack.cv.flight import GRAVITY_MPS2, Camera
 from volleytrack.cv.geometry import COURT_LENGTH_M, COURT_WIDTH_M, NET_Y_M, CourtMap
+from volleytrack.cv.reuse import Kept, key_of
 from volleytrack.cv.touches import BALL_RADIUS_M, SERVE
 
 # Deceleration by drag = DRAG · speed²: air density · drag coefficient · area / (2 · mass),
@@ -189,14 +190,17 @@ def measure_serve(
     *,
     fps: float,
     width_px: float,
+    kept: Kept | None = None,
 ) -> tuple[dict, ServeSpeed] | None:
     """The serve of one rally with its speed, from the actions found in it (SPEC §5.8b).
 
     ``play`` holds ``touches`` and ``ending`` as kept in ``touches.json``. None without a
     serve, without anything that says where it came down, or when the speed stays too
-    uncertain. ``pixels`` are as seen, not straightened.
+    uncertain. ``pixels`` are as seen, not straightened. ``kept``: a serve with the same input
+    as in an earlier run is not fitted again.
     DE: Der Aufschlag eines Ballwechsels mit Tempo, aus den Aktionen in ``touches.json``. None
-    ohne Aufschlag, ohne bekanntes Ziel oder bei zu unsicherem Tempo.
+    ohne Aufschlag, ohne bekanntes Ziel oder bei zu unsicherem Tempo. ``kept``: ein Aufschlag
+    mit gleicher Eingabe wie in einem früheren Lauf wird nicht erneut angepasst.
     """
     touches, ending = play["touches"], play["ending"]
     at = next((k for k, touch in enumerate(touches) if touch["kind"] == SERVE), None)
@@ -217,16 +221,30 @@ def measure_serve(
         end_m = (
             target["stand_m"] if target["confidence"] >= params.min_receiver_confidence else None
         )
+    contact_s, arrival_s = serve["frame"] / fps, target["frame"] / fps
+    times_s = np.asarray(times_s, dtype=np.float64)
+    flying = (times_s >= contact_s) & (times_s <= arrival_s)
+    times_s, points = times_s[flying], court.straighten(pixels[flying])
+    server_m = serve["stand_m"]
+    key = ""
+    if kept is not None:
+        matrix = camera.matrix
+        known = (width_px, contact_s, arrival_s, tuple(server_m), end_m and tuple(end_m), params)
+        key = key_of("serve", times_s, points, matrix, *known)
+        if key in kept:
+            return (serve, ServeSpeed(**kept[key])) if kept[key] else None
     found = serve_speed(
-        np.asarray(times_s, dtype=np.float64),
-        court.straighten(pixels),
+        times_s,
+        points,
         camera,
         width_px=width_px,
-        contact_s=serve["frame"] / fps,
-        arrival_s=target["frame"] / fps,
-        side=int(serve["stand_m"][1] >= NET_Y_M),
-        server_m=serve["stand_m"],
+        contact_s=contact_s,
+        arrival_s=arrival_s,
+        side=int(server_m[1] >= NET_Y_M),
+        server_m=server_m,
         receiver_m=end_m,
         params=params,
     )
+    if kept is not None:
+        kept[key] = asdict(found) if found is not None else None
     return (serve, found) if found is not None else None
