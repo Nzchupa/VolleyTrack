@@ -46,7 +46,7 @@ COURT = fit_court(
 ).court
 
 
-def _fly(nodes, noise_px=1.0, seed=0):
+def _fly(nodes, noise_px=1.0, seed=0, project=_project):
     """Sightings of a ball that flies freely from node to node ``(t_s, x, y, z)``."""
     rng = np.random.default_rng(seed)
     nodes = np.asarray(nodes, dtype=float)
@@ -59,17 +59,17 @@ def _fly(nodes, noise_px=1.0, seed=0):
         place = (1 - share) * np.array(a) + share * np.array(b)
         place[2] -= 0.5 * GRAVITY_MPS2 * (t - t0) * (t - t1)
         places.append(place)
-    pixels = _project(places) + rng.normal(0, noise_px, (len(times), 2))
+    pixels = project(places) + rng.normal(0, noise_px, (len(times), 2))
     return times, pixels
 
 
-def _people(*players):
+def _people(*players, project=_project):
     """Players ``(track, x, y, reach)`` who stand there all the time, hands at ``reach`` metres."""
 
     def people_at(_t_s, pixel):
         found = []
         for track, x, y, reach in players:
-            feet, hands = _project([(x, y, 0.0), (x, y, reach)])
+            feet, hands = project([(x, y, 0.0), (x, y, reach)])
             height = float(np.linalg.norm(feet - hands)) * 1.9 / reach
             gap = float(np.linalg.norm(hands - pixel)) / height
             if gap < 0.6:
@@ -202,6 +202,93 @@ def test_a_low_point_somebody_plays_up_is_not_the_floor() -> None:
     bounce = np.array([2.5, -5.0, 5.0])
     contacts[1].speed_out, contacts[1].people, contacts[2].people = bounce, [], []
     assert read_rally(contacts).floor == 1
+
+
+def _behind_camera():
+    """Pictures from a low camera behind the near end line, where depth is nearly free."""
+    centre = (4.5, -7.0, 3.0)
+    matrix = _matrix(np.array(centre), (4.5, 9.0, 1.5), 1000.0)
+
+    def project(points):
+        points = np.atleast_2d(points)
+        seen = np.column_stack([points, np.ones(len(points))]) @ matrix.T
+        return seen[:, :2] / seen[:, 2:]
+
+    pixels = project([(x, y, 0.0) for x, y in CORNERS]).tolist()
+    return project, fit_court(pixels, CORNERS, width=int(W), height=int(H)).court
+
+
+TOSS = (0.0, 7.0, 19.0, 1.6)
+FAR_SERVE = (1.1, 7.0, 18.6, 2.7)
+NEAR_RECEPTION = (2.3, 4.0, 4.5, 0.8)
+NEAR_SET = (3.6, 6.0, 8.2, 2.1)
+
+
+def test_a_hidden_far_server_is_still_the_server() -> None:
+    # Low behind the court a far toss looks like a ball anywhere; blockers stand before it.
+    # DE: Tief hinter dem Feld sieht ein ferner Aufwurf aus wie ein Ball irgendwo.
+    project, court = _behind_camera()
+    times, pixels = _fly(
+        [TOSS, FAR_SERVE, NEAR_RECEPTION, NEAR_SET, (4.4, 2.0, 8.0, 2.6)], project=project
+    )
+    others = _people((5, 4.0, 4.4, 0.8), (6, 6.0, 8.1, 2.1), (21, 6.5, 9.6, 2.2), project=project)
+
+    def server_at(_t_s, _pixel, side, _hit_s):
+        return Person(29, 7.0, 18.9, 0.9, 90.0, 1) if side else None
+
+    touches, _ = rally_touches(
+        times, pixels, court, width_px=W, height_px=H, people_at=others, server_at=server_at
+    )
+    assert [(t.kind, t.side) for t in touches][:2] == [("serve", 1), ("reception", 0)]
+    assert touches[0].t_s == pytest.approx(1.1, abs=0.1)
+    assert touches[0].person.track == 29
+    assert touches[0].time_sure
+
+
+def test_a_serve_cannot_arrive_at_once() -> None:
+    # Half a second is too short for a serve: the first turn was the toss, the second the hit.
+    # DE: Eine halbe Sekunde ist zu kurz: erst der Aufwurf, dann der Schlag.
+    fast = np.array([0.0, 12.0, 1.0])
+    contacts = [
+        _contact(0.0, -1.5, 3.1, [], leaves=fast, served_cost=(0.0, 0.0)),
+        _contact(0.5, 3.0, 2.6, [_person(18, 18.6, 0.1)], leaves=-fast, served_cost=(60.0, 0.0)),
+        _contact(1.6, 3.0, 0.9, [_person(1, 3.0, 0.1)], leaves=fast),
+    ]
+    plays = read_rally(contacts).plays
+    assert [(p.role, p.side) for p in plays] == [("serve", 1), ("touch", 0)]
+
+
+def test_the_player_behind_the_line_is_the_server() -> None:
+    frames = np.repeat(np.arange(30), 3)
+    tracks = np.tile([7, 8, 9], 30)
+    boxes = _boxes([(3.0, -1.0), (4.0, 1.5), (3.0, 19.0)])
+    index = PeopleIndex(frames, tracks, np.tile(boxes, (30, 1)), None, COURT, fps=FPS)
+    ball = _project([(3.0, -0.8, 2.5)])[0]
+    server_at = index.server_on({7: 0, 8: 0, 9: 1})
+    assert server_at(0.5, ball, 0, 0.5).track == 7
+    assert server_at(0.5, ball, 1, 0.5) is None  # nobody near the ball there
+    assert index.server_on({7: 1})(0.5, ball, 0, 0.5) is None  # the other team's
+
+
+def _boxes(spots: list[tuple[float, float]]) -> np.ndarray:
+    """Boxes of people 1.9 m tall standing there (DE: Boxen von 1,9 m großen Leuten dort)."""
+    out = []
+    for x_m, y_m in spots:
+        feet, head = _project([(x_m, y_m, 0.0), (x_m, y_m, 1.9)])
+        tall = feet[1] - head[1]
+        out.append([feet[0] - 0.2 * tall, feet[1] - tall, feet[0] + 0.2 * tall, feet[1]])
+    return np.array(out)
+
+
+def test_hidden_feet_do_not_make_a_front_player_the_server() -> None:
+    # Behind the line at the toss only because the feet were hidden, in the court at the hit.
+    # DE: Beim Aufwurf nur wegen verdeckter Füße hinter der Linie, beim Schlag im Feld.
+    frames = np.arange(45)
+    boxes = _boxes([(3.0, 19.0)] * 15 + [(3.0, 13.0)] * 30)
+    server_at = PeopleIndex(frames, np.full(45, 9), boxes, None, COURT, fps=FPS).server_on({9: 1})
+    ball = _project([(3.0, 19.0, 2.3)])[0]
+    assert server_at(5 / FPS, ball, 1, 5 / FPS).track == 9
+    assert server_at(5 / FPS, ball, 1, 30 / FPS) is None
 
 
 def test_a_jump_does_not_move_a_player_over_the_net() -> None:

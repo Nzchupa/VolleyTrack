@@ -561,6 +561,13 @@ Runs in the stats step when the video has a calibration, a ball track and people
   at most three touches per side, the block not counted; nobody twice in a row except after a block; a
   ball leaving the floor is slower than it came. Rules cost, they do not forbid: sightings are missing or
   false now and then.
+- **Serve (D63):** seen from behind the court the depth of a far ball is nearly free, so every turn before
+  the rally is live is asked how well it fits a hit behind each end line, with the toss before it out of the
+  same hands and the flight after it leaving that line at ≥ 7 m/s. The other side touches a serve 0.8–1.9 s
+  after the hit; a ball the server has in the hands again was only tossed; bounces before the serve cost
+  little. The server stands in the service zone, or stood there up to 1.2 s before (jump serve), or their
+  feet are cut off by the picture. If no hand was seen at the ball, the player behind that end line closest
+  to the ball at the hit or the toss is named, unless seen inside the court at the hit (hidden feet).
 - **Names:** `serve`; `reception` = first touch after the serve; `dig` = first touch after any other ball
   from the other side; `set` = later touch that stays on the own side; `attack` = ball sent over from
   above 2.15 m at ≥ 10.5 m/s, `tip` = the same but slower; `block`; `over` = any other ball sent over the net.
@@ -571,9 +578,12 @@ Runs in the stats step when the video has a calibration, a ball track and people
   serve of the next rally is checked, since the winner serves: agreement → confidence 0.95; no landing →
   the next server's team (0.7); contradiction → the next server's team, marked unsure (0.4). Not across a
   set start or a pause over 45 s.
-- A serve seen flying over the net sets `serving_team_id` (before the end-line heuristic of §5.8).
+- A serve seen flying over the net sets `serving_team_id` (before the end-line heuristic of §5.8). One that
+  nobody touched afterwards (ace, net) counts if it was hit from ≥ 1.8 m at ≥ 9 m/s and either the server or
+  the landing was seen.
 - `touches.json`: rally id → `touches` (frame, kind, team_id, track_no, number, identity, stand_m, side,
-  x_m, y_m, z_m, speed_mps, confidence), `ending` (frame, result, x_m, y_m, side, seen) or null, `winner`
+  x_m, y_m, z_m, speed_mps, confidence, time_sure = false if the ball came into view after the hit),
+  `ending` (frame, result, x_m, y_m, side, seen) or null, `winner`
   (team_id, by = `landing`|`next_serve`|`both`, confidence). `ball_hints.json` takes over landing, `result`
   and `winner_by`.
 - Limits: `docs/BALL.md` §4.
@@ -582,9 +592,9 @@ Runs in the stats step when the video has a calibration, a ball track and people
 - The serve, the player who hit it and the next touch (or the landing) come from `touches.json` (§5.8b).
 - The sightings of the ball in between are fitted with a flight with gravity **and air drag**, held at the
   start by where the server stood and at the end by the receiver or the landing. Speed = at the hand.
-- No speed when: nobody was seen hitting the ball, it was hit below 1 m, fewer than 6 sightings or 0.35 s
-  of flight, a poor fit, an error above 15 %, or a speed outside 7–38 m/s. A missing value is better than
-  a wrong one.
+- No speed when: no server was found (§5.8b), the ball came into view after the hit, it was hit below 1 m,
+  fewer than 6 sightings or 0.35 s of flight, a poor fit, an error above 15 %, or a speed outside 7–38 m/s.
+  A missing value is better than a wrong one.
 - Written by the stats step to `serves.json`: rally id → frame, track, speed, error.
 
 ### 5.9 Statistics (definitions — use exactly these)

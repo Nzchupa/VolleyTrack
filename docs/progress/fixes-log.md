@@ -977,3 +977,44 @@ wall time of the jobs:
   second correction is quick.
 - Add a rally on the timeline: its actions appear after a few seconds.
 - `uv run pytest tests/unit/test_reuse.py`, `uv run pytest -m e2e -k full_run`
+
+## Who serves (D63) 2026-12-24
+
+Asked for by the owner: accuracy first. The server feeds the score, the rotations and the serve speed,
+and serve speed had been found for only 4 of 13 rallies.
+
+**Control set.** 54 real serves from seven matches in seven halls, plus four starts in the middle of a rally,
+with the right answer for each (which half, at what second). `scripts/check-serves.py` measures any change
+of the rules on them in under a minute, without GPU or videos. The set is not in the repo, because it comes
+from other people's videos. Two halls (7 serves) are for checking only.
+
+**Causes.** From behind the court the depth of a far ball is nearly free, so tosses were read as serves of
+the other team; far servers hide behind their own team, or their feet are cut off by the picture; jump
+servers had already left the service zone when they were looked for; aces had no second touch and were
+dropped.
+
+| 1 s of video before the hit | before | after |
+|---|---|---|
+| Five halls used while writing the rules, 47 serves: right team | 33 | 46 |
+| … wrong team | 4 | 0 |
+| … right team and right moment | 25 | 44 |
+| … server named (track found) | 15 | 36 |
+| … serve speed | 15 | 31 |
+| Two halls never used for it, 7 serves: right team | 5 | 7 |
+| … server named / serve speed | 2 / 2 | 2 / 2 |
+| Older labels of all actions (63): right team and name | 48 | 48 |
+
+With 2 and 3 s before the hit: right team 45 and 43 of 47, wrong 1 and 2 (before: 32 and 33, wrong 3 and 3).
+Working out one rally takes 0.34 s instead of 0.25 s on the cloud machine.
+
+**Limits.**
+- The labels were made by Claude from single frames, and the rules were written on the five halls, so those
+  numbers flatter them. Seven serves in new halls say little.
+- "Server named" means that a track was given. They were looked at by eye; two wrong ones (a front player
+  whose hidden feet put them behind the line) were removed afterwards, one more is doubtful.
+- Not measured: a whole match, the score at its end, the laptop. The points lost in the owner's match were
+  not looked at, because it is not known which ones they are.
+- A serve into the net that nobody touches (1 of 47) still gets no team.
+
+**How to verify:** press "Обробити" again on a video, then compare score, server and serve speed in the tab
+"Дії" with the picture. With the control set: `cd backend && uv run python ../scripts/check-serves.py FOLDER`.
