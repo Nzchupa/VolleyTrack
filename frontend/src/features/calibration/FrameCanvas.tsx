@@ -21,6 +21,8 @@ export interface FrameMarker {
   label: string
   // Far side of the net: drawn in the second colour.
   far: boolean
+  // Found by the program, not confirmed yet: dashed ring.
+  suggested?: boolean
 }
 
 interface FrameCanvasProps {
@@ -145,8 +147,10 @@ export function FrameCanvas({
       ctx.strokeStyle = colour
       ctx.lineWidth = 3 / transform.scale
       ctx.beginPath()
+      ctx.setLineDash(marker.suggested ? [4 / transform.scale, 4 / transform.scale] : [])
       ctx.arc(marker.x_px, marker.y_px, r, 0, Math.PI * 2)
       ctx.stroke()
+      ctx.setLineDash([])
       ctx.font = `bold ${14 / transform.scale}px system-ui, sans-serif`
       ctx.textAlign = 'center'
       ctx.lineWidth = 4 / transform.scale

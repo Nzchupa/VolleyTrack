@@ -110,6 +110,7 @@ data/
    ├─ tracks_raw.parquet                      tracker output, immutable
    ├─ looks.parquet                           looks and numbers of the tracked people (§5.5a)
    ├─ team_colors.parquet                     per-track colour samples
+   ├─ starters.json                           suggested players per frame (§5.6d), only shown
    ├─ identities.json                         derived: raw track_no → player slot (e.g. "A3")
    ├─ positions.parquet                       derived: metres, smoothed (recomputable)
    ├─ stats.json                              derived cache (recomputable)
@@ -417,6 +418,27 @@ In processing:
    slot, for tracks starting before the next anchor frame (first anchor frame covers the video
    start); else the number read off the jersey (§5.6a), unless the owner gave that slot another
    number or that number to another slot; else no player.
+
+### 5.6d Suggested players and numbers (`cv/starters.py`, D62)
+On "Гравці на старті" the owner can ask for the players of the current frame instead of clicking them.
+1. Looked at: from 15 s before to 60 s after the frame, not across a marked side switch.
+   - Processed video with looks (§5.5a): its tracks, at once.
+   - Otherwise a job `starters` (its frame is in `jobs.checkpoint`): the stretch is copied out of the
+     proxy without re-encoding, people are found at about 12.5 pictures/s with the model of `accurate`,
+     then tracked and read as in §5.5a. It runs before waiting processing jobs, stops nothing when it
+     fails, and leaves the video's status and files alone.
+2. Tracks are filtered (§5.6), given a side and grouped into players (§5.6a), without the event's
+   teams. Of the players seen within 0.5 s of the frame at most six per side are suggested, those on
+   their half of the court first.
+3. Number: all readings of that player in the stretch. `sure` from 3 readings and 70 % agreement on
+   (the bar of §5.6a), if it was also read on the track standing on the frame: a number carried over from
+   another track by looks was sometimes a neighbour's in the far half. From 1.2 and 50 % on it is still
+   offered, marked "не певно". One number goes to one player per side.
+4. For a player without a number the page offers the team's earlier numbers: latest lineup first
+   (this event before others), then the other numbers of the team by how many videos they appear in.
+Nothing counts before the owner confirms it: a confirmed suggestion becomes an ordinary click (§5.6c)
+and has to be saved. Clicks and suggestions within 1 m on the court are one person; a click without a
+number is offered the number read there. Entered numbers are never changed.
 
 ### 5.7a Bridging longer gaps (estimates)
 After stitching, gaps of one slot (between its tracks, or inside one track) up to 4 s get positions
@@ -861,6 +883,9 @@ Overlay response format (`?kp=true` adds keypoints as a 7th element: 34 ints `[x
 (`interpolated` = 1 for boxes filled on read inside track gaps ≤ 1 s, drawn dashed) with
 track metadata sent once per response: `tracks: {track_id: {label, identity, number, team_id}}`.
 `/positions` returns the same `tracks` map keyed by its track ids (plus `track_no`).
+Suggested players (§5.6d): `POST /videos/{id}/anchors/{frame}/suggestions` looks for them, `GET` returns
+`{status: none|queued|running|ready|failed, progress, stage, error, players: [{x_px, y_px, side, number,
+sure}], known_numbers: {team_id: [number]}}`.
 Lineups: `GET/POST /videos/{id}/lineups` (POST saves + applies, returns `applied: {frame, slots,
 missing_zones}`), `POST /lineups/{id}/apply`, `DELETE /lineups/{id}`.
 Track edits also accept `assign_slot {identity, team_id, number, from_frame?}` and

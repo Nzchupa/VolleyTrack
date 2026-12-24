@@ -19,6 +19,12 @@ from volleytrack.db.repositories import videos as videos_repo
 PROCESSING_KINDS = ("detect", "ball", "track", "postprocess", "stats")
 UPSTREAM_FAILED = "upstream failed"
 EXPORT_KIND = "export"
+# Finds the players at the start of a set (services/starters.py).
+# DE: Findet die Spieler am Satzbeginn (services/starters.py).
+STARTERS_KIND = "starters"
+# Not steps of the processing chain: they stop nothing and nothing waits for them.
+# DE: Keine Schritte der Verarbeitungskette: sie stoppen nichts, und nichts wartet auf sie.
+SEPARATE_KINDS = (EXPORT_KIND, STARTERS_KIND)
 ACTIVE_STATUSES = ("queued", "running")
 
 
@@ -79,15 +85,16 @@ def cancel_downstream(db: Session, job: Job, *, error: str = UPSTREAM_FAILED) ->
 
     Separately queued work (another run, a refresh after an edit) is left alone.
 
-    Exports are not part of the chain: cancelling one stops nothing else.
-    DE: Exporte gehören nicht zur Kette: ihr Abbruch stoppt nichts anderes.
+    Exports and searches for players are not part of the chain: cancelling one stops
+    nothing else.
+    DE: Exporte und Spielersuchen gehören nicht zur Kette: ihr Abbruch stoppt nichts anderes.
     """
-    if job.kind == EXPORT_KIND:
+    if job.kind in SEPARATE_KINDS:
         return 0
     later = db.scalars(
         select(Job).where(
             Job.video_id == job.video_id,
-            Job.kind != EXPORT_KIND,
+            Job.kind.not_in(SEPARATE_KINDS),
             Job.created_at > job.created_at,
             Job.created_at <= _chain_window(job)[1],
             Job.status.in_(ACTIVE_STATUSES),
@@ -110,7 +117,7 @@ def cancel_job(db: Session, user: User, job_id: str, storage: Storage | None = N
         if (
             storage is not None
             and video is not None
-            and job.kind != EXPORT_KIND
+            and job.kind not in SEPARATE_KINDS
             and video.status == "processing"
         ):
             video.status = status_after_stop(storage, video, "calibrated")
@@ -171,11 +178,11 @@ def retry_job(db: Session, user: User, job_id: str) -> Job | None:
         start, end = _chain_window(job)
         chain = (
             []
-            if job.kind == EXPORT_KIND
+            if job.kind in SEPARATE_KINDS
             else db.scalars(
                 select(Job).where(
                     Job.video_id == job.video_id,
-                    Job.kind != EXPORT_KIND,
+                    Job.kind.not_in(SEPARATE_KINDS),
                     Job.created_at.between(start, end),
                     Job.status.in_(["failed", "cancelled"]),
                 )
@@ -204,14 +211,14 @@ def _is_ready(db: Session, job: Job) -> bool:
     DE: Ein Job wartet nur auf frühere Arbeit am selben Video, die noch laufen wird.
     Beendete, gescheiterte und abgebrochene Jobs blockieren nie.
     """
-    if job.kind == "proxy":
+    if job.kind in ("proxy", STARTERS_KIND):
         return True
     busy = db.scalar(
         select(Job.id)
         .where(
             Job.video_id == job.video_id,
             Job.id != job.id,
-            Job.kind != EXPORT_KIND,
+            Job.kind.not_in(SEPARATE_KINDS),
             Job.status.in_(ACTIVE_STATUSES),
             Job.created_at < job.created_at,
         )
@@ -239,11 +246,15 @@ def _check_not_processing(db: Session, video_id: str) -> None:
 
 
 def claim_next_job(db: Session) -> Job | None:
-    """Atomically claim the next runnable job, preferring proxy jobs over GPU jobs."""
+    """Atomically claim the next runnable job, preferring proxy jobs over GPU jobs.
+
+    A search for players comes right after them: it takes a minute and the owner waits for it.
+    DE: Eine Spielersuche folgt direkt danach: sie dauert eine Minute und der Besitzer wartet.
+    """
     job = db.scalar(
         select(Job)
-        .where(Job.status == "queued", Job.kind == "proxy")
-        .order_by(Job.created_at)
+        .where(Job.status == "queued", Job.kind.in_(("proxy", STARTERS_KIND)))
+        .order_by(Job.kind != "proxy", Job.created_at)
         .limit(1)
     )
     if job is None:

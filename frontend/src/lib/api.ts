@@ -1068,6 +1068,32 @@ export interface PlayerAnchorInput {
   libero: boolean
 }
 
+/** A player found on a frame (feet in picture pixels); `sure` = the number was read often. */
+export interface StarterSuggestion {
+  x_px: number
+  y_px: number
+  side: 'near' | 'far'
+  number: number | null
+  sure: boolean
+}
+
+export interface Starters {
+  status: 'none' | 'queued' | 'running' | 'ready' | 'failed'
+  progress: number
+  stage: string | null
+  error: string | null
+  players: StarterSuggestion[]
+  // Team id → numbers from earlier lineups, the latest first.
+  known_numbers: Record<string, number[]>
+}
+
+export const startersApi = {
+  get: (videoId: string, frameIdx: number) =>
+    request<Starters>(`/videos/${videoId}/anchors/${frameIdx}/suggestions`),
+  find: (videoId: string, frameIdx: number) =>
+    request<Starters>(`/videos/${videoId}/anchors/${frameIdx}/suggestions`, { method: 'POST' }),
+}
+
 export const anchorsApi = {
   list: (videoId: string) => request<PlayerAnchor[]>(`/videos/${videoId}/anchors`),
   save: (videoId: string, frameIdx: number, anchors: PlayerAnchorInput[]) =>
