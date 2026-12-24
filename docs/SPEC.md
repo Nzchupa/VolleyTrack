@@ -144,6 +144,26 @@ statistics remain.
 A video goes through jobs in order: `proxy → (user calibrates) → detect → ball → track → postprocess → stats`.
 `detect` needs the GPU; the others are CPU. One GPU job at a time (queue, FIFO).
 
+### 5.0 Check before the start, whole match at once (D60)
+- Every local start goes through a check (`GET /events/{id}/preflight`, `?video_id=` for one video). It
+  reads 24 key frames per video, takes a few seconds and changes nothing.
+- A video cannot start (`reason`): proxy not ready, file unreadable, media deleted, already processing, not
+  calibrated and nothing to take over, camera stands elsewhere than in the calibrated files.
+- `warnings` do not stop the start: camera moved (> 6 px on ≥ 2 samples in a row, with share and first
+  time), court dark (mean brightness < 50 of 255), calibration error > 40 cm, no team on the near side.
+- Disk: 5 MB per minute of video plus 1 GB reserve. Inside WSL the free space of `C:` counts too, because the
+  WSL image grows there and reports its own maximum size. Before an upload the same reserve plus 1.5 × all
+  files and once more the largest one is asked for.
+- **Calibration is taken over** from the nearest calibrated file of the event whose view matches at least
+  half of the samples (same picture shape; another size is scaled). Its frame in the new video is one that
+  matched. Near team: that of the source, swapped for an odd number of marked side switches in an earlier
+  file. The owner sees and can change it; nothing is saved before the start.
+- `POST /events/{id}/process` queues all or none, in match order. A video is finished before the next one
+  starts, a failure stops only its own video.
+- UI: "Обробити весь матч" from two files on. Without findings and copied calibrations the run starts by
+  itself; files that already have results are listed but not ticked. The cloud preset starts video by video
+  (each has its price).
+
 ### 5.1 Ingest / proxy
 - ffprobe → duration, fps (avg), size, codec, rotation.
 - Transcode to `proxy.mp4`: H.264 (libx264 `-preset veryfast -crf 20`), constant fps = round(source
@@ -783,6 +803,10 @@ GET/PUT /videos/{id}/calibration
 POST    /videos/{id}/calibration/preview     points -> homography, error, projected lines (no save)
 POST    /videos/{id}/calibration/copy-from/{other_video_id}
 
+GET    /events/{id}/preflight                ?video_id= check before the start (§5.0)
+POST   /events/{id}/process                  {preset, videos: [{video_id, calibration?: {video_id,
+                                             frame_idx, near_side_team_id}}]} -> {queued}
+GET    /disk                                 {free_bytes, reserve_bytes, drive}
 POST   /videos/{id}/process                  {preset} -> enqueues detect→ball→track→postprocess→stats
 GET    /jobs                                 ?status=
 GET    /jobs/{id}

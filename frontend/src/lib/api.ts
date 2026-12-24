@@ -213,6 +213,68 @@ export const videosApi = {
   upload: uploadVideo,
 }
 
+export interface PreflightWarning {
+  code: 'camera_moved' | 'dark' | 'poor_calibration' | 'no_near_team'
+  /** Part of the video with the problem (0–1) and where it shows first. */
+  share?: number
+  at_s?: number
+  error_cm?: number
+}
+
+export interface PreflightVideo {
+  video_id: string
+  name: string
+  processed: boolean
+  /** Why it cannot be started now; null when it can. */
+  reason:
+    | 'preparing'
+    | 'unreadable'
+    | 'media_deleted'
+    | 'already_processing'
+    | 'not_calibrated'
+    | 'other_view'
+    | null
+  /** Calibration of another file that fits this one too; null when it has its own. */
+  calibration: {
+    video_id: string
+    video_name: string
+    frame_idx: number
+    near_side_team_id: string | null
+  } | null
+  warnings: PreflightWarning[]
+  needed_bytes: number
+}
+
+export interface DiskSpace {
+  free_bytes: number
+  reserve_bytes: number
+  /** Windows disk that limits the space inside WSL. */
+  drive: string | null
+}
+
+export interface Preflight {
+  disk: DiskSpace
+  teams_missing: boolean
+  videos: PreflightVideo[]
+}
+
+export interface ProcessItem {
+  video_id: string
+  calibration: { video_id: string; frame_idx: number; near_side_team_id: string | null } | null
+}
+
+export const processingApi = {
+  check: (eventId: string, videoId?: string) =>
+    request<Preflight>(
+      `/events/${eventId}/preflight${videoId ? `?video_id=${encodeURIComponent(videoId)}` : ''}`,
+    ),
+  start: (eventId: string, preset: string, videos: ProcessItem[]) =>
+    request<{ queued: number }>(`/events/${eventId}/process`, {
+      method: 'POST',
+      body: JSON.stringify({ preset, videos }),
+    }),
+}
+
 const EXPORT_PATHS = { xlsx: 'export.xlsx', pdf: 'report.pdf' }
 
 /** Save the event as an Excel workbook or as the PDF report, named after the event. */
@@ -234,6 +296,7 @@ export async function downloadExport(
 }
 
 export const storageApi = {
+  disk: () => request<DiskSpace>('/disk'),
   usage: () =>
     request<{ total_bytes: number; events: { event_id: string; title: string; size_bytes: number; videos: number }[] }>(
       '/settings/storage',

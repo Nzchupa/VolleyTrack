@@ -13,10 +13,15 @@ export interface JobGroup {
 
 export const isActive = (job: Job) => job.status === 'queued' || job.status === 'running'
 
-/** Jobs by video: videos with work left first, then the most recent (jobs arrive oldest first). */
+/**
+ * Jobs by video: those with work left first, in the order the worker takes them, then the
+ * most recent (jobs arrive oldest first).
+ * DE: Jobs je Video: offene zuerst, in der Reihenfolge der Abarbeitung, dann die neuesten.
+ */
 export function groupJobs(jobs: Job[]): JobGroup[] {
   const groups = new Map<string, JobGroup>()
   const order = new Map<string, number>()
+  const turn = new Map<string, number>()
   jobs.forEach((job, index) => {
     const group = groups.get(job.video_id) ?? {
       videoId: job.video_id,
@@ -28,6 +33,9 @@ export function groupJobs(jobs: Job[]): JobGroup[] {
     }
     groups.set(job.video_id, group)
     order.set(job.video_id, index)
+    if (isActive(job) && !turn.has(job.video_id)) {
+      turn.set(job.video_id, index)
+    }
     // Exports are separate files, a new one does not replace an old one.
     // DE: Exporte sind eigene Dateien; ein neuer ersetzt keinen alten.
     const replaced =
@@ -38,6 +46,10 @@ export function groupJobs(jobs: Job[]): JobGroup[] {
   })
   const rank = (group: JobGroup) => (group.open.some(isActive) ? 0 : group.open.length > 0 ? 1 : 2)
   return [...groups.values()].sort(
-    (a, b) => rank(a) - rank(b) || order.get(b.videoId)! - order.get(a.videoId)!,
+    (a, b) =>
+      rank(a) - rank(b) ||
+      (rank(a) === 0
+        ? turn.get(a.videoId)! - turn.get(b.videoId)!
+        : order.get(b.videoId)! - order.get(a.videoId)!),
   )
 }

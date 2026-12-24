@@ -866,3 +866,27 @@ Measured on the 11 hand-labelled rallies of the owner's hall:
 ### How to verify
 - Press "Знайти м'яч" on a processed video, watch the yellow dot in a rally and in the break after it.
 - `uv run pytest tests/unit/test_ball.py tests/unit/test_ball_net.py`
+
+## Whole match with one start, check before it (D60) 2026-12-24
+
+- "Обробити весь матч" on the event page queues all files in match order. One marked-up court is enough when the
+  camera did not move: the others take it over, the near team can be corrected before the start.
+- Before every local start the program checks court points, light, camera and disk and names the problem with its
+  time. Without findings it starts by itself. Before an upload it asks when the disk is too small.
+- The queue lists files in the order they are processed (the newest was on top before).
+- No migration, no new package.
+
+Measured in the cloud on real clips (1080p, 4 CPU cores):
+- About 1.3 s per clip for reading and comparing. A whole match file was not measured.
+- Two recordings, 6 pictures per clip against another clip: same camera position 72 of 72 matched, other position
+  or hall 0 of 84. In one recording the check found a small camera shift (7.5 px).
+- Light limit: ten pictures darkened by computer lost about a fifth of the players at brightness 45; normal
+  halls had 102–179. A really dark hall was not available.
+- Results take about 1.5 MB per minute on one clip; 5 MB are assumed.
+
+Known limits: a camera pushed for less than two samples (up to about 8 minutes in a 90-minute file) is only found
+by the full check during processing. If the WSL image was moved off `C:`, the disk warning names the wrong disk.
+
+### How to verify
+- Event with two or more files of one camera: mark the court in the first, press "Обробити весь матч".
+- `uv run pytest tests/integration/test_preflight.py`, `uv run pytest -m e2e -k one_calibration`

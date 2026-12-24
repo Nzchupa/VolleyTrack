@@ -17,7 +17,7 @@ interface ReadinessCardProps {
   processing: boolean
   onUpload: () => void
   onEditEvent: () => void
-  onProcess: (videoId: string) => void
+  onProcess: () => void
   onPlay: (videoId: string) => void
 }
 
@@ -53,7 +53,11 @@ export function ReadinessCard({
   if (steps.every((step) => step.done)) {
     return null
   }
-  const next = steps.find((step) => !step.done && step.open)
+  // With one file calibrated the start can do the rest, so it comes first then.
+  // DE: Ist eine Datei kalibriert, erledigt der Start den Rest und kommt zuerst.
+  const next = steps.find(
+    (step) => !step.done && step.open && !(step.key === 'calibration' && step.count![0] > 0),
+  )
 
   function detail(step: Step): string {
     if (step.key === 'videos') {
@@ -67,6 +71,9 @@ export function ReadinessCard({
     if (step.key === 'processing' && !step.done && processing) return t('ready.processingNow')
     if (step.key === 'calibration' && videos.some((video) => video.status === 'imported')) {
       return t('ready.calibrationWait')
+    }
+    if (step.key === 'calibration' && !step.done && step.count![0] > 0) {
+      return t('ready.calibrationShared', { done: step.count![0], total: step.count![1] })
     }
     return step.count![1] > 0 ? t('ready.of', { done: step.count![0], total: step.count![1] }) : ''
   }
@@ -93,7 +100,7 @@ export function ReadinessCard({
         return link(t('ready.calibrationAction'), 'calibrate')
       case 'processing':
         return step.videoId && !processing
-          ? button(t('ready.processingAction'), () => onProcess(step.videoId!))
+          ? button(t('ready.processingAction'), onProcess)
           : null
       case 'numbers':
         return link(t('ready.numbersAction'), 'editor')
