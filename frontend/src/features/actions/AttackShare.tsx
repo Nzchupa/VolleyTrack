@@ -25,7 +25,7 @@ export function Points({ of }: { of: AttackSummary }) {
     <>
       {of.points}
       {of.points > 0 && (
-        <span className="block text-xs text-muted-foreground">
+        <span className="block whitespace-nowrap text-xs text-muted-foreground">
           {t('format.percent', { value: formatNumber((of.points / of.total) * 100) })}
         </span>
       )}
