@@ -53,11 +53,18 @@ export function ReadinessCard({
   if (steps.every((step) => step.done)) {
     return null
   }
-  // With one file calibrated the start can do the rest, so it comes first then.
-  // DE: Ist eine Datei kalibriert, erledigt der Start den Rest und kommt zuerst.
+  // Being processed counts as under way, not as something left to do. With one file marked up
+  // the start can do the rest, so it comes first then.
+  // DE: Läuft die Verarbeitung, ist nichts zu tun. Ist eine Datei markiert, erledigt der Start
+  // den Rest und kommt zuerst.
   const next = steps.find(
-    (step) => !step.done && step.open && !(step.key === 'calibration' && step.count![0] > 0),
+    (step) =>
+      !step.done &&
+      step.open &&
+      !(step.key === 'processing' && processing) &&
+      !(step.key === 'calibration' && step.count![0] > 0),
   )
+  const importing = videos.some((video) => video.status === 'imported')
 
   function detail(step: Step): string {
     if (step.key === 'videos') {
@@ -69,7 +76,7 @@ export function ReadinessCard({
     }
     if (step.key === 'rallies') return !step.done && step.open ? t('ready.ralliesNone') : ''
     if (step.key === 'processing' && !step.done && processing) return t('ready.processingNow')
-    if (step.key === 'calibration' && videos.some((video) => video.status === 'imported')) {
+    if (step.key === 'calibration' && importing) {
       return t('ready.calibrationWait')
     }
     if (step.key === 'calibration' && !step.done && step.count![0] > 0) {
@@ -80,7 +87,7 @@ export function ReadinessCard({
 
   function action(step: Step): ReactNode {
     if (step.done || !step.open) return null
-    const style = { size: 'sm', variant: step === next ? 'default' : 'outline' } as const
+    const style = step === next ? ({} as const) : ({ size: 'sm', variant: 'outline' } as const)
     const button = (label: string, onClick: () => void) => (
       <Button {...style} onClick={onClick}>
         {label}
@@ -111,7 +118,31 @@ export function ReadinessCard({
 
   return (
     <Card>
-      <h2 className="font-semibold">{t('ready.title')}</h2>
+      {next ? (
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-border pb-4">
+          <div className="min-w-0 flex-1 basis-72">
+            <p className="text-sm font-medium text-accent-text">
+              {t('ready.next', { no: steps.indexOf(next) + 1, total: steps.length })}
+            </p>
+            <h2 className="mt-1 text-xl font-semibold">{t(`ready.do.${next.key}`)}</h2>
+            <p className="mt-1 max-w-prose text-muted-foreground">{t(`ready.why.${next.key}`)}</p>
+          </div>
+          {action(next)}
+        </div>
+      ) : (
+        (processing || importing) && (
+          <div className="border-b border-border pb-4">
+            <p className="text-sm font-medium text-accent-text">{t('ready.waiting')}</p>
+            <h2 className="mt-1 text-xl font-semibold">
+              {t(processing ? 'ready.waitProcessing' : 'ready.waitImport')}
+            </h2>
+            <p className="mt-1 max-w-prose text-muted-foreground">
+              {t(processing ? 'ready.waitProcessingText' : 'ready.waitImportText')}
+            </p>
+          </div>
+        )
+      )}
+      <h3 className="mt-4 text-sm font-semibold">{t('ready.title')}</h3>
       <ol className="mt-3 grid gap-x-6 gap-y-3 sm:grid-cols-2 xl:grid-cols-3">
         {steps.map((step) => (
           <li key={step.key} className="flex items-start gap-2 text-sm">
@@ -124,8 +155,11 @@ export function ReadinessCard({
               <p className={step.done || step.open ? '' : 'text-muted-foreground'}>
                 {t(`ready.${step.key}`)}
               </p>
-              <p className="text-xs text-muted-foreground tabular-nums">{detail(step)}</p>
-              <div className="mt-1.5 empty:hidden">{action(step)}</div>
+              <p className="text-xs text-muted-foreground tabular-nums">
+                {/* The block above already explains the next step. */}
+                {step === next && !step.count ? '' : detail(step)}
+              </p>
+              <div className="mt-1.5 empty:hidden">{step !== next && action(step)}</div>
             </div>
           </li>
         ))}

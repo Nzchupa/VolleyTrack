@@ -15,7 +15,7 @@ describe('QueuePage', () => {
       </Providers>,
     )
 
-    expect(await screen.findByText('Черга порожня')).toBeInTheDocument()
+    expect(await screen.findByText('Зараз нічого не обробляється.')).toBeInTheDocument()
   })
 
   it('renders job.kind from a WS-shaped message', async () => {
@@ -80,7 +80,7 @@ describe('QueuePage', () => {
     )
 
     // Only the finished job can be removed; the running one must be cancelled first.
-    const button = await within(container).findByRole('button', { name: 'Прибрати з черги' })
+    const button = await within(container).findByRole('button', { name: 'Прибрати зі списку' })
     expect(within(container).getByRole('button', { name: 'Скасувати' })).toBeInTheDocument()
     fireEvent.click(button)
     await waitFor(() =>

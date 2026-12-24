@@ -17,6 +17,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Menu, type MenuItem } from '@/components/ui/menu'
 import { ProcessingRing } from '@/features/jobs/ProcessingRing'
+import { latestByStage } from '@/features/jobs/stages'
 import type { Job, Video } from '@/lib/api'
 import { formatClock } from '@/lib/format'
 
@@ -74,6 +75,10 @@ export function VideoRow({
           ? 'play'
           : null
 
+  const unsettled = Object.values(latestByStage(jobs)).some(
+    (job) => job && ['queued', 'running', 'failed'].includes(job.status),
+  )
+
   const items: (MenuItem | false | undefined)[] = [
     next !== 'play' && {
       key: 'play',
@@ -83,7 +88,7 @@ export function VideoRow({
     },
     next !== 'calibrate' && {
       key: 'calibrate',
-      label: t('event.calibrate'),
+      label: t('event.calibrateAgain'),
       icon: <Ruler size={16} aria-hidden />,
       onSelect: () => navigate(`${base}/calibrate`),
     },
@@ -125,6 +130,7 @@ export function VideoRow({
     !video.media_deleted && {
       key: 'media',
       label: t('event.deleteMedia'),
+      hint: t('event.deleteMediaHint'),
       icon: <Eraser size={16} aria-hidden />,
       destructive: true,
       onSelect: onDeleteMedia,
@@ -152,7 +158,8 @@ export function VideoRow({
         </div>
         <div className="text-xs text-muted-foreground tabular-nums">{facts.join(' · ')}</div>
       </div>
-      {jobs.length > 0 && <ProcessingRing jobs={jobs} />}
+      {/* At rest the badge says it all.  DE: Im Ruhezustand sagt das Badge alles. */}
+      {unsettled && <ProcessingRing jobs={jobs} />}
       <Badge variant={STATUS_VARIANT[video.status] ?? 'muted'}>
         {t(`event.videoStatus.${video.status}`, { defaultValue: video.status })}
       </Badge>

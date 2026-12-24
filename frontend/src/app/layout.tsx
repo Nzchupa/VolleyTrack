@@ -12,6 +12,7 @@ import {
 
 import { ThemeToggle } from '@/app/theme'
 import { buttonVariants } from '@/components/ui/button'
+import { useJobWatch } from '@/features/jobs/useJobWatch'
 import { cn } from '@/lib/utils'
 
 interface NavItem {
@@ -46,6 +47,16 @@ function HelpLink() {
 
 export function Layout() {
   const { t } = useTranslation()
+  const percent = useJobWatch()
+  /** Beside "Обробка" while something runs, so that it can be seen from every page. */
+  const progress = (key: string) =>
+    key === 'nav.queue' &&
+    percent !== null && (
+      <span className="font-medium tabular-nums">
+        <span aria-hidden>{t('nav.progress', { percent })}</span>
+        <span className="sr-only">{t('nav.progressLabel', { percent })}</span>
+      </span>
+    )
   return (
     <div className="flex min-h-screen">
       {/* Desktop sidebar */}
@@ -67,7 +78,8 @@ export function Layout() {
               }
             >
               <Icon size={18} strokeWidth={1.75} aria-hidden />
-              {t(key)}
+              <span className="flex-1">{t(key)}</span>
+              {progress(key)}
             </NavLink>
           ))}
         </nav>
@@ -80,7 +92,7 @@ export function Layout() {
       {/* Main column */}
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Mobile header */}
-        <header className="flex items-center justify-between border-b border-border px-4 py-3 lg:hidden">
+        <header className="flex flex-wrap items-center justify-between border-b border-border px-4 py-3 lg:hidden">
           <span className="font-display text-xl font-bold">{t('app.name')}</span>
           <div className="flex items-center gap-1">
             <HelpLink />
@@ -101,13 +113,13 @@ export function Layout() {
             end={to === '/'}
             className={({ isActive }) =>
               cn(
-                'flex flex-auto flex-col items-center gap-1 px-1 py-2 text-xs',
+                'flex flex-auto flex-col items-center gap-1 px-1 py-2 text-[min(0.75rem,13px)]',
                 isActive ? 'text-accent-text' : 'text-muted-foreground',
               )
             }
           >
             <Icon size={20} strokeWidth={1.75} aria-hidden />
-            {t(key)}
+            {progress(key) || t(key)}
           </NavLink>
         ))}
       </nav>

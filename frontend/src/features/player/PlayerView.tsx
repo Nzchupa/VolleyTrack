@@ -98,7 +98,10 @@ export function PlayerView({ videoId, startAt = 0, onSettle }: PlayerViewProps) 
             onDone={tagging.assigned}
           />
         ) : (
-          <p className="text-xs text-muted-foreground">{t('player.pickHint')}</p>
+          <p className="text-sm text-muted-foreground">
+            {t('player.pickHint')}{' '}
+            <span className="hidden lg:inline">{t('player.keysHint')}</span>
+          </p>
         )}
         {video.data && (
           <ActionPanel

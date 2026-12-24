@@ -890,3 +890,23 @@ by the full check during processing. If the WSL image was moved off `C:`, the di
 ### How to verify
 - Event with two or more files of one camera: mark the court in the first, press "Обробити весь матч".
 - `uv run pytest tests/integration/test_preflight.py`, `uv run pytest -m e2e -k one_calibration`
+
+## Simpler interface for newcomers 2026-12-24
+
+- Match page: a large "Крок N із 6" with the reason and one button; reports, edit and delete moved into two menus.
+- Court markup asks for one point after the other instead of waiting for a click on a name; after saving it says
+  what comes next.
+- Player: overlay switches in "Що показувати", "Дії гравців" folded until needed (remembered in the browser).
+- Progress of the running video beside "Обробка" and in the tab title on every page; a message when it is ready.
+- New event without required fields; first visit explains the program; text size in "Налаштування"; words in "Довідка".
+- Plain wording everywhere (DESIGN §8), "ти" and "ви" were mixed.
+- Fixed on the way: hints of disabled menu items were never visible; the ring said "17 %, Обробку завершено" for a
+  video that was only prepared; "Довідка" listed keys 1–6 instead of 1–9; the scoreboard asked to add a rally although
+  there were some.
+- Not touched: upload and processing toolbar, "Гравці на старті".
+- UI only: no migration, no new package, no API change.
+
+### How to verify
+- `./scripts/dev.sh`, make a new event with a short video and follow the steps on its page.
+- "Довідка", "Відкрити демо-матч": go to another page and wait for the message.
+- "Налаштування", "Розмір тексту": "Найбільший", also on a phone-wide window.
