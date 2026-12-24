@@ -856,7 +856,10 @@ def test_corrections_during_a_stats_run_are_kept(api, sample_video, monkeypatch)
     rallies_service.populate_rallies(session, video, found)
     scored, moved, deleted = client.get(url).json()
 
+    held: list = []
+
     def busy(_self, _db, _video, rallies, *_args) -> dict:
+        held.extend(rallies)  # objects the run read before stay alive (DE: alte Objekte leben)
         # Meanwhile, in the browser (DE: unterdessen im Browser).
         client.patch(f"/api/rallies/{scored['id']}", json={"point_team_id": team_a})
         client.patch(f"/api/rallies/{moved['id']}", json={"frame_end": 14})
@@ -872,6 +875,9 @@ def test_corrections_during_a_stats_run_are_kept(api, sample_video, monkeypatch)
         worker.commit()
         processor_module.LocalGPUProcessor(api.storage).process(worker, job)
         assert job.error is None
+        # Ask the database, not objects the run may still hold.
+        # DE: Die Datenbank fragen, nicht Objekte, die der Lauf noch halten kann.
+        worker.expire_all()
         rows = worker.scalars(
             select(Rally).where(Rally.video_id == video_id).order_by(Rally.frame_start)
         ).all()
