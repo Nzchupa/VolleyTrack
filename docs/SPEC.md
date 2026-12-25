@@ -749,6 +749,7 @@ Worked out from the shots of §5.9d and the score of §5.8a on every read; nothi
   Difference = share won with − without, in percentage points. Shares of fewer than 10 rallies are muted.
 - **Combinations** of 2, 3 or all 6: at least 10 rallies together, largest share won first. For 2 and 3 the others
   must also have played at least 10 rallies without each member; otherwise a pair only repeats its partner.
+
 ### 5.9j Holes in the defence (D66)
 Worked out on read (`services/defence.py`) from the merged actions, the `ending` of `touches.json` and
 `positions.parquet`. Places are turned so that the team plays upwards. Every ball from the other team counts
