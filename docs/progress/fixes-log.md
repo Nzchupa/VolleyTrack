@@ -1130,3 +1130,24 @@ Measured:
 - `./scripts/dev.sh`, open a processed match, "Розіграші" → "Звірити рахунок", enter the real score.
 - An older video shows the pauses at once; serves seen in pauses appear after its next recomputation (any added rally).
 - `uv run pytest tests/unit/test_score_check.py tests/unit/test_missed.py tests/integration/test_lost_points.py`
+
+## Check of the joined functions 2026-12-25
+
+PRs 62–65 were joined on one branch and the joined code was read and tested. Found and fixed:
+
+- **A confirmed attack deleted the block after it, and a late key counted the attack twice.** A tag removed every action
+  found within 0.7 s. It now replaces only its own one (`same_touches` in `services/actions.py`, SPEC §5.9a), and a tag
+  set late keeps the place of the touch in the order, so the block still answers the attack. Old tags count anew at once.
+- **Taking back an answer in "Звірити рахунок" also dropped the answer given before** in the review of doubtful rallies,
+  with its actions. Now only the last answer goes. A second answer no longer opens a confirmed list of actions.
+- **A set entered as 0 : 0** (not filmed) made "Звірити рахунок" fail.
+- **A pause between two sets** was listed twice under one id when both sets lacked points; skipping one skipped both.
+- **Results of a recomputation showed up only in the tab "Відео".** They now reload on every page. In "Звірити рахунок" the
+  place on the screen stays meanwhile, with the marks set in it.
+- Changing the teams of an event reloads the new views too.
+
+**Checked.** Unit, API, frontend and e2e tests; demo match in the browser: every found action confirmed one by one without
+losing another, score check, password (the new endpoints answer 401 while locked), 375, 768 and 1280 px in the dark theme.
+
+**Limits.** Drawn match only: no whole real match, no laptop, no GPU. `reset-password.bat` not run on Windows. The control
+set of serves was not measured again, since nothing in the search for serves changed.

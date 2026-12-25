@@ -4,11 +4,11 @@ import { useNavigate } from 'react-router-dom'
 
 /**
  * Asks before unsaved work is left: on closing the tab (the browser's own question) and on
- * every link inside the app, also on buttons marked `data-leaves`. The browser's back button is not covered, the router in use
- * offers no way to hold it.
+ * every link inside the app, also on buttons marked `data-leaves`. The browser's back button is
+ * not covered, the router in use offers no way to hold it.
  * DE: Fragt, bevor Ungespeichertes verloren geht: beim Schließen des Tabs und bei jedem Link
- * in der App, auch bei Knöpfen mit `data-leaves`. Der Zurück-Knopf des Browsers ist nicht abgedeckt, der Router kann ihn nicht
- * anhalten.
+ * in der App, auch bei Knöpfen mit `data-leaves`. Der Zurück-Knopf des Browsers ist nicht
+ * abgedeckt, der Router kann ihn nicht anhalten.
  */
 export function useLeaveGuard(dirty: boolean, mayLeave: () => Promise<boolean>) {
   const navigate = useNavigate()

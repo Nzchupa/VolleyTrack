@@ -12,6 +12,7 @@ korrigiert: jede Stelle beantwortet der Besitzer.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from itertools import pairwise
 from statistics import median
 
 from sqlalchemy import delete
@@ -190,7 +191,7 @@ def check_sets(
         [
             b.start_s - a.end_s
             for first, end in spans
-            for a, b in zip(items[first : end - 1], items[first + 1 : end], strict=True)
+            for a, b in pairwise(items[first:end])
             if a.video_id == b.video_id
         ]
     )
@@ -539,7 +540,9 @@ def _place_out(data: _Loaded, check: SetCheck, place: Place) -> dict:
     found = place.found
     return {
         # Stable while the rallies around stay (DE: stabil, solange die Nachbarn bleiben).
-        "id": f"{place.kind}:{place.video_id}:{round(place.start_s * fps)}",
+        # The set too: one pause can be the end of a set and the start of the next.
+        # DE: Auch der Satz: eine Pause kann Satzende und Anfang des nächsten sein.
+        "id": f"{check.set_no}:{place.kind}:{place.video_id}:{round(place.start_s * fps)}",
         "kind": place.kind,
         "level": "high" if place.chance >= HIGH else "medium" if place.chance >= MEDIUM else "low",
         "reasons": place.reasons,

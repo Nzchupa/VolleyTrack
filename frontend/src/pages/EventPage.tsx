@@ -267,28 +267,6 @@ export default function EventPage() {
   )
 }
 
-const DERIVED_QUERIES = [
-  'videos',
-  'video',
-  'overlay',
-  'positions',
-  'tracks',
-  'lineups',
-  'rallies',
-  'score',
-  'heatmap',
-  'event-stats',
-  'notes',
-  'actions',
-  'event-actions',
-  'event-shots',
-  'event-defence',
-  'scout',
-  'highlights',
-  'review',
-  'score-check',
-]
-
 interface VideoTabProps {
   eventId: string
   event: Event | undefined
@@ -347,19 +325,6 @@ function VideoTab({
     refetchInterval: anyActive ? 4000 : false,
   })
   const settings = useQuery({ queryKey: ['settings'], queryFn: settingsApi.get })
-  // When the last job ends, everything derived from it is out of date.
-  // DE: Endet der letzte Job, ist alles daraus Abgeleitete veraltet.
-  const wasActive = useRef(false)
-  useEffect(() => {
-    if (wasActive.current && anyActive === false) {
-      for (const key of DERIVED_QUERIES) {
-        void queryClient.invalidateQueries({ queryKey: [key] })
-      }
-    }
-    if (anyActive !== undefined) {
-      wasActive.current = anyActive
-    }
-  }, [anyActive, queryClient])
   const jobsFor = (videoId: string) => (jobs.data ?? []).filter((job) => job.video_id === videoId)
 
   const isProcessing = (videoId: string) =>

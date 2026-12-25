@@ -59,6 +59,15 @@ export function ScoreCheckPanel({ eventId, onClose, onWatch }: ScoreCheckPanelPr
   const [selected, setSelected] = useState<string | null>(null)
   const [skipped, setSkipped] = useState<string[]>([])
   const [showAll, setShowAll] = useState(false)
+  const { first, rest } = listPlaces(check.data?.sets ?? [], skipped)
+  const listed = showAll ? [...first, ...rest] : first
+  const current = listed.find(({ place }) => place.id === selected) ?? listed[0]
+  // The place on the screen stays when a recomputation puts another one first, or marks set in
+  // it would be lost.
+  // DE: Die gezeigte Stelle bleibt, auch wenn eine Neuberechnung eine andere nach vorn bringt;
+  // sonst gingen gesetzte Markierungen verloren.
+  const shownId = current?.place.id ?? null
+  useEffect(() => setSelected(shownId), [shownId])
   // Undo of the answers given here, the last one first to go.
   // DE: Rückgängig für die hier gegebenen Antworten, die letzte zuerst.
   const [undos, setUndos] = useState<(() => Promise<unknown>)[]>([])
@@ -168,9 +177,6 @@ export function ScoreCheckPanel({ eventId, onClose, onWatch }: ScoreCheckPanelPr
   }
 
   const { sets, real } = check.data
-  const { first, rest } = listPlaces(sets, skipped)
-  const listed = showAll ? [...first, ...rest] : first
-  const current = listed.find(({ place }) => place.id === selected) ?? listed[0]
 
   return (
     <div className="mt-4 space-y-4">

@@ -135,3 +135,11 @@ def test_a_rally_too_many() -> None:
     )
     [result] = check([*items[:8], ghost, *items[8:]], [(25, 21)])
     assert (result.places[0].kind, result.places[0].index) == ("extra", 8)
+
+
+def test_a_set_that_was_not_filmed() -> None:
+    """The first set is entered as 0 : 0 (DE: der erste Satz wird als 0 : 0 eingegeben)."""
+    items, _ = played([(21, 25)])
+    first, second = check(items, [(0, 0), (21, 25)])
+    assert (first.first, first.end, first.places) == (0, 0, [])
+    assert (second.missing, second.surplus) == ((0, 0), (0, 0))

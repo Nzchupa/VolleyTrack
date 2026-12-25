@@ -163,6 +163,32 @@ def test_an_ace_is_kept_as_an_ace(api, match) -> None:
     assert _actions(api, match, rally) == [("ace", 3, "manual", 4.0)]
 
 
+def test_taking_back_a_second_answer_keeps_the_first(api, match) -> None:
+    """The score check may ask about a rally answered before (SPEC §5.8d).
+
+    DE: Der Abgleich mit dem Spielstand kann nach einem erledigten Ballwechsel fragen.
+    """
+    rally = match.ids[1]
+    _answer(api, rally, verdict="point", point_team_id=match.ours, actions_checked=True)
+    first = _actions(api, match, rally)
+    rows = api.session.scalars(select(Rally).where(Rally.id == rally))
+    row = rows.one()
+    for answer in (
+        {"verdict": "point", "point_team_id": match.theirs},
+        {"verdict": "not_rally"},
+    ):
+        _answer(api, rally, **answer)
+    assert row.deleted
+    for team, deleted in ((match.theirs, False), (match.ours, False)):
+        assert api.client.delete(f"/api/rallies/{rally}/review").status_code == 204
+        api.session.refresh(row)
+        assert (row.point_team_id, row.deleted) == (team, deleted)
+        assert _actions(api, match, rally) == first
+    assert api.client.delete(f"/api/rallies/{rally}/review").status_code == 204
+    api.session.refresh(row)
+    assert row.point_source != "manual"
+
+
 def test_nobodys_point_and_no_rally(api, match) -> None:
     replayed, none = match.ids[1], match.ids[2]
     _answer(api, replayed, verdict="no_point")

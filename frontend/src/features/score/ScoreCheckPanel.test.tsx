@@ -1,5 +1,6 @@
 import { useImperativeHandle, type Ref } from 'react'
 
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -149,6 +150,26 @@ describe('ScoreCheckPanel', () => {
     await waitFor(() =>
       expect(reviewApi.answer).toHaveBeenCalledWith('r9', { verdict: 'point', point_team_id: 'b' }),
     )
+  })
+
+  it('keeps the place on the screen when a recomputation puts another one first', async () => {
+    const client = new QueryClient()
+    render(
+      <Providers>
+        <QueryClientProvider client={client}>
+          <ScoreCheckPanel eventId={eventId} onClose={() => {}} onWatch={() => {}} />
+        </QueryClientProvider>
+      </Providers>,
+    )
+    await button('Почався тут')
+    act(() => player.tick(20.01))
+    fireEvent.click(await button('Почався тут'))
+    const later = { ...pause, id: 'missed:v:2000', rally_no: 20, frame_start: 2000, frame_end: 2400 }
+    stored = data()
+    stored.sets[0].places = [later, pause, open]
+    await act(() => client.invalidateQueries({ queryKey: ['score-check'] }))
+    await waitFor(() => expect(screen.getAllByRole('button', { name: /№20/ })).toHaveLength(1))
+    expect(screen.getByText(/Початок: 0:20/)).toBeInTheDocument()
   })
 
   it('moves the borders of the sets', async () => {

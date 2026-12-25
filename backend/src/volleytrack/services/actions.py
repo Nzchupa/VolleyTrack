@@ -14,7 +14,8 @@ bestimmt; verschobene Grenzen und korrigierte Punkte zählen sofort.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from bisect import bisect_left, bisect_right
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
 from typing import Literal, get_args
 
@@ -45,6 +46,9 @@ SAME_TOUCH_S = 0.7
 # DE: Späte Taste: der letzte Fund derselben Art und Mannschaft davor ist diese Berührung.
 LATE_TAG_S = 2.5
 SAME_KIND = {"tip": "attack", "dig": "reception", "ace": "serve"}
+# A block follows the attack within a moment, yet they are never one touch.
+# DE: Der Block folgt dem Angriff sofort und ist doch nie dieselbe Berührung.
+HIT_AND_BLOCK = {"attack", "block"}
 # A rally has one serve, so a tagged one replaces the found one wherever it is.
 # DE: Ein Ballwechsel hat einen Aufschlag; ein markierter ersetzt den gefundenen überall.
 SERVES = ("serve", "ace")
@@ -162,7 +166,6 @@ def _actions(
     checked: set[str],
 ) -> list[Action]:
     fps = _fps(video)
-    near = SAME_TOUCH_S * fps
     out = []
     for tag in tags:
         rally = rally_at(rallies, tag.frame_idx, RALLY_SLACK_S * fps)
@@ -178,10 +181,12 @@ def _actions(
             )
         )
     served = {a.rally_id: a for a in out if a.kind in SERVES}
-    tagged = list(out)
+    # When it happened: a key pressed late must not put an attack behind its block.
+    # DE: Wann es geschah: eine späte Taste darf den Angriff nicht hinter den Block setzen.
+    moment: dict[str, int] = {}
+    found: list[Action] = []
     plays = plays_service.load(storage, video) if storage is not None else {}
     for rally in rallies:
-        found = []
         for index, touch in enumerate((plays.get(rally["id"]) or {}).get("touches", [])):
             # The file may name a team that was deleted or changed since.
             # DE: Die Datei kann ein seither gelöschtes oder geändertes Team nennen.
@@ -189,6 +194,7 @@ def _actions(
                 continue
             if touch["kind"] in SERVES and rally["id"] in served:
                 _take_over(served[rally["id"]], touch)
+                moment[served[rally["id"]].id] = touch["frame"]
                 continue
             found.append(
                 Action(
@@ -203,25 +209,25 @@ def _actions(
                     },
                 )
             )
-        for tag in tagged:
-            same = [a for a in found if abs(tag.frame_idx - a.frame_idx) <= near]
-            if not same:
-                late = [
-                    a
-                    for a in found
-                    if 0 < tag.frame_idx - a.frame_idx <= LATE_TAG_S * fps
-                    and (_kind(a), a.team_id) == (_kind(tag), tag.team_id)
-                ]
-                same = late[-1:]
-            if same:
-                closest = min(same, key=lambda a: abs(tag.frame_idx - a.frame_idx))
-                _take_over(tag, asdict(closest))
-            found = [a for a in found if a not in same]
-        # A confirmed list is complete: what a later run finds on top is not added.
-        # DE: Eine bestätigte Liste ist vollständig; spätere Funde kommen nicht dazu.
-        if rally["id"] not in checked:
-            out.extend(found)
-    out.sort(key=lambda a: a.frame_idx)
+    # The other side needs longer than this to reach a serve. Where the program found none,
+    # whatever it found around the tagged one is that serve, misread.
+    # DE: Die andere Seite braucht länger bis zum Ball. Fand das Programm keinen Aufschlag, sind
+    # Funde rund um den markierten dieser Aufschlag, falsch gelesen.
+    gone: set[str] = set()
+    for tag in [a for a in out if a.kind in SERVES and a.id not in moment]:
+        around = [a for a in found if abs(a.frame_idx - tag.frame_idx) <= SAME_TOUCH_S * fps]
+        for touch in sorted(around, key=lambda a: abs(a.frame_idx - tag.frame_idx)):
+            _take_over(tag, asdict(touch))
+        gone |= {a.id for a in around}
+    others = [a for a in out if a.kind not in SERVES]
+    for tag, touch in same_touches(others, [a for a in found if a.id not in gone], fps):
+        _take_over(tag, asdict(touch))
+        moment[tag.id] = touch.frame_idx
+        gone.add(touch.id)
+    # A confirmed list is complete: what a later run finds on top is not added.
+    # DE: Eine bestätigte Liste ist vollständig; spätere Funde kommen nicht dazu.
+    out.extend(a for a in found if a.id not in gone and a.rally_id not in checked)
+    out.sort(key=lambda a: moment.get(a.id, a.frame_idx))
     winners = {r["id"]: r["point_team_id"] for r in rallies}
     by_rally: dict[str | None, list[Action]] = {}
     for action in out:
@@ -231,6 +237,59 @@ def _actions(
         hit = winning_hit(mine, winner) if winner else None
         if hit is not None and hit.kind == "serve" and hit.source == "auto":
             hit.kind = "ace"
+    return out
+
+
+def same_touches(
+    tags: Sequence[Action], found: Sequence[Action], fps: float
+) -> list[tuple[Action, Action]]:
+    """Which find of the program each tag speaks about: at most one, and none twice.
+
+    Two touches can follow each other within a moment (attack and block), so a tag replaces
+    only its own. The clearest matches are made first, each with the closest find: the very
+    same frame, the same action, a corrected kind or team, a key pressed late, both corrected.
+    DE: Welchen Fund jede Markierung meint: höchstens einen, und keinen doppelt. Zwei
+    Berührungen können sofort aufeinander folgen (Angriff und Block), daher ersetzt eine
+    Markierung nur ihre eigene. Die klarsten Paare zuerst, jeweils mit dem nächsten Fund:
+    selbes Bild, selbe Aktion, Art oder Team korrigiert, späte Taste, beides korrigiert.
+    """
+    near, late = SAME_TOUCH_S * fps, LATE_TAG_S * fps
+    ordered = sorted(found, key=lambda a: a.frame_idx)
+    frames = [a.frame_idx for a in ordered]
+    pairs = [
+        (tag, touch, tag.frame_idx - touch.frame_idx)
+        for tag in tags
+        for touch in ordered[
+            bisect_left(frames, tag.frame_idx - late) : bisect_right(frames, tag.frame_idx + near)
+        ]
+    ]
+
+    def same_kind(tag: Action, touch: Action) -> bool:
+        return tag.team_id == touch.team_id and _kind(tag) == _kind(touch)
+
+    steps: list[Callable[[Action, Action, int], bool]] = [
+        lambda tag, touch, after: after == 0 and tag.team_id == touch.team_id,
+        lambda tag, touch, after: abs(after) <= near and same_kind(tag, touch),
+        # Only the kind or only the team was read wrongly (DE: nur Art oder nur Team falsch).
+        lambda tag, touch, after: (
+            abs(after) <= near and (tag.team_id == touch.team_id or _kind(tag) == _kind(touch))
+        ),
+        lambda tag, touch, after: after > 0 and same_kind(tag, touch),
+        # "Nothing happened" names the find it was said of, never one of the other team.
+        # DE: „Nichts geschehen“ meint den Fund selbst, nie einen des anderen Teams.
+        lambda tag, touch, after: (
+            abs(after) <= near
+            and tag.kind != "none"
+            and {_kind(tag), _kind(touch)} != HIT_AND_BLOCK
+        ),
+    ]
+    out = []
+    used: set[str] = set()
+    for fits in steps:
+        for tag, touch, after in sorted(pairs, key=lambda pair: abs(pair[2])):
+            if tag.id not in used and touch.id not in used and fits(tag, touch, after):
+                out.append((tag, touch))
+                used |= {tag.id, touch.id}
     return out
 
 

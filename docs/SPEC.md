@@ -673,12 +673,17 @@ also when several of their tracks overlap; max speed and sprints within unbroken
   default.
 
 ### 5.9a Actions: found by the program, corrected by hand (D48, D54)
-- Two sources are merged on every read: the touches of §5.8b (`source = 'auto'`, with confidence, place and
-  speed) and the owner's tags (`'manual'`). A tag replaces every found action within 0.7 s, or else the
-  last one of the same kind and team up to 2.5 s before it (a key pressed late); a tagged serve
-  or ace replaces the found serve anywhere in the rally; the kind `none` says that nothing happened and is
-  not counted. A tag of the same team takes over place and speed of the action it replaces. Found
-  actions are only written to the database when the owner confirms them.
+- Two sources are merged on every read: the touches of §5.8b (`source = 'auto'`, with confidence, place and speed) and
+  the owner's tags (`'manual'`). A tag replaces **one** found action, its own, and never one that another tag has
+  replaced. In this order, each time the closest one: the same frame and team; the same kind and team within 0.7 s;
+  the same kind or the same team within 0.7 s (the other was read wrongly); the same kind and team up to 2.5 s before
+  (a key pressed late); any other within 0.7 s, but never a block for an attack or an attack for a block. So a
+  confirmed attack keeps the block right after it. A tagged serve or ace replaces the found serve anywhere in the
+  rally; if none was found, everything found within 0.7 s around the tag, since the other side needs longer to reach a
+  serve. Actions are in the order of the touches: a tag set late stands where the action it replaced was. The kind
+  `none` says that nothing happened, is not counted and replaces only an action of its team. A tag of the same team
+  takes over place and speed of the action it replaces. Found actions are only written to the database when the owner
+  confirms them.
 - A tag = moment, kind, team and jersey number as entered (number empty = only the team is known). It is
   not tied to a track: processing, track edits and new numbers for a track never change a tag.
 - Rally of a tag: the one on at that frame, else the closest within 3 s; else none (counts for the
@@ -744,7 +749,9 @@ Worked out from the shots of §5.9d and the score of §5.8a on every read; nothi
   missing), `not_rally` removes it like deleting does. Rallies whose media was deleted are not asked.
 - With `actions_checked` the listed found actions become tags, and that list is final: what a later run
   finds on top in this rally is not shown. Without it the found actions stay found ones.
-- An answer can be taken back: point and rally return to the state before it, the tags it made go. A point
+- An answer can be taken back: point and rally return to the state before it, the tags it made go. After a second
+  answer (§5.8d may ask about an answered rally) that is the first answer, kept in `found.earlier`; a second answer
+  never opens a confirmed list of actions again. A point
   cleared later by hand opens the question again.
 - `rally_reviews.found` keeps the program's own version from before the first answer: borders, winner,
   reasons and the entry of `touches.json` (touches, ending, winner). With the winner and the tags of the

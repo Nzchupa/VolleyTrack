@@ -167,6 +167,8 @@ def answer(
             actions_checked=False,
         )
         db.add(review)
+    else:
+        review.found = {**review.found, "earlier": _state(review, rally)}
     review.verdict = verdict
     _set_deleted(db, storage, rally, verdict == "not_rally")
     if verdict != "not_rally":
@@ -181,7 +183,7 @@ def answer(
         review.tag_ids = [*review.tag_ids, *_keep_actions(db, user, storage, rally)]
     # Last, because a confirmed list shows nothing but tags.
     # DE: Zuletzt, denn eine bestätigte Liste zeigt nur noch Markierungen.
-    review.actions_checked = actions_checked
+    review.actions_checked = actions_checked or review.actions_checked
     db.commit()
     db.refresh(review)
     return review
@@ -218,21 +220,29 @@ def _set_deleted(db: Session, storage: Storage, rally: Rally, deleted: bool) -> 
 
 
 def take_back(db: Session, user: User, storage: Storage, rally_id: str) -> bool:
-    """Undo an answer: the rally is as the program left it, and in doubt again.
+    """Undo the last answer: the rally is as it was before, by the program or the owner.
 
-    DE: Antwort zurücknehmen: der Ballwechsel ist wie vom Programm hinterlassen.
+    DE: Letzte Antwort zurücknehmen: der Ballwechsel ist wie davor, vom Programm oder Besitzer.
     """
     rally = rallies_service.get_rally(db, user, rally_id)
     review = _get(db, user, rally_id)
     if rally is None or review is None:
         return False
-    _set_deleted(db, storage, rally, False)
-    rally.point_team_id = review.found["point_team_id"]
-    rally.point_source = review.found["point_source"]
-    db.execute(
-        delete(ActionTag).where(ActionTag.id.in_(review.tag_ids), ActionTag.owner_id == user.id)
-    )
-    db.delete(review)
+    earlier = review.found.get("earlier")
+    before = earlier or review.found
+    _set_deleted(db, storage, rally, before.get("deleted", False))
+    rally.point_team_id = before["point_team_id"]
+    rally.point_source = before["point_source"]
+    kept = set(earlier["tag_ids"]) if earlier else set()
+    made = [tag_id for tag_id in review.tag_ids if tag_id not in kept]
+    db.execute(delete(ActionTag).where(ActionTag.id.in_(made), ActionTag.owner_id == user.id))
+    if earlier is None:
+        db.delete(review)
+    else:
+        review.verdict, review.actions_checked = earlier["verdict"], earlier["actions_checked"]
+        review.tag_ids = earlier["tag_ids"]
+        found = {key: value for key, value in review.found.items() if key != "earlier"}
+        review.found = found | ({"earlier": earlier["earlier"]} if earlier["earlier"] else {})
     db.commit()
     return True
 
@@ -241,6 +251,22 @@ def _get(db: Session, user: User, rally_id: str) -> RallyReview | None:
     return db.scalar(
         select(RallyReview).where(RallyReview.rally_id == rally_id, RallyReview.owner_id == user.id)
     )
+
+
+def _state(review: RallyReview, rally: Rally) -> dict:
+    """What a new answer replaces, so that it can be taken back alone.
+
+    DE: Was eine neue Antwort ersetzt, damit sie allein zurückgenommen werden kann.
+    """
+    return {
+        "verdict": review.verdict,
+        "actions_checked": review.actions_checked,
+        "tag_ids": list(review.tag_ids),
+        "point_team_id": rally.point_team_id,
+        "point_source": rally.point_source,
+        "deleted": rally.deleted,
+        "earlier": review.found.get("earlier"),
+    }
 
 
 def _found(db: Session, user: User, storage: Storage, rally: Rally) -> dict:
