@@ -1068,7 +1068,7 @@ PRs 54–60 were joined on one branch and the joined code was read and tested. F
 
 **Limits.** Drawn matches, short clips and the control set of serves only: no whole real match, no laptop, no GPU.
 
-## Lost points found by the real score (D66) 2026-12-25
+## Lost points found by the real score (D68) 2026-12-25
 
 - "Розіграші" → "Звірити рахунок": enter how the sets ended, the program shows what is missing and where to look first.
   SPEC §5.8d. No migration, no new package.

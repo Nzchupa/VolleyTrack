@@ -612,7 +612,7 @@ Runs in the stats step when the video has a calibration, a ball track and people
   A missing value is better than a wrong one.
 - Written by the stats step to `serves.json`: rally id → frame, track, speed, error.
 
-### 5.8d Check against the real score (D66)
+### 5.8d Check against the real score (D68)
 - The owner enters how the sets really ended (up to 5, team A : team B). The counted score is never replaced by it:
   the difference per set and team says how many points are missing or too many, and the program lists places to look at.
   Stored in `settings` under `real_score:{event_id}` (`team_a_id`, `sets`), hidden from `GET /settings`, deleted with the
