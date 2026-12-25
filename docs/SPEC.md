@@ -44,7 +44,8 @@ All tables: `id TEXT PK (uuid4)`, `created_at`, `updated_at` unless stated. `own
 
 ```
 users          id, username UNIQUE, password_hash NULL, role ('admin'|'user'), created_at
-               -- v1: one row, username 'local', role 'admin', created by migration
+               -- v1: one row, username 'local', role 'admin', created by migration;
+               -- password_hash NULL = the app opens without a password (§5.16)
 teams          id, owner_id, name, color_primary (#RRGGBB), color_libero NULL, is_mine BOOL
 players        id, owner_id, team_id, number INT, UNIQUE(team_id, number)
 events         id, owner_id, kind ('match'|'training'), title, date (DATE), location NULL,
@@ -857,11 +858,29 @@ ordinary event otherwise and is deleted like one (its two teams stay until delet
   finds the old ones. The files are not part of backups.
 - A stats run reads the rallies again before it writes, so corrections made meanwhile stay.
 
+### 5.16 Password of the app (D69)
+- Optional, off by default: one password for the whole app, no user name, no second account. Set, changed and
+  removed in "Налаштування"; while it is set, every endpoint except `/health` and `/auth/*` answers 401
+  without a session, media, exports and `/ws/jobs` included.
+- Stored as an scrypt hash in `users.password_hash`, at least 6 characters. The session is a signed cookie
+  (HttpOnly, SameSite=Strict): until the browser closes, at most 12 hours, or 30 days with "Запам'ятати на цьому
+  комп'ютері". It is signed with the hash, so a changed password ends every other session.
+- After 5 wrong passwords in a row each further one costs a pause of 30 s, during which none is checked.
+- "Заблокувати" forgets the session of this browser and everything the page had loaded. The worker goes on.
+- Forgotten: `scripts/windows/reset-password.bat` or `python -m volleytrack.reset_password` removes it.
+- It protects the app, not the files: videos and database in `data/` are not encrypted. The server stays on
+  127.0.0.1.
+- Backups are made without the password, and restoring one keeps the present password.
+
 ## 6. API (FastAPI, prefix `/api`, JSON, all owner-scoped)
 
 ```
 GET    /health
 GET    /me                                   -> current user (v1: local)
+GET    /auth/status                          -> {password_set, signed_in}; open, like login and logout (§5.16)
+POST   /auth/login                           {password, remember}; 403 wrong, 429 paused
+POST   /auth/logout
+PUT    /auth/password                        {current, new}; new null removes it
 
 GET/POST          /teams
 GET/PATCH/DELETE  /teams/{id}
@@ -1087,7 +1106,13 @@ Jobs list: video, kind, preset, status, progress bar with stage text and ETA, ca
 ### 9.8 Налаштування
 Theme, text size (three steps, scales the whole page), default preset with a line on what it is good for, include unreliable segments, advanced thresholds (collapsed), storage usage per
 event with "Звільнити місце на диску" shortcuts, data folder path (read-only), app version.
+"Вхід за паролем" (§5.16): switch on, change, switch off.
 "Резервні копії" (§5.13): make, restore, download, add from file, delete.
+
+### 9.8a Вхід
+Instead of every page while the app is locked: password, "Запам'ятати на цьому комп'ютері", "Увійти", and how to
+remove a forgotten password. Afterwards the same page opens again. "Заблокувати" stands at the foot of the
+sidebar and in the phone header while a password is set.
 
 ### 9.9 Довідка (`/help`)
 - The guide: first match step by step, how to film, what there is after processing, how exact the numbers

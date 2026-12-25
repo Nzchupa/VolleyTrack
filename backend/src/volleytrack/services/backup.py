@@ -31,7 +31,7 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
 from volleytrack.core.storage import Storage
-from volleytrack.db.models import Job, Video, new_uuid
+from volleytrack.db.models import Job, User, Video, new_uuid
 from volleytrack.services.jobs import ACTIVE_STATUSES, EXPORT_KIND
 from volleytrack.services.video_export import output_key
 from volleytrack.services.videos import original_key, proxy_key
@@ -166,6 +166,11 @@ def _create(database: Path, storage: Storage, reason: str) -> dict:
                 # One plain file, without a write-ahead log beside it.
                 # DE: Eine einzelne Datei ohne Write-Ahead-Log daneben.
                 connection.execute("PRAGMA journal_mode=DELETE")
+                # The password protects this app, not a file that may be passed on.
+                # DE: Das Passwort schützt diese App, nicht eine Datei, die man weitergibt.
+                connection.execute("PRAGMA secure_delete=ON")
+                connection.execute("UPDATE users SET password_hash = NULL")
+                connection.commit()
                 counts = {
                     table: connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
                     for table in ("events", "videos", "teams")
@@ -237,6 +242,7 @@ def restore_backup(db: Session, storage: Storage, backup_id: str) -> dict | None
         return None
     _refuse_while(db, Job.status.in_(ACTIVE_STATUSES))
     database = _database_path(db)
+    passwords = dict(db.execute(select(User.username, User.password_hash)).tuples().all())
     # The request's own session must not hold the old state open.
     # DE: Die Session der Anfrage darf den alten Stand nicht offen halten.
     db.close()
@@ -244,7 +250,7 @@ def restore_backup(db: Session, storage: Storage, backup_id: str) -> dict | None
         with tempfile.TemporaryDirectory(prefix="tmp-", dir=storage.path_for(FOLDER)) as tmp:
             staged = Path(tmp)
             dirs = _unpack(path, staged, storage)
-            _fit_to_disk(staged / DATABASE, staged, storage)
+            _fit_to_disk(staged / DATABASE, staged, storage, passwords)
             saved = _create(database, storage, BEFORE_RESTORE)
             _copy_database(staged / DATABASE, database)
             for storage_dir in dirs:
@@ -308,8 +314,15 @@ def _update_database(path: Path) -> None:
         alembic.command.upgrade(config, "head")
 
 
-def _fit_to_disk(database: Path, staged: Path, storage: Storage) -> None:
+def _fit_to_disk(
+    database: Path, staged: Path, storage: Storage, passwords: dict[str, str | None]
+) -> None:
     """Make the old database agree with the media that is on the disk now.
+
+    The password stays the present one: going back must neither unlock the app nor bring
+    back a forgotten password.
+    DE: Das Passwort bleibt das jetzige: Zurückgehen darf die App weder entsperren noch ein
+    vergessenes Passwort zurückbringen.
 
     A video deleted since then comes back with its statistics, marked "media deleted".
     Interrupted work does not start by itself, except the preparation of a new video.
@@ -320,6 +333,8 @@ def _fit_to_disk(database: Path, staged: Path, storage: Storage) -> None:
     engine = create_engine(f"sqlite:///{database}")
     try:
         with Session(engine) as db:
+            for user in db.scalars(select(User)):
+                user.password_hash = passwords.get(user.username)
             videos = {video.id: video for video in db.scalars(select(Video))}
             for video in videos.values():
                 has_original = storage.exists(original_key(video))

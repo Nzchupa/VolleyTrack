@@ -29,6 +29,27 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   return response.json() as Promise<T>
 }
 
+export interface AuthStatus {
+  password_set: boolean
+  signed_in: boolean
+}
+
+export const authApi = {
+  status: () => request<AuthStatus>('/auth/status'),
+  login: (password: string, remember: boolean) =>
+    request<AuthStatus>('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ password, remember }),
+    }),
+  logout: () => request<void>('/auth/logout', { method: 'POST' }),
+  /** `next` null removes the password; `current` is needed once one is set. */
+  setPassword: (next: string | null, current: string | null) =>
+    request<AuthStatus>('/auth/password', {
+      method: 'PUT',
+      body: JSON.stringify({ new: next, current }),
+    }),
+}
+
 export interface Team {
   id: string
   name: string

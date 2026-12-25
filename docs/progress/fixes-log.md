@@ -1081,3 +1081,17 @@ a player: teammates and opponents are in the number too. Not in Excel, PDF or th
 
 **How to verify:** `./scripts/dev.sh`, open a processed match with numbers, "Гравці" → "Плюс-мінус". Open a player and
 compare a few lineups with the video. `cd backend && uv run pytest tests/unit/test_known_lineups.py tests/integration/test_oncourt.py`
+
+## Password of the app (D69) 2026-12-25
+
+- Optional, set in "Налаштування" → "Вхід за паролем"; without it nothing changes. SPEC §5.16, §9.8a.
+- No migration and no new package: `users.password_hash` existed since the first migration.
+- `tests/integration/test_auth.py` asks every endpoint of the API without a session and expects 401, so a new
+  endpoint that forgets `get_current_user` fails the test.
+- The unsaved-points question of "Розмітка поля" is also asked by "Заблокувати".
+
+**Limits.** Files on the disk are not encrypted. "Заблокувати" clears the cookie of this browser; a copy of the
+cookie taken before would work until it runs out or the password changes. `reset-password.bat` was not run on Windows,
+only the command behind it.
+
+**How to verify:** set a password, reload in a private window, sign in, lock. Then run `reset-password.bat`.

@@ -9,7 +9,7 @@ VolleyTrack is a web app that tracks volleyball players in **recorded** match/tr
 the tracks into statistics: heatmaps, distance and speed, zone occupancy, serve formations, rallies,
 and comparisons across matches.
 
-- v1 runs **locally on the owner's laptop** (WSL2 Ubuntu, RTX 4050), single user, no login.
+- v1 runs **locally on the owner's laptop** (WSL2 Ubuntu, RTX 4050), single user, optional app password (D69).
 - The code must already be **multi-user ready** (see §5) because v2 adds accounts for testers.
 - UI language: **Ukrainian** (German comes in v2). All UI strings go through i18n.
 - Players are identified **by team + jersey number only**. No personal names are stored anywhere.
@@ -109,7 +109,7 @@ All together: `./scripts/dev.sh` (starts api, worker, frontend; Ctrl+C stops all
    `local` user created by migration/seed. Never bypass it, even though there is one user.
 3. **No static file serving of user media.** Videos, frames and exports are served only through
    endpoints that check ownership. Video streaming supports HTTP Range.
-4. **Bind to 127.0.0.1 only** in v1. Never `0.0.0.0` (there is no auth yet).
+4. **Bind to 127.0.0.1 only** in v1. Never `0.0.0.0` (the optional password of D69 is not meant for a network).
 5. **`cv/` is pure.** It takes paths + parameters, returns/writes files. No imports from `api`, `db`,
    `services`, `worker`. This lets it run from the CLI, the worker, or Modal later.
 6. **Interfaces for future swaps**: `Detector`, `Processor`, `Storage`, `LLMProvider` (stub only in v1).

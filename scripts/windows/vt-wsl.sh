@@ -8,6 +8,7 @@
 #   vt-wsl.sh wait      block until API and frontend answer (max ~120 s)
 #   vt-wsl.sh status    exit 0 if API and worker run; a half-running app is stopped first
 #   vt-wsl.sh stop      stop all three services
+#   vt-wsl.sh reset-password   remove a forgotten password of the app
 
 # Non-interactive WSL shells don't read ~/.bashrc, so uv (~/.local/bin) and Node (nvm)
 # are not on PATH. Load them explicitly. nvm.sh breaks under `set -u`, so source it first.
@@ -185,5 +186,8 @@ case "${1:-}" in
   wait) cmd_wait ;;
   status) cmd_status ;;
   stop) cmd_stop ;;
-  *) echo "usage: $0 {setup|api|worker|frontend|wait|status|stop}" >&2; exit 2 ;;
+  reset-password)
+    cd "$REPO/backend" || exit 1
+    .venv/bin/python -m volleytrack.reset_password ;;
+  *) echo "usage: $0 {setup|api|worker|frontend|wait|status|stop|reset-password}" >&2; exit 2 ;;
 esac
