@@ -131,7 +131,10 @@ Windows (наприклад `C:\Users\<ти>\VolleyTrack\`) і зроби ярл
 `set "VT_DISTRO=..."` / `set "VT_REPO=..."` у скопійованих bat-файлах.
 
 Під капотом обидва файли викликають `scripts/windows/vt-wsl.sh`, його можна запускати
-й напряму в Ubuntu: `bash scripts/windows/vt-wsl.sh setup|api|worker|frontend|wait|stop`.
+й напряму в Ubuntu: `bash scripts/windows/vt-wsl.sh setup|api|worker|frontend|wait|stop|reset-password`.
+
+**Забув пароль програми** (якщо вмикав його в «Налаштуваннях»): двічі клацни
+`scripts/windows/reset-password.bat` у тій самій папці й натисни `Y`. Матчі й статистика залишаться.
 
 ## 7. Пресет «Економний» і замір швидкості
 

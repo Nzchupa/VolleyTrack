@@ -1067,3 +1067,17 @@ PRs 54–60 were joined on one branch and the joined code was read and tested. F
   "експорт") follow DESIGN §8.
 
 **Limits.** Drawn matches, short clips and the control set of serves only: no whole real match, no laptop, no GPU.
+
+## Password of the app (D69) 2026-12-25
+
+- Optional, set in "Налаштування" → "Вхід за паролем"; without it nothing changes. SPEC §5.16, §9.8a.
+- No migration and no new package: `users.password_hash` existed since the first migration.
+- `tests/integration/test_auth.py` asks every endpoint of the API without a session and expects 401, so a new
+  endpoint that forgets `get_current_user` fails the test.
+- The unsaved-points question of "Розмітка поля" is also asked by "Заблокувати".
+
+**Limits.** Files on the disk are not encrypted. "Заблокувати" clears the cookie of this browser; a copy of the
+cookie taken before would work until it runs out or the password changes. `reset-password.bat` was not run on Windows,
+only the command behind it.
+
+**How to verify:** set a password, reload in a private window, sign in, lock. Then run `reset-password.bat`.

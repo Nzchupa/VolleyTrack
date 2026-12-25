@@ -5,13 +5,15 @@ import {
   CircleHelp,
   GitCompare,
   ListTodo,
+  Lock,
   Settings,
   Users,
   type LucideIcon,
 } from 'lucide-react'
 
 import { ThemeToggle } from '@/app/theme'
-import { buttonVariants } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
+import { useAuthStatus, useLock } from '@/features/auth/useAuth'
 import { useJobWatch } from '@/features/jobs/useJobWatch'
 import { cn } from '@/lib/utils'
 
@@ -42,6 +44,29 @@ function HelpLink() {
       <CircleHelp size={18} strokeWidth={1.75} aria-hidden />
       {t('nav.help')}
     </NavLink>
+  )
+}
+
+/** Only there once a password is set in the settings. */
+function LockButton({ compact = false }: { compact?: boolean }) {
+  const { t } = useTranslation()
+  const lock = useLock()
+  if (!useAuthStatus().data?.password_set) {
+    return null
+  }
+  return (
+    <Button
+      variant="ghost"
+      size={compact ? 'icon' : 'sm'}
+      disabled={lock.isPending}
+      data-leaves
+      onClick={() => lock.mutate()}
+      title={compact ? t('auth.lock') : undefined}
+      aria-label={compact ? t('auth.lock') : undefined}
+    >
+      <Lock size={18} strokeWidth={1.75} aria-hidden />
+      {!compact && t('auth.lock')}
+    </Button>
   )
 }
 
@@ -84,6 +109,7 @@ export function Layout() {
           ))}
         </nav>
         <div className="flex flex-col items-start gap-1 border-t border-border pt-2">
+          <LockButton />
           <HelpLink />
           <ThemeToggle side="top" />
         </div>
@@ -95,6 +121,7 @@ export function Layout() {
         <header className="flex flex-wrap items-center justify-between border-b border-border px-4 py-3 lg:hidden">
           <span className="font-display text-xl font-bold">{t('app.name')}</span>
           <div className="flex items-center gap-1">
+            <LockButton compact />
             <HelpLink />
             <ThemeToggle />
           </div>

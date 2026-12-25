@@ -3,7 +3,7 @@
 VolleyTrack turns recorded volleyball match/training videos into player and team statistics:
 heatmaps, distance and speed, zone occupancy, serve formations, rallies, and cross-match comparisons.
 
-v1 runs **locally on the owner's laptop** (WSL2 Ubuntu, NVIDIA RTX 4050), single user, no login.
+v1 runs **locally on the owner's laptop** (WSL2 Ubuntu, NVIDIA RTX 4050), single user, with an optional app password.
 Players are identified by **team + jersey number only** — no personal names are stored.
 
 The codebase is already **multi-user ready** (owner-scoped everywhere) because v2 adds accounts.
@@ -48,6 +48,7 @@ uv run python ../scripts/check-gpu.py
 On Windows the whole app (API, worker, frontend) starts with a double click on
 [`scripts/windows/start.bat`](scripts/windows/start.bat) and stops with `stop.bat`;
 see [`docs/SETUP.md`](docs/SETUP.md) §6 for the desktop shortcut.
+A forgotten app password (optional, set in the settings) is removed by `reset-password.bat`.
 
 Checks:
 

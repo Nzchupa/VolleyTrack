@@ -185,3 +185,25 @@ def test_only_the_last_copies_before_a_restore_are_kept(empty_app: App) -> None:
         app.call("DELETE", f"/backups/{item['id']}")
     assert app.get("/backups") == []
     app.call("POST", f"/backups/{backup['id']}/restore", status=404)
+
+
+def test_the_password_is_not_part_of_a_backup(empty_app: App) -> None:
+    """Going back neither unlocks the app nor brings back an old, forgotten password.
+
+    DE: Zurückgehen entsperrt die App nicht und bringt kein altes, vergessenes Passwort zurück.
+    """
+    app = empty_app
+    first, second = "перший-пароль", "другий-пароль"
+    without = app.post("/backups")
+    app.put("/auth/password", new=first)
+    with_first = app.post("/backups")
+    path = app.data_dir / "backups" / f"{with_first['id']}.zip"
+    with zipfile.ZipFile(path) as archive:
+        assert b"scrypt$" not in archive.read("app.db")
+
+    app.put("/auth/password", new=second, current=first)
+    for backup in (without, with_first):
+        app.post(f"/backups/{backup['id']}/restore")
+        assert app.get("/auth/status") == {"password_set": True, "signed_in": True}
+        app.call("POST", "/auth/login", json={"password": first}, status=403)
+        app.post("/auth/login", password=second)

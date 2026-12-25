@@ -8,6 +8,7 @@ import { TEXT_SIZES, useTextSize } from '@/app/textSize'
 import { Chips } from '@/components/ui/chips'
 import { Label } from '@/components/ui/label'
 import { Select } from '@/components/ui/select'
+import { PasswordPanel } from '@/features/auth/PasswordPanel'
 import { BackupsPanel } from '@/features/backups/BackupsPanel'
 import { settingsApi, storageApi } from '@/lib/api'
 import { formatBytes } from '@/lib/format'
@@ -80,6 +81,8 @@ export default function SettingsPage() {
           )}
         </div>
       </div>
+
+      <PasswordPanel />
 
       <BackupsPanel />
 
