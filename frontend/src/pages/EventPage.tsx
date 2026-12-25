@@ -68,7 +68,7 @@ export default function EventPage() {
   }
   const openVideo = (videoId: string, time = 0) =>
     changeParams({ tab: 'videos', video: videoId, t: time.toFixed(1) })
-  const showPlayer = (player: string) => changeParams({ tab: 'players', player })
+  const showPlayer = (player: string) => changeParams({ tab: 'players', player, people: null })
   const [editOpen, setEditOpen] = useState(false)
   const openVideos = () => setTab('videos')
 
@@ -196,9 +196,12 @@ export default function EventPage() {
           eventId={eventId!}
           part={params.get('part') ?? ''}
           onPartChange={(part) => changeParams({ part: part || null })}
+          view={params.get('people') ?? ''}
+          onViewChange={(people) => changeParams({ people: people || null })}
           playerKey={params.get('player')}
           onPlayerChange={(player) => changeParams({ player })}
           onOpenVideos={openVideos}
+          onOpenRallies={() => setTab('rallies')}
           onWatch={openVideo}
         />
       )}
@@ -228,7 +231,9 @@ export default function EventPage() {
           part={params.get('part') ?? ''}
           onPartChange={(part) => changeParams({ part: part || null })}
           onReview={() => changeParams({ review: '1' })}
-          onShowPlayers={(rallyId) => changeParams({ tab: 'players', part: `rally:${rallyId}` })}
+          onShowPlayers={(rallyId) => 
+            changeParams({ tab: 'players', part: `rally:${rallyId}`, people: null })
+          }
         />
       )}
 

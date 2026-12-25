@@ -1067,3 +1067,17 @@ PRs 54–60 were joined on one branch and the joined code was read and tested. F
   "експорт") follow DESIGN §8.
 
 **Limits.** Drawn matches, short clips and the control set of serves only: no whole real match, no laptop, no GPU.
+
+## Plus-minus of players and combinations (D67) 2026-12-25
+
+- "Гравці" → "Плюс-мінус": rallies won and lost with and without every player, best pairs, trios and sixes, for the
+  match or a set. Every number opens its rallies with their lineups. SPEC §5.9i. No migration, no new package.
+- It rests on jersey numbers and point winners. The page says in how many rallies all six are known and how many have
+  no winner; both improve by correcting numbers and points, without processing again.
+
+**Limits.** Checked on invented matches and the drawn demo only, not on a real match: how often all six are known there is
+not measured. The limits (25 % of a rally, gaps of 2 rallies, 10 rallies) were chosen, not tuned. One match says little about
+a player: teammates and opponents are in the number too. Not in Excel, PDF or the player's profile.
+
+**How to verify:** `./scripts/dev.sh`, open a processed match with numbers, "Гравці" → "Плюс-мінус". Open a player and
+compare a few lineups with the video. `cd backend && uv run pytest tests/unit/test_known_lineups.py tests/integration/test_oncourt.py`

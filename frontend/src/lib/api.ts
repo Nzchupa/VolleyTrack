@@ -887,6 +887,27 @@ export const shotsApi = {
     request<EventShots>(`/events/${eventId}/shots${scopeQuery(scope, '?')}`),
 }
 
+/** A rally with the known players of both teams, by team id. */
+export interface CourtRally {
+  id: string
+  video_id: string
+  t_s: number
+  set_no: number
+  points_after: [number, number]
+  point_team_id: string | null
+  /** Nobody won it, by the owner's word. */
+  replayed: boolean
+  /** `full`: all six are known, so everybody else was off the court. */
+  lineups: Record<string, { numbers: number[]; full: boolean }>
+}
+
+export const onCourtApi = {
+  event: (eventId: string) =>
+    request<{ event_id: string; teams: (string | null)[]; rallies: CourtRally[] }>(
+      `/events/${eventId}/on-court`,
+    ),
+}
+
 /** One estimate and where in the videos it was made; the error is one standard deviation. */
 export interface MeasuredMoment {
   video_id: string

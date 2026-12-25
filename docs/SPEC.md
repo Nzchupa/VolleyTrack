@@ -736,6 +736,19 @@ Worked out from the shots of §5.9d and the score of §5.8a on every read; nothi
 - Zones of attacks and serves are those of the other team, zones of receptions the team's own. Shown with how
   many of the touches nobody has checked.
 
+### 5.9i Plus-minus and combinations (D67)
+- `/events/{id}/on-court` returns every rally with its winner and the known players of both teams (`numbers`,
+  `full`), worked out on read (`services/oncourt.py`). Two teams are needed.
+- **On the court** in a rally: a player with a number seen between the sidelines (± 0.5 m) in at least 25 % of the
+  rally's frames, or tagged by the owner in it. A player missing for at most 2 rallies inside a set, seen
+  before and after, is added when there is room for everybody it could be.
+- `full` = exactly six are known. More than six at once means a wrong number: the six seen longest count, not `full`.
+- **Plus-minus** = rallies won − lost by the team with the player on the court; rallies without a winner do not
+  count. **Without the player**: only rallies with a `full` lineup, as otherwise he may just not have been seen.
+  Difference = share won with − without, in percentage points. Shares of fewer than 10 rallies are muted.
+- **Combinations** of 2, 3 or all 6: at least 10 rallies together, largest share won first. For 2 and 3 the others
+  must also have played at least 10 rallies without each member; otherwise a pair only repeats its partner.
+
 ### 5.10 Comparison
 For players of the team with `is_mine = true`, across selected events: `distance_per_min`,
 `max_speed_mps`, `sprints per rally`, zone distribution. Shown as charts (§9.6).
@@ -865,6 +878,7 @@ GET               /events/{id}/highlights    rated rallies with reasons, all act
 GET               /teams/{id}/numbers/{n}/profile   one player over all events (§5.10a)
 GET               /teams/{id}/scout                shots, receptions and points of a team per event (§5.9h)
 GET               /events/{id}/shots         ?set_no=&rally_id=  shots and rated receptions with their places (§5.9d)
+GET               /events/{id}/on-court      every rally with its winner and the known players (§5.9i)
 GET               /events/{id}/actions       ?set_no=&rally_id=  actions per player (§5.9a), `auto` = found ones
 GET               /events/{id}/review        doubtful rallies with reasons, number of reviewed ones (§5.9g)
 GET               /events/{id}/export.xlsx
@@ -1013,6 +1027,8 @@ Tabs:
   from 1024 px, under the row below that. Best jump (cm) and fastest serve (km/h) are columns when there is
   any; the card shows the best of each with its error, always marked "оцінка", and a click on one of the best three plays
   the moment.
+  **Плюс-мінус** (second view, §5.9i): players with and without them on the court, below it the best combinations
+  of two, three or six, for the event or a set. A row opens its rallies with the lineup of each; a click plays it.
 - **Дії** — the same table with the tagged actions per player (§5.9a); a player opens their card. Two more
   views (§5.9d): **Карта атак і подач**, lines on the court by team, player and result with the share per
   zone, and **Якість прийому**, where the ball got to, with a table per player. **Ефективність атаки** and

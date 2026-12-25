@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next'
 import { Label } from '@/components/ui/label'
 import { Select } from '@/components/ui/select'
 import { teamsApi, type EventScore, type RotationRow } from '@/lib/api'
+import { formatSigned } from '@/lib/format'
 
 // As the team sees the court: front row 4-3-2, back row 5-6-1.
 // DE: Wie das Team das Feld sieht: vorne 4-3-2, hinten 5-6-1.
@@ -133,7 +134,7 @@ export function RotationTable({ score }: { score: EventScore }) {
                 <td className="p-2 tabular-nums" data-label={t('rotations.won')}>{row.won}</td>
                 <td className="p-2 tabular-nums" data-label={t('rotations.lost')}>{row.lost}</td>
                 <td className="p-2 font-semibold tabular-nums" data-label={t('rotations.balance')}>
-                  {played ? (balance > 0 ? `+${balance}` : balance < 0 ? `−${-balance}` : '0') : '—'}
+                  {played ? formatSigned(balance) : '—'}
                 </td>
                 <td className="p-2 tabular-nums" data-label={t('rotations.serve')}>
                   {row.serve_won}:{row.serve_lost}

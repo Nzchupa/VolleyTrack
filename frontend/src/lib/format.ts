@@ -24,6 +24,12 @@ export function formatNumber(value: number, digits = 0): string {
   }).format(value)
 }
 
+/** A whole number with its sign: +5, −3, 0. */
+export function formatSigned(value: number): string {
+  const size = formatNumber(Math.abs(value))
+  return size === '0' ? size : `${value > 0 ? '+' : '−'}${size}`
+}
+
 /** An ISO day (2026-12-12) as 12.12.2026. */
 export function formatDate(iso: string): string {
   return clockDate.format(new Date(`${iso}T00:00:00Z`))
