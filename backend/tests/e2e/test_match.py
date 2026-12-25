@@ -427,6 +427,51 @@ def test_attack_map_and_reception_quality(match: App, footage: Footage) -> None:
     assert sorted(seen) == sorted(s["id"] for s in found["shots"])
 
 
+def test_holes_in_the_defence(match: App, footage: Footage) -> None:
+    """Where the ball came down and how far the closest player was, against the drawing.
+
+    DE: Wo der Ball aufkam und wie weit der nächste Spieler weg war, verglichen mit der Zeichnung.
+    """
+    found = match.get(f"/events/{match.ids['event']}/defence")
+    videos = [match.ids["video1"], match.ids["video2"]]
+    drawn = []
+    for video, half in zip(videos, footage.truth, strict=True):
+        for rally in half.rallies:
+            x, y = rally.landing_m
+            if not (0 <= x <= 9 and 0 <= y <= 18):
+                continue
+            loser = "B" if rally.winner == "A" else "A"
+            away = min(
+                np.hypot(*(path[rally.landing_frame] - (x, y)))
+                for (team, _), path in half.paths.items()
+                if team == loser
+            )
+            at = (x, y) if y < 9 else (9 - x, 18 - y)
+            drawn.append((video, rally.landing_frame / sm.FPS, match.ids[loser], at, away))
+    assert len(drawn) >= 4
+    good = 0
+    for video, t_s, team_id, at, away in drawn:
+        fall = next(
+            (
+                f for f in found["falls"]
+                if f["video_id"] == video and abs(f["t_s"] - t_s) < 0.5 and f["team_id"] == team_id
+            ),
+            None,
+        )  # fmt: skip
+        if fall is None:
+            continue
+        assert np.hypot(fall["at"]["x_m"] - at[0], fall["at"]["y_m"] - at[1]) < 1.0
+        # A drawn figure at the net may pass for a block, but nobody dug these balls.
+        # DE: Eine Figur am Netz kann als Block gelten, abgewehrt hat diese Bälle niemand.
+        assert fall["how"] in ("untouched", "block")
+        assert len(fall["players"]) >= 5
+        assert fall["players"][0]["away_m"] == pytest.approx(away, abs=1.0)
+        good += 1
+    assert good >= 0.8 * len(drawn)
+    assert len(found["falls"]) <= len(drawn)
+    assert found["held"]
+
+
 def test_power_cut_during_detection(match: App, monkeypatch) -> None:
     video = match.ids["video1"]
     before = match.get(f"/videos/{video}/tracks")

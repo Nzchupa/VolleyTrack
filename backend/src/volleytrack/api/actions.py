@@ -17,6 +17,7 @@ from volleytrack.core.storage import Storage, get_storage
 from volleytrack.db.models import ActionTag, User
 from volleytrack.db.session import get_db
 from volleytrack.services import actions as actions_service
+from volleytrack.services import defence as defence_service
 from volleytrack.services import shots as shots_service
 
 router = APIRouter(tags=["actions"])
@@ -107,6 +108,27 @@ def event_shots(
     DE: Wohin Aufschläge und Angriffe gingen und wie gut die Annahmen waren.
     """
     data = shots_service.event_shots(db, user, event_id, storage, set_no=set_no, rally_id=rally_id)
+    if data is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "event not found")
+    return data
+
+
+@router.get("/events/{event_id}/defence")
+def event_defence(
+    event_id: str,
+    db: Db,
+    user: CurrentUser,
+    storage: StorageDep,
+    set_no: int | None = None,
+    rally_id: str | None = None,
+):
+    """Where the ball came down on each team's half, who stood there, and what was held.
+
+    DE: Wo der Ball auf der Hälfte jedes Teams aufkam, wer dort stand und was gehalten wurde.
+    """
+    data = defence_service.event_defence(
+        db, user, event_id, storage, set_no=set_no, rally_id=rally_id
+    )
     if data is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "event not found")
     return data

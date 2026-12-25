@@ -15,6 +15,7 @@ export const DERIVED_FROM_RALLIES = [
   'actions',
   'event-actions',
   'event-shots',
+  'event-defence',
   'highlights',
   'review',
 ]

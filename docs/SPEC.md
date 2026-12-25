@@ -736,6 +736,22 @@ Worked out from the shots of §5.9d and the score of §5.8a on every read; nothi
 - Zones of attacks and serves are those of the other team, zones of receptions the team's own. Shown with how
   many of the touches nobody has checked.
 
+### 5.9i Holes in the defence (D66)
+Worked out on read (`services/defence.py`) from the merged actions, the `ending` of `touches.json` and
+`positions.parquet`. Places are turned so that the team plays upwards. Every ball from the other team counts
+at most once:
+- **Fall:** the rally ended with the ball down in the court on the half of the team that lost it. `untouched` =
+  the last touch was the other team's; `block` = the team's own block; `touched` = the team had it and could
+  not keep it. Not a fall: its own failed attack, a ball that went out off a touch, a landing that contradicts
+  the point winner, a replayed rally.
+- **Held:** a reception or dig after which the team sent the ball back or won the point; at the place of that touch.
+- **Closest player:** of the players of that team seen within 0.2 s of the landing, by the distance on the
+  floor. Up to 2 m is "near", further is "far". Nobody seen → nobody is named. An untouched ball with the closest
+  player "far" fell into an **empty place**.
+- **Squares:** the half in 3 × 3 squares of 3 m, each with falls and all balls that came there. The weakest one is
+  named from 3 falls on, unless two share the first rank.
+- A landing that was not seen itself (`seen = false`) is drawn faint, marked as approximate and counted below the map.
+
 ### 5.10 Comparison
 For players of the team with `is_mine = true`, across selected events: `distance_per_min`,
 `max_speed_mps`, `sprints per rally`, zone distribution. Shown as charts (§9.6).
@@ -865,6 +881,7 @@ GET               /events/{id}/highlights    rated rallies with reasons, all act
 GET               /teams/{id}/numbers/{n}/profile   one player over all events (§5.10a)
 GET               /teams/{id}/scout                shots, receptions and points of a team per event (§5.9h)
 GET               /events/{id}/shots         ?set_no=&rally_id=  shots and rated receptions with their places (§5.9d)
+GET               /events/{id}/defence       ?set_no=&rally_id=  balls that fell, with the team around, and held ones (§5.9i)
 GET               /events/{id}/actions       ?set_no=&rally_id=  actions per player (§5.9a), `auto` = found ones
 GET               /events/{id}/review        doubtful rallies with reasons, number of reviewed ones (§5.9g)
 GET               /events/{id}/export.xlsx
@@ -1016,7 +1033,9 @@ Tabs:
 - **Дії** — the same table with the tagged actions per player (§5.9a); a player opens their card. Two more
   views (§5.9d): **Карта атак і подач**, lines on the court by team, player and result with the share per
   zone, and **Якість прийому**, where the ball got to, with a table per player. **Ефективність атаки** and
-  **Пас і атака** are tables (§5.9e); a pair opens its attacks. A button leads to the opponent (§9.5a). A line or a row in the list
+  **Пас і атака** are tables (§5.9e); a pair opens its attacks. **Дірки в захисті** (§5.9i): map of the own
+  half with the balls that fell, by team, player and serve or play; choosing one shows where the team stood, a
+  second button plays it; below, a table per player. A button leads to the opponent (§9.5a). A line or a row in the list
   beside the map plays the moment. Dashed = found by the program and unsure.
 - Set buttons above "Огляд", "Гравці", "Дії" and "Розіграші" keep their choice between the tabs; "Гравці"
   and "Дії" can also show one rally.
