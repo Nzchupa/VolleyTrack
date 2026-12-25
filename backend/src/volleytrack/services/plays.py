@@ -19,7 +19,7 @@ from pathlib import Path
 
 import numpy as np
 
-from volleytrack.core.storage import Storage
+from volleytrack.core.storage import Storage, write_text_atomic
 from volleytrack.cv.geometry import NET_Y_M, Court
 from volleytrack.cv.reuse import Kept, key_of
 from volleytrack.cv.rules import Person
@@ -35,6 +35,8 @@ from volleytrack.cv.touches import (
 from volleytrack.db.models import Video
 
 TOUCHES_FILE = "touches.json"
+# Places where a rally may have been missed (DE: mögliche übersehene Ballwechsel).
+MISSED_FILE = "missed.json"
 
 # The ball is looked at from the toss until it lies on the floor, but never into the next rally.
 # DE: Der Ball wird vom Aufwurf bis zum Boden betrachtet, nie bis in den nächsten Ballwechsel.
@@ -289,3 +291,33 @@ def load(storage: Storage, video: Video) -> dict[str, dict]:
     """Plays per rally id from the last stats run (DE: Aktionen je Ballwechsel-ID)."""
     file = path(storage, video)
     return json.loads(file.read_text()) if file.exists() else {}
+
+
+def save_missed(
+    storage: Storage, video: Video, found: Sequence, plays: dict[str, dict], fps: float
+) -> None:
+    """Keep possible missed rallies; with a serve in the flight the bounds follow the ball.
+
+    DE: Mögliche übersehene Ballwechsel sichern; mit Aufschlag folgen die Grenzen dem Ball.
+    """
+    out = []
+    for rally in found:
+        play = plays.get(rally.id)
+        server = serving_team(play)
+        start, end = rally.frame_start, rally.frame_end
+        if server is not None:
+            ending = play.get("ending") or {}
+            start = max(0, play["touches"][0]["frame"] - round(fps))
+            last = max(play["touches"][-1]["frame"] + round(fps), ending.get("frame", 0))
+            end = last + round(0.5 * fps)
+        out.append({"frame_start": start, "frame_end": end, "serving_team_id": server})
+    write_text_atomic(storage.path_for(f"{video.storage_dir}/{MISSED_FILE}"), json.dumps(out))
+
+
+def load_missed(storage: Storage, video: Video) -> list[dict]:
+    """Possible missed rallies; empty before the next stats run of an older video.
+
+    DE: Mögliche übersehene Ballwechsel; leer, bis ein älteres Video neu berechnet wurde.
+    """
+    file = storage.path_for(f"{video.storage_dir}/{MISSED_FILE}")
+    return json.loads(file.read_text()) if file.exists() else []

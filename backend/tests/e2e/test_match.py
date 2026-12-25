@@ -18,10 +18,12 @@ from app_driver import App, Footage
 from openpyxl import load_workbook
 from sqlalchemy import delete, func, select
 
+from volleytrack.core.storage import LocalStorage
 from volleytrack.cv import ball as ball_cv
 from volleytrack.cv import drawn_match as sm
 from volleytrack.db import session as db_session_module
 from volleytrack.db.models import Base, Calibration, Job, User, Video
+from volleytrack.services import jobs as jobs_service
 from volleytrack.services import track_edits as track_edits_service
 from volleytrack.worker import processor as processor_module
 
@@ -696,3 +698,38 @@ def test_whole_match_from_one_calibration(empty_app: App, footage: Footage) -> N
     assert [v["status"] for v in app.get(f"/events/{event}/videos")] == ["processed"] * 2
     for video, truth in zip(videos, footage.truth, strict=True):
         assert len(app.get(f"/videos/{video}/rallies")) == len(truth.rallies)
+
+
+def test_lost_rally_is_found_by_the_real_score(match: App, footage: Footage, monkeypatch) -> None:
+    """The search misses the last rally of file 1; the entered score and the ball give it back.
+
+    DE: Die Suche übersieht den letzten Ballwechsel von Datei 1; Spielstand und Ball bringen
+    ihn zurück.
+    """
+    real = footage.truth[0].rallies[-1]
+    search = processor_module.detect_rallies
+    monkeypatch.setattr(processor_module, "detect_rallies", lambda *a, **kw: search(*a, **kw)[:-1])
+    factory = db_session_module.get_session_factory()
+    with factory() as db:
+        video = db.get(Video, match.ids["video1"])
+        jobs_service.add_stats_job(db, LocalStorage(match.data_dir), video)
+        db.commit()
+    match.work()
+    assert (
+        len(match.get(f"/videos/{match.ids['video1']}/rallies"))
+        == len(footage.truth[0].rallies) - 1
+    )
+
+    url = f"/events/{match.ids['event']}/score-check"
+    [first, second] = match.put(url, sets=[[2, 1], [1, 1]])["sets"]
+    assert (sum(first["missing"]), second["missing"]) == (1, [0, 0])
+    place = first["places"][0]
+    assert place["video_id"] == match.ids["video1"] and "serve_seen" in place["reasons"]
+    found = place["found"]
+    assert found["frame_start"] <= real.serve_frame <= real.landing_frame <= found["frame_end"]
+    match.post(
+        f"/videos/{match.ids['video1']}/rallies", **found, point_team_id=match.ids[real.winner]
+    )
+    match.work()
+    checked = match.get(url)["sets"]
+    assert [s["missing"] + s["surplus"] for s in checked] == [[0, 0, 0, 0]] * 2

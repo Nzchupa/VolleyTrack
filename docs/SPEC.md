@@ -105,6 +105,7 @@ data/
    ├─ ball_track.parquet                      derived: one ball per frame, smoothed
    ├─ ball_hints.json                         derived: per rally id, ball hint (§5.8)
    ├─ touches.json                            derived: per rally id, touches, ending, winner (§5.8b)
+   ├─ missed.json                             derived: possible missed rallies (§5.8d)
    ├─ jumps.json                              derived: jumps with height (§5.7b)
    ├─ serves.json                             derived: per rally id, speed of the serve (§5.8c)
    ├─ tracks_raw.parquet                      tracker output, immutable
@@ -611,6 +612,28 @@ Runs in the stats step when the video has a calibration, a ball track and people
   A missing value is better than a wrong one.
 - Written by the stats step to `serves.json`: rally id → frame, track, speed, error.
 
+### 5.8d Check against the real score (D66)
+- The owner enters how the sets really ended (up to 5, team A : team B). The counted score is never replaced by it:
+  the difference per set and team says how many points are missing or too many, and the program lists places to look at.
+  Stored in `settings` under `real_score:{event_id}` (`team_a_id`, `sets`), hidden from `GET /settings`, deleted with the
+  event, turned round when teams A and B are swapped.
+- **Set borders.** One lost point moves every set border the rules give, so the rallies are first shared out among the
+  entered sets: points that fit, long breaks, a new file; `set_start` and lineup marks of the owner stay. Borders that
+  differ from the counted score are offered as one button (writes `set_start`).
+- **Places for a missing point:** a rally without a winner; a pause of at least 1.5 times the usual one (median of the
+  pauses up to 60 s, 20 s while fewer than 5 are known); a point whose team does not serve next; the end of a set whose
+  last point went to the loser; the start and end of a set, and where the match changes files; a very long rally
+  (maybe two in one). **For a point too many:** unsure winners of that team; very short rallies, without touches or
+  right beside another one.
+- Every place has a chance (`high` ≥ 0.7, `medium` ≥ 0.4) from fixed weights: first guesses, not measured on a whole
+  match. The screen shows about two places per missing point, likeliest first, the rest on request.
+- **`missed.json`** (stats step, `cv/missed.py`): the long pauses, and up to 60 s before the first and after the last
+  rally of a file, are searched again with a lower bar (0.9 m/s for 0.5 s, from 1 s length) and for a seen ball. What is
+  found goes through §5.8b; a serve in the flight makes the place likely and gives its borders. It is only a hint and
+  never becomes a rally by itself. Not for trainings. A video processed before has no such file until its next `stats` run.
+- Answers use what exists: a missed rally is added by hand with its winner, others are answered as in §5.9g. Skipped
+  places are forgotten when the screen is closed.
+
 ### 5.9 Statistics (definitions — use exactly these)
 All per final Player (team + number) and also per unassigned track. One sample per player and frame,
 also when several of their tracks overlap; max speed and sprints within unbroken stretches only.
@@ -867,6 +890,8 @@ GET               /teams/{id}/scout                shots, receptions and points 
 GET               /events/{id}/shots         ?set_no=&rally_id=  shots and rated receptions with their places (§5.9d)
 GET               /events/{id}/actions       ?set_no=&rally_id=  actions per player (§5.9a), `auto` = found ones
 GET               /events/{id}/review        doubtful rallies with reasons, number of reviewed ones (§5.9g)
+GET/PUT           /events/{id}/score-check   real score {sets: [[a, b]]}, differences, places (§5.8d)
+POST              /events/{id}/score-check/set-starts   move the set borders to the ones found
 GET               /events/{id}/export.xlsx
 GET               /events/{id}/report.pdf    (§5.11a)
 POST              /demo                      the demo event, made on the first call (§5.14)
@@ -1027,7 +1052,8 @@ Tabs:
   doubtful rallies only (§5.9g), one after the other: the rally plays, stops at its end, and one click on a
   team (keys Q, W) saves the point and starts the next. "Усе правильно" (Enter) also confirms the actions
   listed below, which can be corrected first as under the video. Also: nobody's point, not a rally, skip
-  (S), replay (R), take back the last answer.
+  (S), replay (R), take back the last answer. **Звірити рахунок** takes the real score of the sets, shows the difference
+  and plays the places where a point may be lost (§5.8d): add the missed rally there or correct its winner.
 - **Нарізка** — "Найкращі розіграші" (opens first), "Дії гравця" or "Вибрати самому" (rallies and notes):
   a list with checkboxes, look of the video, "Зібрати відео", finished videos to download (§5.12a, 5.12b).
   The player's card in "Гравці" leads to the clips of that player.

@@ -22,6 +22,7 @@ from volleytrack.api import (
     processing,
     rallies,
     review,
+    score_check,
     settings,
     stats,
     teams,
@@ -42,6 +43,7 @@ api_router.include_router(exports.router)
 api_router.include_router(analysis.router)
 api_router.include_router(rallies.router)
 api_router.include_router(review.router)
+api_router.include_router(score_check.router)
 api_router.include_router(track_edits.router)
 api_router.include_router(lineups.router)
 api_router.include_router(anchors.router)

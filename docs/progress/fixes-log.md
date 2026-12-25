@@ -1067,3 +1067,19 @@ PRs 54–60 were joined on one branch and the joined code was read and tested. F
   "експорт") follow DESIGN §8.
 
 **Limits.** Drawn matches, short clips and the control set of serves only: no whole real match, no laptop, no GPU.
+
+## Lost points found by the real score (D66) 2026-12-25
+
+- "Розіграші" → "Звірити рахунок": enter how the sets ended, the program shows what is missing and where to look first.
+  SPEC §5.8d. No migration, no new package.
+- `services/score_check.py`, `cv/missed.py`, `GET/PUT /events/{id}/score-check`, `POST …/set-starts`.
+- **Checked:** made-up sets with 4 rallies removed from 44 (20 sets): every removed rally lies in one of the first 8 places.
+  Their pauses are regular (14–22 s), so this shows that the logic works, not how good it is on a real match. Drawn
+  match through the whole pipeline: a rally hidden from the search is found by its serve, added, and the score agrees.
+- **Not measured:** a real match (which places are shown, how often a warm-up ball looks like a serve), the time the extra
+  search takes on the laptop.
+
+### How to verify
+- `./scripts/dev.sh`, open a processed match, "Розіграші" → "Звірити рахунок", enter the real score.
+- An older video shows the pauses at once; serves seen in pauses appear after its next recomputation (any added rally).
+- `uv run pytest tests/unit/test_score_check.py tests/unit/test_missed.py tests/integration/test_lost_points.py`

@@ -60,7 +60,14 @@ def ball_hints(db: Session, user: User, storage: Storage, video_id: str) -> dict
 
 
 def create_rally(
-    db: Session, user: User, storage: Storage, *, video_id: str, frame_start: int, frame_end: int
+    db: Session,
+    user: User,
+    storage: Storage,
+    *,
+    video_id: str,
+    frame_start: int,
+    frame_end: int,
+    point_team_id: str | None = None,
 ) -> Rally | None:
     """Add a rally the program missed; what happened in it is worked out in the background.
 
@@ -72,6 +79,9 @@ def create_rally(
     if frame_end <= frame_start:
         raise ValueError("frame_end must be after frame_start")
     rally = Rally(video_id=video_id, frame_start=frame_start, frame_end=frame_end, source="manual")
+    if point_team_id is not None:
+        check_event_team(db, rally, point_team_id)
+        rally.point_team_id, rally.point_source = point_team_id, "manual"
     db.add(rally)
     jobs_service.add_stats_job(db, storage, video)
     db.commit()
