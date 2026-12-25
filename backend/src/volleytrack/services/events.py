@@ -14,6 +14,7 @@ from volleytrack.db.models import Event, User
 from volleytrack.db.repositories import events as events_repo
 from volleytrack.db.repositories import teams as teams_repo
 from volleytrack.db.repositories import videos as videos_repo
+from volleytrack.services import score_check
 from volleytrack.services import videos as videos_service
 
 
@@ -65,6 +66,7 @@ def delete_event(db: Session, user: User, storage: Storage, event_id: str) -> bo
         return False
     for video in videos_repo.list_videos(db, user.id, event_id):
         videos_service.remove_video(db, storage, video)
+    score_check.forget(db, user, event_id)
     db.delete(event)
     db.commit()
     return True

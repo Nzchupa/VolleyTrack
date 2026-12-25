@@ -27,6 +27,8 @@ StorageDep = Annotated[Storage, Depends(get_storage)]
 class RallyCreate(BaseModel):
     frame_start: int = Field(ge=0)
     frame_end: int
+    # Who won it, if known already (DE: wer ihn gewann, falls schon bekannt).
+    point_team_id: str | None = None
 
 
 class RallyUpdate(BaseModel):
@@ -77,6 +79,7 @@ def create_rally(
             video_id=video_id,
             frame_start=payload.frame_start,
             frame_end=payload.frame_end,
+            point_team_id=payload.point_team_id,
         )
     except ValueError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc

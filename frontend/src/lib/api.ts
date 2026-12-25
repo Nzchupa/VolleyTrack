@@ -725,10 +725,10 @@ export const heatmapApi = {
 
 export const ralliesApi = {
   list: (videoId: string) => request<Rally[]>(`/videos/${videoId}/rallies`),
-  create: (videoId: string, frame_start: number, frame_end: number) =>
+  create: (videoId: string, frame_start: number, frame_end: number, point_team_id?: string) =>
     request<Rally>(`/videos/${videoId}/rallies`, {
       method: 'POST',
-      body: JSON.stringify({ frame_start, frame_end }),
+      body: JSON.stringify({ frame_start, frame_end, point_team_id }),
     }),
   update: (rallyId: string, data: RallyUpdate) =>
     request<Rally>(`/rallies/${rallyId}`, { method: 'PATCH', body: JSON.stringify(data) }),
@@ -775,6 +775,61 @@ export const reviewApi = {
     request<unknown>(`/rallies/${rallyId}/review`, { method: 'PUT', body: JSON.stringify(data) }),
   takeBack: (rallyId: string) =>
     request<void>(`/rallies/${rallyId}/review`, { method: 'DELETE' }),
+}
+
+/** A place where a point may have been lost or counted wrongly (SPEC §5.8d). */
+export interface ScorePlace {
+  id: string
+  /** 'missed': a pause with room for a rally; the others are about a found rally. */
+  kind: 'missed' | 'no_winner' | 'long' | 'winner' | 'extra'
+  level: 'high' | 'medium' | 'low'
+  reasons: string[]
+  points_before: [number, number]
+  video_id: string
+  fps: number
+  media_deleted: boolean
+  frame_start: number
+  frame_end: number
+  rally_id: string | null
+  /** The rally itself, or the one before the pause; null at the start of a set. */
+  rally_no: number | null
+  /** Who probably won it; for 'winner' and 'extra' who has the point now. */
+  team_id: string | null
+  /** Where in the pause the program noticed something. */
+  found: { frame_start: number; frame_end: number } | null
+}
+
+export interface SetCheck {
+  set_no: number
+  real: [number, number]
+  counted: [number, number]
+  missing: [number, number]
+  surplus: [number, number]
+  places: ScorePlace[]
+}
+
+export interface ScoreCheck {
+  event_id: string
+  team_a_id: string | null
+  team_b_id: string | null
+  needs_teams: boolean
+  rallies: number
+  real: [number, number][]
+  sets: SetCheck[]
+  /** The counted score starts its sets at other rallies than the real one. */
+  borders_differ: boolean
+  set_starts: { rally_no: number; video_id: string; start_s: number }[]
+}
+
+export const scoreCheckApi = {
+  event: (eventId: string) => request<ScoreCheck>(`/events/${eventId}/score-check`),
+  save: (eventId: string, sets: [number, number][]) =>
+    request<ScoreCheck>(`/events/${eventId}/score-check`, {
+      method: 'PUT',
+      body: JSON.stringify({ sets }),
+    }),
+  moveSets: (eventId: string) =>
+    request<ScoreCheck>(`/events/${eventId}/score-check/set-starts`, { method: 'POST' }),
 }
 
 /** In the order of the keys 1–9. */

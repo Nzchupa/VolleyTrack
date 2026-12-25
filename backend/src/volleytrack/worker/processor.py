@@ -13,6 +13,7 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Protocol
 
 import numpy as np
@@ -62,6 +63,7 @@ from volleytrack.cv.geometry import (
 from volleytrack.cv.identity import make_tracklets
 from volleytrack.cv.ingest import extract_thumb, ffprobe, transcode_proxy
 from volleytrack.cv.jumps import find_jumps
+from volleytrack.cv.missed import long_pauses, quiet_rallies
 from volleytrack.cv.postprocess import (
     apply_edits,
     compute_positions,
@@ -1352,6 +1354,9 @@ class LocalGPUProcessor:
             )
         plays = self._find_plays(db, video, stored, sides_of, ball, homography, store)
         self._measure_serves(video, plays, ball, homography, store)
+        self._look_for_missed(
+            db, video, is_training, positions, track_teams, ball, homography, store
+        )
         store.save()
         serving = dict(zip((r.id for r in stored), teams, strict=True))
         # The steps above take a while. What the owner corrected meanwhile must not be
@@ -1452,6 +1457,41 @@ class LocalGPUProcessor:
             tracks=info,
             kept=store,
         )
+
+    def _look_for_missed(
+        self, db: Session, video: Video, is_training, positions, track_teams, ball, court, store
+    ) -> None:
+        """Write down where a rally may have been missed, for the score check (SPEC §5.8d).
+
+        DE: Festhalten, wo ein Ballwechsel fehlen könnte, für den Abgleich mit dem Spielstand.
+        """
+        fps = video.fps or 25.0
+        # Deleted ones too: the owner has said that there was no rally.
+        # DE: Auch gelöschte: der Besitzer hat gesagt, dass dort keiner war.
+        known = db.execute(
+            select(Rally.frame_start, Rally.frame_end, Rally.deleted)
+            .where(Rally.video_id == video.id)
+            .order_by(Rally.frame_start)
+        ).all()
+        spans = [(start, end) for start, end, deleted in known if not deleted]
+        dropped = [(start, end) for start, end, deleted in known if deleted]
+        last_frame = max(positions.column("frame_idx"), default=0) if len(positions) else 0
+        pauses = [] if is_training else long_pauses(spans, fps=fps, last_frame=int(last_frame))
+        seen = [int(p["frame_idx"]) for p in ball if not p.get("interpolated")]
+        found = [
+            SimpleNamespace(id=f"missed:{lo}", frame_start=lo, frame_end=hi, set_start=True)
+            for lo, hi in quiet_rallies(pauses, activity_signal(positions, fps=fps), seen, fps=fps)
+            if not any(lo <= end and start <= hi for start, end in dropped)
+        ]
+        # The ball of the rallies around must not be taken for one of the pause.
+        # DE: Der Ball der Nachbarn darf nicht für einen aus der Pause gehalten werden.
+        loose = [p for p in ball if any(lo <= p["frame_idx"] <= hi for lo, hi in pauses)]
+        sides = {
+            r.id: ball_cv.team_sides(positions, track_teams, r.frame_start, r.frame_end)
+            for r in found
+        }
+        plays = self._find_plays(db, video, found, sides, loose, court, store)
+        plays_service.save_missed(self.storage, video, found, plays, fps)
 
     def _track_teams(
         self, db: Session, video: Video, positions: Rows, track_meta: dict[str, dict]

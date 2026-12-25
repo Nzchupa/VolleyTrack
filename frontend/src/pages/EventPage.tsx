@@ -29,6 +29,7 @@ import { PlayerView } from '@/features/player/PlayerView'
 import { REEL_MODES } from '@/features/reels/mode'
 import { ReelTab } from '@/features/reels/ReelTab'
 import { ReviewPanel } from '@/features/review/ReviewPanel'
+import { ScoreCheckPanel } from '@/features/score/ScoreCheckPanel'
 import { useUploads } from '@/features/upload/uploads'
 import { useUploadVideos } from '@/features/upload/useUploadVideos'
 import { downloadExport, eventsApi, jobsApi, settingsApi, teamsApi, videosApi, type Event, type Team, type Video } from '@/lib/api'
@@ -49,7 +50,7 @@ export default function EventPage() {
   const [params, setParams] = useSearchParams()
   const tab = TABS.find((value) => value === params.get('tab')) ?? 'videos'
   function setTab(value: string) {
-    changeParams({ tab: value, review: null })
+    changeParams({ tab: value, review: null, check: null })
   }
   function changeParams(changes: Record<string, string | null>) {
     setParams(
@@ -67,7 +68,7 @@ export default function EventPage() {
     )
   }
   const openVideo = (videoId: string, time = 0) =>
-    changeParams({ tab: 'videos', video: videoId, t: time.toFixed(1) })
+    changeParams({ tab: 'videos', video: videoId, t: time.toFixed(1), check: null })
   const showPlayer = (player: string) => changeParams({ tab: 'players', player, people: null })
   const [editOpen, setEditOpen] = useState(false)
   const openVideos = () => setTab('videos')
@@ -223,7 +224,14 @@ export default function EventPage() {
       {tab === 'rallies' && params.has('review') && (
         <ReviewPanel eventId={eventId!} onClose={() => changeParams({ review: null })} />
       )}
-      {tab === 'rallies' && !params.has('review') && (
+      {tab === 'rallies' && !params.has('review') && params.has('check') && (
+        <ScoreCheckPanel
+          eventId={eventId!}
+          onClose={() => changeParams({ check: null })}
+          onWatch={openVideo}
+        />
+      )}
+      {tab === 'rallies' && !params.has('review') && !params.has('check') && (
         <RalliesTab
           eventId={eventId!}
           onOpenVideos={openVideos}
@@ -231,7 +239,8 @@ export default function EventPage() {
           part={params.get('part') ?? ''}
           onPartChange={(part) => changeParams({ part: part || null })}
           onReview={() => changeParams({ review: '1' })}
-          onShowPlayers={(rallyId) => 
+          onCheckScore={() => changeParams({ check: '1' })}
+          onShowPlayers={(rallyId) =>
             changeParams({ tab: 'players', part: `rally:${rallyId}`, people: null })
           }
         />
@@ -277,6 +286,7 @@ const DERIVED_QUERIES = [
   'scout',
   'highlights',
   'review',
+  'score-check',
 ]
 
 interface VideoTabProps {
@@ -445,7 +455,7 @@ function VideoTab({
     // The order decides the score and the rally list too.
     // DE: Die Reihenfolge bestimmt auch Spielstand und Ballwechselliste.
     onSettled: () => {
-      for (const key of ['videos', 'score', 'event-stats']) {
+      for (const key of ['videos', 'score', 'score-check', 'event-stats']) {
         void queryClient.invalidateQueries({ queryKey: [key, eventId] })
       }
     },

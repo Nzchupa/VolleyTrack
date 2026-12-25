@@ -18,6 +18,7 @@ export const DERIVED_FROM_RALLIES = [
   'event-defence',
   'highlights',
   'review',
+  'score-check',
 ]
 
 /** Patch a rally and refresh everything derived from it (score, stats, timeline). */

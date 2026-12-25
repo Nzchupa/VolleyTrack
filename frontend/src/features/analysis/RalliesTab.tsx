@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button'
 import { Minimap } from '@/features/player/Minimap'
 import { ReviewCard } from '@/features/review/ReviewCard'
 import { PointButtons } from '@/features/score/PointButtons'
+import { ScoreCheckCard } from '@/features/score/ScoreCheckCard'
 import { scoreApi, teamsApi, type BallHint } from '@/lib/api'
 import { formatClock, formatNumber } from '@/lib/format'
 import { useMediaQuery } from '@/lib/useMediaQuery'
@@ -55,6 +56,8 @@ interface RalliesTabProps {
   onShowPlayers: (rallyId: string) => void
   /** Opens the check of the doubtful rallies. */
   onReview: () => void
+  /** Opens the check against the real score. */
+  onCheckScore: () => void
 }
 
 export function RalliesTab({
@@ -65,6 +68,7 @@ export function RalliesTab({
   onWatch,
   onShowPlayers,
   onReview,
+  onCheckScore,
 }: RalliesTabProps) {
   const { t } = useTranslation()
   // Beside the list where there is room, otherwise under the chosen rally.
@@ -124,6 +128,7 @@ export function RalliesTab({
   return (
     <div className="mt-4 grid gap-4 lg:grid-cols-[minmax(0,1fr)_260px]">
       <div className="space-y-3 overflow-x-auto">
+        <ScoreCheckCard eventId={eventId} onOpen={onCheckScore} />
         <ReviewCard eventId={eventId} onReview={onReview} />
         <ScopeSelect eventId={eventId} value={part} onChange={onPartChange} withRallies={false} />
         {hasTeams && score.data && score.data.sets.length > 0 && (
