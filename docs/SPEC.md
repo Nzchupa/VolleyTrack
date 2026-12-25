@@ -361,7 +361,9 @@ A help, not a condition: with `PLAYER_LOOKS=false`, no network for the first dow
   teams on the halves with the smaller total colour distance (ΔE2000 to `color_primary` /
   `color_libero`). A track goes to the other team only when its colour clearly says so:
   `1 − d_best / d_second ≥ 0.4` **and** `d_side_team − d_other ≥ 10`, which follows a side
-  switch inside a video when the kits differ. `team_confidence` = max(0.5, colour confidence)
+  switch inside a video when the kits differ. This holds only while the colours tell the halves apart: of the
+  clearly coloured tracks within 60 s, ≥ 70 % agree with the side in each half, or ≥ 70 % disagree in both
+  (D70). Otherwise (team colours that are not the real kits) the side decides. `team_confidence` = max(0.5, colour confidence)
   when colour and side agree, else 0.5. Without both event teams no team is assigned.
 
 - With looks, tracks of both halves are first grouped into players; tracks near the net then take the
@@ -531,13 +533,23 @@ Result: `positions.parquet`.
   side's team, out → the landing side's team (team side = median `y_m` of its players in the rally).
   Stored per rally id in `ball_hints.json`, returned as `ball` in `GET /videos/{id}/rallies`.
   No bounce → `confidence: low`, no side, no winner. Hints never change manual rallies.
+- **Second look (D70, `cv/rally_check.py`)**, only when the ball was seen in at least half of the rallies:
+  - no rally: the court was nearly empty 1–3 s before it (less than 1/3 of the people usual at that moment:
+    time-out, set break) and the ball is seen in less than 1/3 of its frames; or it starts less than 6 s after
+    the rally before and the ball is seen for less than 4 s (joy, changing places);
+  - a ball flight (sightings ≤ 1 s apart, ≥ 1 s long) that ends at most 1.5 s before the start is the serve: the
+    rally begins there (at most 7 s earlier, not within 2 s of the rally before). In a rally without any ball the
+    flight may end up to 6 s earlier: after an ace only the joy moves people;
+  - a flight of ≥ 4 s in a pause of at most 60 s, ≥ 6 s away from both neighbours, becomes a rally, unless the
+    court was empty in the 15 s before it (balls hit after a time-out).
 - Thresholds live in settings (advanced). Auto rallies are editable (move boundaries, add, delete).
   Each of these queues the job `stats`, so that actions and winners follow (§5.15). Score entries do
   not: the score is derived on read.
 - A new detection replaces only untouched auto rallies. Moved ones become `source = 'edited'` and
   stay, like manual ones; a deleted one leaves a marker so it is not found again; an auto rally
   with a winner, server or set start entered by hand only takes over the new bounds.
-- `serving_team_id`: team of the player behind an end line at rally start, if any.
+- `serving_team_id`: serve seen in the flight (§5.8b), else the winner of the rally before, else the team of the
+  player behind an end line at rally start, if any (officials stand there too, so it comes last).
 - Trainings: rally detection is skipped (can be enabled manually per video).
 
 ### 5.8a Score (point winner per rally)
@@ -592,15 +604,19 @@ Runs in the stats step when the video has a calibration, a ball track and people
   (`seen = false`). A landing within 1.2 m of the net names no winner: depth is too uncertain there.
 - **Winner:** the side opposite to the landing, or opposite to the last touch for a ball out. Then the
   serve of the next rally is checked, since the winner serves: agreement → confidence 0.95; no landing →
-  the next server's team (0.7); contradiction → the next server's team, marked unsure (0.4). Not across a
-  set start or a pause over 45 s.
+  the next server's team (0.7); contradiction → the next server's team, marked unsure (0.4). After a pause of
+  45–75 s (time-out, or a missed rally) or with a weak sign of the serve the values are 0.75 / 0.5 / 0.4. Not
+  across a set start or a pause over 75 s. The landing alone gives at most 0.65, so it always goes to the
+  review (§5.8, D57): in the measured set it was right in about 6 of 10 rallies.
 - A serve seen flying over the net sets `serving_team_id` (before the end-line heuristic of §5.8). One that
   nobody touched afterwards (ace, net) counts if it was hit from ≥ 1.8 m at ≥ 9 m/s and either the server or
-  the landing was seen.
+  the landing was seen. A first touch later than 8 s after the start is no serve.
+- Weak signs of the serve, within 4 s of the start: the first ball comes over the net at ≥ 20 m/s, or somebody
+  seen hit it as a serve from ≥ 2.5 m and nobody touched it again.
 - `touches.json`: rally id → `touches` (frame, kind, team_id, track_no, number, identity, stand_m, side,
   x_m, y_m, z_m, speed_mps, confidence, time_sure = false if the ball came into view after the hit),
   `ending` (frame, result, x_m, y_m, side, seen) or null, `winner`
-  (team_id, by = `landing`|`next_serve`|`both`, confidence). `ball_hints.json` takes over landing, `result`
+  (team_id, by = `landing`|`next_serve`|`both`, confidence), `server` (team_id, sure). `ball_hints.json` takes over landing, `result`
   and `winner_by`.
 - Limits: `docs/BALL.md` §4.
 

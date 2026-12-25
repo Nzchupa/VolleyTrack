@@ -151,6 +151,14 @@ COLOUR_OVERRIDE_CONFIDENCE = 0.4
 # DE: ... und beide Teamfarben müssen sich für den Track um mindestens so viel (ΔE2000)
 # unterscheiden: das Verhältnis ist instabil, wenn beide Abstände winzig sind.
 COLOUR_OVERRIDE_MIN_GAP = 10.0
+# The colours must first tell the two halves apart: around that time at least this share of the
+# clearly coloured tracks of each half agree with the side, or as many disagree on both (the
+# teams have switched). Colours entered wrongly put both teams into one instead.
+# DE: Die Farben müssen erst die Hälften unterscheiden: zu dieser Zeit passt in jeder Hälfte
+# mindestens dieser Anteil der klar gefärbten Tracks zur Seite, oder in beiden ebenso viele
+# nicht (Seitenwechsel). Falsch eingetragene Farben stecken dagegen beide in ein Team.
+COLOURS_TELL_SHARE = 0.7
+COLOURS_WINDOW_S = 60.0
 # Confidence reported when the team comes from the side of the net alone.
 # DE: Gemeldete Konfidenz, wenn das Team nur aus der Netzseite kommt.
 SIDE_CONFIDENCE = 0.5
@@ -218,6 +226,7 @@ def assign_teams_by_side(
     team_a: dict,
     team_b: dict,
     near_team: str | None = None,
+    times_s: dict[str, float] | None = None,
 ) -> dict[str, dict]:
     """Assign tracks to the two teams of an event by side of the net, checked by colour.
 
@@ -225,15 +234,16 @@ def assign_teams_by_side(
     median foot point at y < 9) separates them even when both wear similar kits. Which
     team is near comes from the calibration (``near_team``), else from the colours of
     each half. A clear colour match (confidence ≥ 0.4) for the other team still wins,
-    so a side switch inside the video is followed when the kits differ.
+    so a side switch inside the video is followed when the kits differ, but only while the
+    colours tell the halves apart at all (``times_s``: when each track was seen).
     ``team_a``/``team_b`` are ``{"name", "primary", "libero"}`` as in ``assign_teams``.
     DE: Tracks den zwei Teams nach Netzseite zuordnen, mit Farbe geprüft. Wer vorn ist,
     kommt aus der Kalibrierung, sonst aus den Farben je Hälfte; eine klare Farbe des
-    anderen Teams gewinnt (Seitenwechsel bei unterschiedlichen Trikots).
+    anderen Teams gewinnt (Seitenwechsel bei unterschiedlichen Trikots), solange die
+    Farben die Hälften überhaupt unterscheiden.
     """
     names = (team_a["name"], team_b["name"])
     by_colour = assign_teams(track_colors, [team_a, team_b]) if track_colors else {}
-    teams_by_name = {team_a["name"]: team_a, team_b["name"]: team_b}
     if near_team in names:
         near_name = near_team
     else:
@@ -250,26 +260,51 @@ def assign_teams_by_side(
         near_name = names[0] if cost[0] <= cost[1] else names[1]
     far_name = names[1] if near_name == names[0] else names[0]
 
+    side_team = {no: near_name if near else far_name for no, near in track_near.items()}
+    # Tracks with a clear colour: does it speak for the team of their half?
+    # DE: Tracks mit klarer Farbe: spricht sie für das Team ihrer Hälfte?
+    agrees: dict[str, bool] = {}
+    for track_id, colour in by_colour.items():
+        if track_id not in side_team or colour["confidence"] < COLOUR_OVERRIDE_CONFIDENCE:
+            continue
+        lab = track_colors[track_id]
+        if abs(_team_distance(lab, team_a) - _team_distance(lab, team_b)) >= (
+            COLOUR_OVERRIDE_MIN_GAP
+        ):
+            agrees[track_id] = colour["team"] == side_team[track_id]
+
     result: dict[str, dict] = {}
-    for track_id, near in track_near.items():
-        side_team = near_name if near else far_name
+    for track_id, team in side_team.items():
         colour = by_colour.get(track_id)
-        if colour is not None and colour["team"] != side_team:
-            lab = track_colors[track_id]
-            gap = _team_distance(lab, teams_by_name[side_team]) - _team_distance(
-                lab, teams_by_name[colour["team"]]
-            )
-            if (
-                colour["confidence"] >= COLOUR_OVERRIDE_CONFIDENCE
-                and gap >= COLOUR_OVERRIDE_MIN_GAP
+        if colour is None or colour["team"] != team:
+            if agrees.get(track_id) is False and _colours_tell(
+                track_id, agrees, track_near, times_s or {}
             ):
                 result[track_id] = colour
-                continue
-            result[track_id] = {"team": side_team, "confidence": SIDE_CONFIDENCE}
+            else:
+                result[track_id] = {"team": team, "confidence": SIDE_CONFIDENCE}
             continue
-        confidence = max(SIDE_CONFIDENCE, colour["confidence"]) if colour else SIDE_CONFIDENCE
-        result[track_id] = {"team": side_team, "confidence": float(confidence)}
+        confidence = max(SIDE_CONFIDENCE, colour["confidence"])
+        result[track_id] = {"team": team, "confidence": float(confidence)}
     return result
+
+
+def _colours_tell(
+    track_id: str, agrees: dict[str, bool], track_near: dict[str, bool], times_s: dict[str, float]
+) -> bool:
+    """Whether jersey colours tell the two halves apart around the time of this track.
+
+    DE: Ob die Trikotfarben zur Zeit dieses Tracks die beiden Hälften unterscheiden.
+    """
+    at = times_s.get(track_id, 0.0)
+    halves: dict[bool, list[bool]] = {}
+    for other, agree in agrees.items():
+        if abs(times_s.get(other, 0.0) - at) <= COLOURS_WINDOW_S:
+            halves.setdefault(track_near[other], []).append(agree)
+    shares = [sum(votes) / len(votes) for votes in halves.values()]
+    return all(s >= COLOURS_TELL_SHARE for s in shares) or all(
+        s <= 1 - COLOURS_TELL_SHARE for s in shares
+    )
 
 
 def near_team_of(

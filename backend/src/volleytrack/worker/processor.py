@@ -75,6 +75,7 @@ from volleytrack.cv.postprocess import (
 )
 from volleytrack.cv.rallies import Rally as CvRally
 from volleytrack.cv.rallies import activity_signal, base_track_no, detect_rallies, serving_teams
+from volleytrack.cv.rally_check import check_rallies, people_on_court
 from volleytrack.cv.recognise import people_of, sides_by_look
 from volleytrack.cv.reel import ClipOverlay, ReelClip, render_reel
 from volleytrack.cv.reuse import Kept
@@ -1134,7 +1135,12 @@ class LocalGPUProcessor:
         if video.media_deleted and near_team_id is None and not track_colors:
             near_team_id = near_team_of(track_near, known_teams, (teams[0].id, teams[1].id))
         assignment = assign_teams_by_side(
-            track_near, track_colors, team_a, team_b, near_team=near_team_id
+            track_near,
+            track_colors,
+            team_a,
+            team_b,
+            near_team=near_team_id,
+            times_s={no: float(np.mean(path[0])) for no, path in court_paths.items()},
         )
         for track in db.scalars(select(Track).where(Track.video_id == video.id)):
             result = assignment.get(str(track.track_no))
@@ -1321,6 +1327,17 @@ class LocalGPUProcessor:
             CvRally(start, end)
             for start, end in ball_cv.separate_rallies([(r.frame_start, r.frame_end) for r in auto])
         ]
+        # Movement alone also finds time-outs and misses aces (SPEC §5.8).
+        # DE: Bewegung allein findet auch Auszeiten und übersieht Asse (SPEC §5.8).
+        auto = [
+            CvRally(start, end)
+            for start, end in check_rallies(
+                [(r.frame_start, r.frame_end) for r in auto],
+                [int(p["frame_idx"]) for p in ball if not p.get("interpolated")],
+                people_on_court(positions),
+                fps=fps,
+            )
+        ]
         rallies_service.populate_rallies(db, video, auto)
 
         stored = db.scalars(
@@ -1390,10 +1407,17 @@ class LocalGPUProcessor:
             winner = (plays.get(rally.id) or {}).get("winner", {}).get("team_id") or winner
             rally.point_team_id = winner
             rally.point_source = "auto" if winner is not None else None
-        for rally in stored:
-            # The serve flying over the net says more than who stands behind the line.
-            # DE: Der Aufschlag übers Netz sagt mehr als wer hinter der Linie steht.
-            team_id = plays_service.serving_team(plays.get(rally.id)) or serving[rally.id]
+        servers = plays_service.servers(
+            [
+                plays_service.RallySpan(r.id, r.frame_start, r.frame_end, {}, bool(r.set_start))
+                for r in stored
+            ],
+            plays,
+            [serving[r.id] for r in stored],
+            [r.point_team_id for r in stored],
+            fps,
+        )
+        for rally, team_id in zip(stored, servers, strict=True):
             # Keep a serving team the owner set by hand.
             # DE: Ein von Hand gesetztes Aufschlagteam behalten.
             if rally.serving_source != "manual" and (

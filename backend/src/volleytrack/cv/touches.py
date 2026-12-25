@@ -806,7 +806,7 @@ def _read_chain(
                 role=play.role,
                 speed_mps=float(np.linalg.norm(out)),
                 confidence=play.confidence,
-                time_sure=play.delay_s >= 0,
+                time_sure=bool(play.delay_s >= 0),
             )
         )
     ending = _ending(chain, places, after, touches, bool(grounded), params)
