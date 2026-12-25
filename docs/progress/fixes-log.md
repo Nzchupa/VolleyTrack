@@ -1073,7 +1073,7 @@ PRs 54–60 were joined on one branch and the joined code was read and tested. F
 - "Розіграші" → "Звірити рахунок": enter how the sets ended, the program shows what is missing and where to look first.
   SPEC §5.8d. No migration, no new package.
 - `services/score_check.py`, `cv/missed.py`, `GET/PUT /events/{id}/score-check`, `POST …/set-starts`.
-- **Checked:** made-up sets with 4 rallies removed from 44 (20 sets): every removed rally lies in one of the first 8 places.
+- **Checked:** made-up sets with 4 rallies removed from 46 (20 sets): every removed rally lies in one of the first 8 places.
   Their pauses are regular (14–22 s), so this shows that the logic works, not how good it is on a real match. Drawn
   match through the whole pipeline: a rally hidden from the search is found by its serve, added, and the score agrees.
 - **Not measured:** a real match (which places are shown, how often a warm-up ball looks like a serve), the time the extra
