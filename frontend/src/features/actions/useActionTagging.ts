@@ -33,6 +33,7 @@ export function useActionTagging(videoId: string, fps: number, player: RefObject
     // Tags name servers and players on the court (DE: Markierungen nennen Aufschläger und Spieler).
     void queryClient.invalidateQueries({ queryKey: ['event-stats'] })
     void queryClient.invalidateQueries({ queryKey: ['event-shots'] })
+    void queryClient.invalidateQueries({ queryKey: ['event-defence'] })
     void queryClient.invalidateQueries({ queryKey: ['highlights'] })
     void queryClient.invalidateQueries({ queryKey: ['review'] })
   }

@@ -1095,3 +1095,22 @@ cookie taken before would work until it runs out or the password changes. `reset
 only the command behind it.
 
 **How to verify:** set a password, reload in a private window, sign in, lock. Then run `reset-password.bat`.
+
+## Holes in the defence 2026-12-25
+
+- Tab "Дії" has a new view "Дірки в захисті" (SPEC §5.9j, D66): where the ball came down on a team's half, who stood
+  closest, and of how many balls that came there. No migration, no new package, no new processing step.
+- Chosen by Claude: 2 m as the limit of "near", squares of 3 m, balls that go out off a touch are not counted.
+
+Measured:
+
+- Drawn match: places within 1 m, distance of the closest player within 1 m of the drawing, at least 80 % of
+  the falls found (`tests/e2e`, `test_holes_in_the_defence`).
+- Owner's hall, 12 labelled rallies: 5 gave a landing inside the court, and only 1 of these was seen on the floor,
+  the other 4 were estimated from the last flight. Whether those places are right was not established.
+- Not measured: a whole real match.
+
+### How to verify
+- Open a processed match, tab "Дії", "Дірки в захисті". Choose a row: the players appear on the map; compare them
+  with the video (triangle button).
+- `uv run pytest tests/unit/test_defence.py tests/integration/test_defence_api.py`, `uv run pytest -m e2e -k holes`

@@ -176,7 +176,7 @@ def _shot(
     fps: float,
 ) -> dict:
     side = action.side
-    start = _place(action, side)
+    start = place_of(action, side)
     if start is not None:
         # The flight is unsure along the court; the rules are not: a serve comes from behind
         # the end line, an attack from the own half.
@@ -194,7 +194,7 @@ def _shot(
         if end is not None and ending["result"] == "in" and end[1] >= NET_Y_M:
             target = _target_zone(end)
     elif after.team_id != action.team_id:
-        end = _place(after, side)
+        end = place_of(after, side)
         if end is not None:
             # Touched by the other team, so on its side (DE: vom Gegner berührt, also drüben).
             # A block happens at the net, whatever the depth of the flight says.
@@ -218,8 +218,8 @@ def _shot(
         **_who(action, fps),
         "kind": action.kind,
         "result": result,
-        "from": _point(start),
-        "to": _point(end),
+        "from": point(start),
+        "to": point(end),
         "zone": target,
         "speed_mps": action.speed_mps,
     }
@@ -253,7 +253,7 @@ def _reception(
     elif after.kind == "error" and after.team_id == action.team_id:
         quality = 0
     elif PASS_S[0] <= (after.frame_idx - action.frame_idx) / fps <= PASS_S[1]:
-        end = _place(after, side)
+        end = place_of(after, side)
         if after.team_id == action.team_id:
             if end is not None:
                 away = math.dist(end, TARGET_M)
@@ -267,8 +267,8 @@ def _reception(
     return {
         **_who(action, fps),
         "quality": quality,
-        "from": _point(_place(action, side)),
-        "to": _point(end),
+        "from": point(place_of(action, side)),
+        "to": point(end),
     }
 
 
@@ -285,25 +285,25 @@ def _who(action: Action, fps: float) -> dict:
     }
 
 
-def _turned(x_m: float, y_m: float, side: int | None) -> Place | None:
+def turned(x_m: float, y_m: float, side: int | None) -> Place | None:
     if side is None:
         return None
     return (COURT_WIDTH_M - x_m, COURT_LENGTH_M - y_m) if side else (x_m, y_m)
 
 
-def _place(action: Action, side: int | None) -> Place | None:
+def place_of(action: Action, side: int | None) -> Place | None:
     if action.x_m is None or action.y_m is None:
         return None
-    return _turned(action.x_m, action.y_m, side)
+    return turned(action.x_m, action.y_m, side)
 
 
 def _landing(ending: dict | None, side: int | None) -> Place | None:
-    return None if ending is None else _turned(ending["x_m"], ending["y_m"], side)
+    return None if ending is None else turned(ending["x_m"], ending["y_m"], side)
 
 
 def _target_zone(place: Place) -> int:
     return zone(min(max(place[0], 0.0), COURT_WIDTH_M), place[1])
 
 
-def _point(place: Place | None) -> dict | None:
+def point(place: Place | None) -> dict | None:
     return None if place is None else {"x_m": round(place[0], 2), "y_m": round(place[1], 2)}

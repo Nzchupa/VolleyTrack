@@ -929,6 +929,50 @@ export const onCourtApi = {
     ),
 }
 
+/** What the other team did to send the ball over; null: not seen. */
+export type IncomingHit = { kind: ActionKind; team_id: string; number: number | null } | null
+
+interface DefenceMoment {
+  id: string
+  video_id: string
+  rally_id: string
+  t_s: number
+  /** The team that defended. */
+  team_id: string
+  at: CourtPlace
+  hit: IncomingHit
+}
+
+/** A ball that came down on the half of the team that lost the rally. */
+export interface Fall extends DefenceMoment {
+  /** Of the closest player; null: nobody was seen, or without a number. */
+  number: number | null
+  /** Nobody of the team touched it, it came off the team's block, or was touched and lost. */
+  how: 'untouched' | 'block' | 'touched'
+  /** False: the ball was lost from sight before the floor, so the place is estimated. */
+  seen: boolean
+  /** The team at that moment, closest first. */
+  players: { number: number | null; label: string; at: CourtPlace; away_m: number }[]
+}
+
+/** A ball from the other team that was played on; the number is that of the first touch. */
+export interface Held extends DefenceMoment {
+  number: number | null
+}
+
+export interface EventDefence {
+  event_id: string
+  falls: Fall[]
+  held: Held[]
+  /** Within this distance a player could have reached the ball. */
+  near_m: number
+}
+
+export const defenceApi = {
+  event: (eventId: string, scope: StatsScope = {}) =>
+    request<EventDefence>(`/events/${eventId}/defence${scopeQuery(scope, '?')}`),
+}
+
 /** One estimate and where in the videos it was made; the error is one standard deviation. */
 export interface MeasuredMoment {
   video_id: string
