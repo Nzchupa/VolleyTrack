@@ -44,7 +44,8 @@ All tables: `id TEXT PK (uuid4)`, `created_at`, `updated_at` unless stated. `own
 
 ```
 users          id, username UNIQUE, password_hash NULL, role ('admin'|'user'), created_at
-               -- v1: one row, username 'local', role 'admin', created by migration
+               -- v1: one row, username 'local', role 'admin', created by migration;
+               -- password_hash NULL = the app opens without a password (§5.16)
 teams          id, owner_id, name, color_primary (#RRGGBB), color_libero NULL, is_mine BOOL
 players        id, owner_id, team_id, number INT, UNIQUE(team_id, number)
 events         id, owner_id, kind ('match'|'training'), title, date (DATE), location NULL,
@@ -105,6 +106,7 @@ data/
    ├─ ball_track.parquet                      derived: one ball per frame, smoothed
    ├─ ball_hints.json                         derived: per rally id, ball hint (§5.8)
    ├─ touches.json                            derived: per rally id, touches, ending, winner (§5.8b)
+   ├─ missed.json                             derived: possible missed rallies (§5.8d)
    ├─ jumps.json                              derived: jumps with height (§5.7b)
    ├─ serves.json                             derived: per rally id, speed of the serve (§5.8c)
    ├─ tracks_raw.parquet                      tracker output, immutable
@@ -611,6 +613,28 @@ Runs in the stats step when the video has a calibration, a ball track and people
   A missing value is better than a wrong one.
 - Written by the stats step to `serves.json`: rally id → frame, track, speed, error.
 
+### 5.8d Check against the real score (D68)
+- The owner enters how the sets really ended (up to 5, team A : team B). The counted score is never replaced by it:
+  the difference per set and team says how many points are missing or too many, and the program lists places to look at.
+  Stored in `settings` under `real_score:{event_id}` (`team_a_id`, `sets`), hidden from `GET /settings`, deleted with the
+  event, turned round when teams A and B are swapped.
+- **Set borders.** One lost point moves every set border the rules give, so the rallies are first shared out among the
+  entered sets: points that fit, long breaks, a new file; `set_start` and lineup marks of the owner stay. Borders that
+  differ from the counted score are offered as one button (writes `set_start`).
+- **Places for a missing point:** a rally without a winner; a pause of at least 1.5 times the usual one (median of the
+  pauses up to 60 s, 20 s while fewer than 5 are known); a point whose team does not serve next; the end of a set whose
+  last point went to the loser; the start and end of a set, and where the match changes files; a very long rally
+  (maybe two in one). **For a point too many:** unsure winners of that team; very short rallies, without touches or
+  right beside another one.
+- Every place has a chance (`high` ≥ 0.7, `medium` ≥ 0.4) from fixed weights: first guesses, not measured on a whole
+  match. The screen shows about two places per missing point, likeliest first, the rest on request.
+- **`missed.json`** (stats step, `cv/missed.py`): the long pauses, and up to 60 s before the first and after the last
+  rally of a file, are searched again with a lower bar (0.9 m/s for 0.5 s, from 1 s length) and for a seen ball. What is
+  found goes through §5.8b; a serve in the flight makes the place likely and gives its borders. It is only a hint and
+  never becomes a rally by itself. Not for trainings. A video processed before has no such file until its next `stats` run.
+- Answers use what exists: a missed rally is added by hand with its winner, others are answered as in §5.9g. Skipped
+  places are forgotten when the screen is closed.
+
 ### 5.9 Statistics (definitions — use exactly these)
 All per final Player (team + number) and also per unassigned track. One sample per player and frame,
 also when several of their tracks overlap; max speed and sprints within unbroken stretches only.
@@ -649,12 +673,17 @@ also when several of their tracks overlap; max speed and sprints within unbroken
   default.
 
 ### 5.9a Actions: found by the program, corrected by hand (D48, D54)
-- Two sources are merged on every read: the touches of §5.8b (`source = 'auto'`, with confidence, place and
-  speed) and the owner's tags (`'manual'`). A tag replaces every found action within 0.7 s, or else the
-  last one of the same kind and team up to 2.5 s before it (a key pressed late); a tagged serve
-  or ace replaces the found serve anywhere in the rally; the kind `none` says that nothing happened and is
-  not counted. A tag of the same team takes over place and speed of the action it replaces. Found
-  actions are only written to the database when the owner confirms them.
+- Two sources are merged on every read: the touches of §5.8b (`source = 'auto'`, with confidence, place and speed) and
+  the owner's tags (`'manual'`). A tag replaces **one** found action, its own, and never one that another tag has
+  replaced. In this order, each time the closest one: the same frame and team; the same kind and team within 0.7 s;
+  the same kind or the same team within 0.7 s (the other was read wrongly); the same kind and team up to 2.5 s before
+  (a key pressed late); any other within 0.7 s, but never a block for an attack or an attack for a block. So a
+  confirmed attack keeps the block right after it. A tagged serve or ace replaces the found serve anywhere in the
+  rally; if none was found, everything found within 0.7 s around the tag, since the other side needs longer to reach a
+  serve. Actions are in the order of the touches: a tag set late stands where the action it replaced was. The kind
+  `none` says that nothing happened, is not counted and replaces only an action of its team. A tag of the same team
+  takes over place and speed of the action it replaces. Found actions are only written to the database when the owner
+  confirms them.
 - A tag = moment, kind, team and jersey number as entered (number empty = only the team is known). It is
   not tied to a track: processing, track edits and new numbers for a track never change a tag.
 - Rally of a tag: the one on at that frame, else the closest within 3 s; else none (counts for the
@@ -720,7 +749,9 @@ Worked out from the shots of §5.9d and the score of §5.8a on every read; nothi
   missing), `not_rally` removes it like deleting does. Rallies whose media was deleted are not asked.
 - With `actions_checked` the listed found actions become tags, and that list is final: what a later run
   finds on top in this rally is not shown. Without it the found actions stay found ones.
-- An answer can be taken back: point and rally return to the state before it, the tags it made go. A point
+- An answer can be taken back: point and rally return to the state before it, the tags it made go. After a second
+  answer (§5.8d may ask about an answered rally) that is the first answer, kept in `found.earlier`; a second answer
+  never opens a confirmed list of actions again. A point
   cleared later by hand opens the question again.
 - `rally_reviews.found` keeps the program's own version from before the first answer: borders, winner,
   reasons and the entry of `touches.json` (touches, ending, winner). With the winner and the tags of the
@@ -735,6 +766,35 @@ Worked out from the shots of §5.9d and the score of §5.8a on every read; nothi
   A share needs 10 cases, a player, pair or zone 5; a shared first place gives no sentence.
 - Zones of attacks and serves are those of the other team, zones of receptions the team's own. Shown with how
   many of the touches nobody has checked.
+
+### 5.9i Plus-minus and combinations (D67)
+- `/events/{id}/on-court` returns every rally with its winner and the known players of both teams (`numbers`,
+  `full`), worked out on read (`services/oncourt.py`). Two teams are needed.
+- **On the court** in a rally: a player with a number seen between the sidelines (± 0.5 m) in at least 25 % of the
+  rally's frames, or tagged by the owner in it. A player missing for at most 2 rallies inside a set, seen
+  before and after, is added when there is room for everybody it could be.
+- `full` = exactly six are known. More than six at once means a wrong number: the six seen longest count, not `full`.
+- **Plus-minus** = rallies won − lost by the team with the player on the court; rallies without a winner do not
+  count. **Without the player**: only rallies with a `full` lineup, as otherwise he may just not have been seen.
+  Difference = share won with − without, in percentage points. Shares of fewer than 10 rallies are muted.
+- **Combinations** of 2, 3 or all 6: at least 10 rallies together, largest share won first. For 2 and 3 the others
+  must also have played at least 10 rallies without each member; otherwise a pair only repeats its partner.
+
+### 5.9j Holes in the defence (D66)
+Worked out on read (`services/defence.py`) from the merged actions, the `ending` of `touches.json` and
+`positions.parquet`. Places are turned so that the team plays upwards. Every ball from the other team counts
+at most once:
+- **Fall:** the rally ended with the ball down in the court on the half of the team that lost it. `untouched` =
+  the last touch was the other team's; `block` = the team's own block; `touched` = the team had it and could
+  not keep it. Not a fall: its own failed attack, a ball that went out off a touch, a landing that contradicts
+  the point winner, a replayed rally.
+- **Held:** a reception or dig after which the team sent the ball back or won the point; at the place of that touch.
+- **Closest player:** of the players of that team seen within 0.2 s of the landing, by the distance on the
+  floor. Up to 2 m is "near", further is "far". Nobody seen → nobody is named. An untouched ball with the closest
+  player "far" fell into an **empty place**.
+- **Squares:** the half in 3 × 3 squares of 3 m, each with falls and all balls that came there. The weakest one is
+  named from 3 falls on, unless two share the first rank.
+- A landing that was not seen itself (`seen = false`) is drawn faint, marked as approximate and counted below the map.
 
 ### 5.10 Comparison
 For players of the team with `is_mine = true`, across selected events: `distance_per_min`,
@@ -844,11 +904,29 @@ ordinary event otherwise and is deleted like one (its two teams stay until delet
   finds the old ones. The files are not part of backups.
 - A stats run reads the rallies again before it writes, so corrections made meanwhile stay.
 
+### 5.16 Password of the app (D69)
+- Optional, off by default: one password for the whole app, no user name, no second account. Set, changed and
+  removed in "Налаштування"; while it is set, every endpoint except `/health` and `/auth/*` answers 401
+  without a session, media, exports and `/ws/jobs` included.
+- Stored as an scrypt hash in `users.password_hash`, at least 6 characters. The session is a signed cookie
+  (HttpOnly, SameSite=Strict): until the browser closes, at most 12 hours, or 30 days with "Запам'ятати на цьому
+  комп'ютері". It is signed with the hash, so a changed password ends every other session.
+- After 5 wrong passwords in a row each further one costs a pause of 30 s, during which none is checked.
+- "Заблокувати" forgets the session of this browser and everything the page had loaded. The worker goes on.
+- Forgotten: `scripts/windows/reset-password.bat` or `python -m volleytrack.reset_password` removes it.
+- It protects the app, not the files: videos and database in `data/` are not encrypted. The server stays on
+  127.0.0.1.
+- Backups are made without the password, and restoring one keeps the present password.
+
 ## 6. API (FastAPI, prefix `/api`, JSON, all owner-scoped)
 
 ```
 GET    /health
 GET    /me                                   -> current user (v1: local)
+GET    /auth/status                          -> {password_set, signed_in}; open, like login and logout (§5.16)
+POST   /auth/login                           {password, remember}; 403 wrong, 429 paused
+POST   /auth/logout
+PUT    /auth/password                        {current, new}; new null removes it
 
 GET/POST          /teams
 GET/PATCH/DELETE  /teams/{id}
@@ -865,8 +943,12 @@ GET               /events/{id}/highlights    rated rallies with reasons, all act
 GET               /teams/{id}/numbers/{n}/profile   one player over all events (§5.10a)
 GET               /teams/{id}/scout                shots, receptions and points of a team per event (§5.9h)
 GET               /events/{id}/shots         ?set_no=&rally_id=  shots and rated receptions with their places (§5.9d)
+GET               /events/{id}/on-court      every rally with its winner and the known players (§5.9i)
+GET               /events/{id}/defence       ?set_no=&rally_id=  balls that fell, with the team around, and held ones (§5.9j)
 GET               /events/{id}/actions       ?set_no=&rally_id=  actions per player (§5.9a), `auto` = found ones
 GET               /events/{id}/review        doubtful rallies with reasons, number of reviewed ones (§5.9g)
+GET/PUT           /events/{id}/score-check   real score {sets: [[a, b]]}, differences, places (§5.8d)
+POST              /events/{id}/score-check/set-starts   move the set borders to the ones found
 GET               /events/{id}/export.xlsx
 GET               /events/{id}/report.pdf    (§5.11a)
 POST              /demo                      the demo event, made on the first call (§5.14)
@@ -1013,10 +1095,14 @@ Tabs:
   from 1024 px, under the row below that. Best jump (cm) and fastest serve (km/h) are columns when there is
   any; the card shows the best of each with its error, always marked "оцінка", and a click on one of the best three plays
   the moment.
+  **Плюс-мінус** (second view, §5.9i): players with and without them on the court, below it the best combinations
+  of two, three or six, for the event or a set. A row opens its rallies with the lineup of each; a click plays it.
 - **Дії** — the same table with the tagged actions per player (§5.9a); a player opens their card. Two more
   views (§5.9d): **Карта атак і подач**, lines on the court by team, player and result with the share per
   zone, and **Якість прийому**, where the ball got to, with a table per player. **Ефективність атаки** and
-  **Пас і атака** are tables (§5.9e); a pair opens its attacks. A button leads to the opponent (§9.5a). A line or a row in the list
+  **Пас і атака** are tables (§5.9e); a pair opens its attacks. **Дірки в захисті** (§5.9j): map of the own
+  half with the balls that fell, by team, player and serve or play; choosing one shows where the team stood, a
+  second button plays it; below, a table per player. A button leads to the opponent (§9.5a). A line or a row in the list
   beside the map plays the moment. Dashed = found by the program and unsure.
 - Set buttons above "Огляд", "Гравці", "Дії" and "Розіграші" keep their choice between the tabs; "Гравці"
   and "Дії" can also show one rally.
@@ -1027,7 +1113,8 @@ Tabs:
   doubtful rallies only (§5.9g), one after the other: the rally plays, stops at its end, and one click on a
   team (keys Q, W) saves the point and starts the next. "Усе правильно" (Enter) also confirms the actions
   listed below, which can be corrected first as under the video. Also: nobody's point, not a rally, skip
-  (S), replay (R), take back the last answer.
+  (S), replay (R), take back the last answer. **Звірити рахунок** takes the real score of the sets, shows the difference
+  and plays the places where a point may be lost (§5.8d): add the missed rally there or correct its winner.
 - **Нарізка** — "Найкращі розіграші" (opens first), "Дії гравця" or "Вибрати самому" (rallies and notes):
   a list with checkboxes, look of the video, "Зібрати відео", finished videos to download (§5.12a, 5.12b).
   The player's card in "Гравці" leads to the clips of that player.
@@ -1071,7 +1158,13 @@ Jobs list: video, kind, preset, status, progress bar with stage text and ETA, ca
 ### 9.8 Налаштування
 Theme, text size (three steps, scales the whole page), default preset with a line on what it is good for, include unreliable segments, advanced thresholds (collapsed), storage usage per
 event with "Звільнити місце на диску" shortcuts, data folder path (read-only), app version.
+"Вхід за паролем" (§5.16): switch on, change, switch off.
 "Резервні копії" (§5.13): make, restore, download, add from file, delete.
+
+### 9.8a Вхід
+Instead of every page while the app is locked: password, "Запам'ятати на цьому комп'ютері", "Увійти", and how to
+remove a forgotten password. Afterwards the same page opens again. "Заблокувати" stands at the foot of the
+sidebar and in the phone header while a password is set.
 
 ### 9.9 Довідка (`/help`)
 - The guide: first match step by step, how to film, what there is after processing, how exact the numbers

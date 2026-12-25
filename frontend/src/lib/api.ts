@@ -29,6 +29,27 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   return response.json() as Promise<T>
 }
 
+export interface AuthStatus {
+  password_set: boolean
+  signed_in: boolean
+}
+
+export const authApi = {
+  status: () => request<AuthStatus>('/auth/status'),
+  login: (password: string, remember: boolean) =>
+    request<AuthStatus>('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ password, remember }),
+    }),
+  logout: () => request<void>('/auth/logout', { method: 'POST' }),
+  /** `next` null removes the password; `current` is needed once one is set. */
+  setPassword: (next: string | null, current: string | null) =>
+    request<AuthStatus>('/auth/password', {
+      method: 'PUT',
+      body: JSON.stringify({ new: next, current }),
+    }),
+}
+
 export interface Team {
   id: string
   name: string
@@ -704,10 +725,10 @@ export const heatmapApi = {
 
 export const ralliesApi = {
   list: (videoId: string) => request<Rally[]>(`/videos/${videoId}/rallies`),
-  create: (videoId: string, frame_start: number, frame_end: number) =>
+  create: (videoId: string, frame_start: number, frame_end: number, point_team_id?: string) =>
     request<Rally>(`/videos/${videoId}/rallies`, {
       method: 'POST',
-      body: JSON.stringify({ frame_start, frame_end }),
+      body: JSON.stringify({ frame_start, frame_end, point_team_id }),
     }),
   update: (rallyId: string, data: RallyUpdate) =>
     request<Rally>(`/rallies/${rallyId}`, { method: 'PATCH', body: JSON.stringify(data) }),
@@ -754,6 +775,61 @@ export const reviewApi = {
     request<unknown>(`/rallies/${rallyId}/review`, { method: 'PUT', body: JSON.stringify(data) }),
   takeBack: (rallyId: string) =>
     request<void>(`/rallies/${rallyId}/review`, { method: 'DELETE' }),
+}
+
+/** A place where a point may have been lost or counted wrongly (SPEC §5.8d). */
+export interface ScorePlace {
+  id: string
+  /** 'missed': a pause with room for a rally; the others are about a found rally. */
+  kind: 'missed' | 'no_winner' | 'long' | 'winner' | 'extra'
+  level: 'high' | 'medium' | 'low'
+  reasons: string[]
+  points_before: [number, number]
+  video_id: string
+  fps: number
+  media_deleted: boolean
+  frame_start: number
+  frame_end: number
+  rally_id: string | null
+  /** The rally itself, or the one before the pause; null at the start of a set. */
+  rally_no: number | null
+  /** Who probably won it; for 'winner' and 'extra' who has the point now. */
+  team_id: string | null
+  /** Where in the pause the program noticed something. */
+  found: { frame_start: number; frame_end: number } | null
+}
+
+export interface SetCheck {
+  set_no: number
+  real: [number, number]
+  counted: [number, number]
+  missing: [number, number]
+  surplus: [number, number]
+  places: ScorePlace[]
+}
+
+export interface ScoreCheck {
+  event_id: string
+  team_a_id: string | null
+  team_b_id: string | null
+  needs_teams: boolean
+  rallies: number
+  real: [number, number][]
+  sets: SetCheck[]
+  /** The counted score starts its sets at other rallies than the real one. */
+  borders_differ: boolean
+  set_starts: { rally_no: number; video_id: string; start_s: number }[]
+}
+
+export const scoreCheckApi = {
+  event: (eventId: string) => request<ScoreCheck>(`/events/${eventId}/score-check`),
+  save: (eventId: string, sets: [number, number][]) =>
+    request<ScoreCheck>(`/events/${eventId}/score-check`, {
+      method: 'PUT',
+      body: JSON.stringify({ sets }),
+    }),
+  moveSets: (eventId: string) =>
+    request<ScoreCheck>(`/events/${eventId}/score-check/set-starts`, { method: 'POST' }),
 }
 
 /** In the order of the keys 1–9. */
@@ -885,6 +961,71 @@ export interface EventShots {
 export const shotsApi = {
   event: (eventId: string, scope: StatsScope = {}) =>
     request<EventShots>(`/events/${eventId}/shots${scopeQuery(scope, '?')}`),
+}
+
+/** A rally with the known players of both teams, by team id. */
+export interface CourtRally {
+  id: string
+  video_id: string
+  t_s: number
+  set_no: number
+  points_after: [number, number]
+  point_team_id: string | null
+  /** Nobody won it, by the owner's word. */
+  replayed: boolean
+  /** `full`: all six are known, so everybody else was off the court. */
+  lineups: Record<string, { numbers: number[]; full: boolean }>
+}
+
+export const onCourtApi = {
+  event: (eventId: string) =>
+    request<{ event_id: string; teams: (string | null)[]; rallies: CourtRally[] }>(
+      `/events/${eventId}/on-court`,
+    ),
+}
+
+/** What the other team did to send the ball over; null: not seen. */
+export type IncomingHit = { kind: ActionKind; team_id: string; number: number | null } | null
+
+interface DefenceMoment {
+  id: string
+  video_id: string
+  rally_id: string
+  t_s: number
+  /** The team that defended. */
+  team_id: string
+  at: CourtPlace
+  hit: IncomingHit
+}
+
+/** A ball that came down on the half of the team that lost the rally. */
+export interface Fall extends DefenceMoment {
+  /** Of the closest player; null: nobody was seen, or without a number. */
+  number: number | null
+  /** Nobody of the team touched it, it came off the team's block, or was touched and lost. */
+  how: 'untouched' | 'block' | 'touched'
+  /** False: the ball was lost from sight before the floor, so the place is estimated. */
+  seen: boolean
+  /** The team at that moment, closest first. */
+  players: { number: number | null; label: string; at: CourtPlace; away_m: number }[]
+}
+
+/** A ball from the other team that was played on; the number is that of the first touch. */
+export interface Held extends DefenceMoment {
+  number: number | null
+}
+
+export interface EventDefence {
+  event_id: string
+  falls: Fall[]
+  held: Held[]
+  /** Within this distance a player could have reached the ball. */
+  near_m: number
+}
+
+export const defenceApi = {
+  event: (eventId: string, scope: StatsScope = {}) =>
+    request<EventDefence>(`/events/${eventId}/defence${scopeQuery(scope, '?')}`),
 }
 
 /** One estimate and where in the videos it was made; the error is one standard deviation. */

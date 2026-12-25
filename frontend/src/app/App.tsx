@@ -1,6 +1,7 @@
 import { Navigate, Route, Routes } from 'react-router-dom'
 
 import { Layout } from '@/app/layout'
+import { PasswordGate } from '@/features/auth/PasswordGate'
 import CalibrationPage from '@/pages/CalibrationPage'
 import ComparePage from '@/pages/ComparePage'
 import EventPage from '@/pages/EventPage'
@@ -14,6 +15,14 @@ import TeamsPage from '@/pages/TeamsPage'
 import TrackEditorPage from '@/pages/TrackEditorPage'
 
 export default function App() {
+  return (
+    <PasswordGate>
+      <Pages />
+    </PasswordGate>
+  )
+}
+
+function Pages() {
   return (
     <Routes>
       <Route element={<Layout />}>

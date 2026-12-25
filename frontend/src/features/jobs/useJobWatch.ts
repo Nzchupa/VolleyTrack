@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
@@ -15,13 +15,41 @@ const MESSAGE_MS = 15_000
 // DE: Keine Schritte der Verarbeitung: sie haben einen eigenen Fortschritt.
 const SEPARATE = ['export', 'starters']
 
+/** Everything worked out by the jobs. */
+const DERIVED_QUERIES = [
+  'videos',
+  'video',
+  'overlay',
+  'positions',
+  'tracks',
+  'lineups',
+  'rallies',
+  'score',
+  'heatmap',
+  'event-stats',
+  'notes',
+  'actions',
+  'event-actions',
+  'event-shots',
+  'event-defence',
+  'scout',
+  'highlights',
+  'review',
+  'score-check',
+  'profile',
+  'compare',
+]
+
 /**
  * Follows the jobs on every page: the progress of the running video in percent (null when
  * nothing runs), also in the title of the tab, and a message when a video is ready.
+ * When the last job ends, everything derived from it is loaded again, whatever page is open.
+ * DE: Endet der letzte Job, wird alles daraus Abgeleitete neu geladen, egal auf welcher Seite.
  */
 export function useJobWatch(): number | null {
   const { t } = useTranslation()
   const navigate = useNavigate()
+  const queryClient = useQueryClient()
   const jobs = useQuery({
     queryKey: ['jobs'],
     queryFn: () => jobsApi.list(),
@@ -30,6 +58,19 @@ export function useJobWatch(): number | null {
         ? 2000
         : false,
   }).data
+
+  const active = jobs?.some((job) => job.status === 'queued' || job.status === 'running')
+  const wasActive = useRef(false)
+  useEffect(() => {
+    if (wasActive.current && active === false) {
+      for (const key of DERIVED_QUERIES) {
+        void queryClient.invalidateQueries({ queryKey: [key] })
+      }
+    }
+    if (active !== undefined) {
+      wasActive.current = active
+    }
+  }, [active, queryClient])
 
   const before = useRef<Job[]>()
   useEffect(() => {

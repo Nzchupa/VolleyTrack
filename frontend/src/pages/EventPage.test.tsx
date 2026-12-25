@@ -21,6 +21,7 @@ describe('EventPage', () => {
         return json({ event_id: 'e1', needs_teams: true, rallies: [rally], sets: [], sets_won: [0, 0] })
       }
       if (url.endsWith('/events/e1/review')) return json({ rallies: 1, reviewed: 0, doubtful: [] })
+      if (url.endsWith('/events/e1/score-check')) return json({ needs_teams: true, rallies: 1, real: [], sets: [] })
       if (url.endsWith('/events/e1/stats')) return json({ players: {} })
       if (/\/(overlay|positions)/.test(url)) return json({ fps: 25, frames: [], tracks: {} })
       return json([])

@@ -15,8 +15,10 @@ export const DERIVED_FROM_RALLIES = [
   'actions',
   'event-actions',
   'event-shots',
+  'event-defence',
   'highlights',
   'review',
+  'score-check',
 ]
 
 /** Patch a rally and refresh everything derived from it (score, stats, timeline). */

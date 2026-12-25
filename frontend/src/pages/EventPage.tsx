@@ -29,6 +29,7 @@ import { PlayerView } from '@/features/player/PlayerView'
 import { REEL_MODES } from '@/features/reels/mode'
 import { ReelTab } from '@/features/reels/ReelTab'
 import { ReviewPanel } from '@/features/review/ReviewPanel'
+import { ScoreCheckPanel } from '@/features/score/ScoreCheckPanel'
 import { useUploads } from '@/features/upload/uploads'
 import { useUploadVideos } from '@/features/upload/useUploadVideos'
 import { downloadExport, eventsApi, jobsApi, settingsApi, teamsApi, videosApi, type Event, type Team, type Video } from '@/lib/api'
@@ -49,7 +50,7 @@ export default function EventPage() {
   const [params, setParams] = useSearchParams()
   const tab = TABS.find((value) => value === params.get('tab')) ?? 'videos'
   function setTab(value: string) {
-    changeParams({ tab: value, review: null })
+    changeParams({ tab: value, review: null, check: null })
   }
   function changeParams(changes: Record<string, string | null>) {
     setParams(
@@ -67,8 +68,8 @@ export default function EventPage() {
     )
   }
   const openVideo = (videoId: string, time = 0) =>
-    changeParams({ tab: 'videos', video: videoId, t: time.toFixed(1) })
-  const showPlayer = (player: string) => changeParams({ tab: 'players', player })
+    changeParams({ tab: 'videos', video: videoId, t: time.toFixed(1), check: null })
+  const showPlayer = (player: string) => changeParams({ tab: 'players', player, people: null })
   const [editOpen, setEditOpen] = useState(false)
   const openVideos = () => setTab('videos')
 
@@ -196,9 +197,12 @@ export default function EventPage() {
           eventId={eventId!}
           part={params.get('part') ?? ''}
           onPartChange={(part) => changeParams({ part: part || null })}
+          view={params.get('people') ?? ''}
+          onViewChange={(people) => changeParams({ people: people || null })}
           playerKey={params.get('player')}
           onPlayerChange={(player) => changeParams({ player })}
           onOpenVideos={openVideos}
+          onOpenRallies={() => setTab('rallies')}
           onWatch={openVideo}
         />
       )}
@@ -220,7 +224,14 @@ export default function EventPage() {
       {tab === 'rallies' && params.has('review') && (
         <ReviewPanel eventId={eventId!} onClose={() => changeParams({ review: null })} />
       )}
-      {tab === 'rallies' && !params.has('review') && (
+      {tab === 'rallies' && !params.has('review') && params.has('check') && (
+        <ScoreCheckPanel
+          eventId={eventId!}
+          onClose={() => changeParams({ check: null })}
+          onWatch={openVideo}
+        />
+      )}
+      {tab === 'rallies' && !params.has('review') && !params.has('check') && (
         <RalliesTab
           eventId={eventId!}
           onOpenVideos={openVideos}
@@ -228,7 +239,10 @@ export default function EventPage() {
           part={params.get('part') ?? ''}
           onPartChange={(part) => changeParams({ part: part || null })}
           onReview={() => changeParams({ review: '1' })}
-          onShowPlayers={(rallyId) => changeParams({ tab: 'players', part: `rally:${rallyId}` })}
+          onCheckScore={() => changeParams({ check: '1' })}
+          onShowPlayers={(rallyId) =>
+            changeParams({ tab: 'players', part: `rally:${rallyId}`, people: null })
+          }
         />
       )}
 
@@ -252,26 +266,6 @@ export default function EventPage() {
     </div>
   )
 }
-
-const DERIVED_QUERIES = [
-  'videos',
-  'video',
-  'overlay',
-  'positions',
-  'tracks',
-  'lineups',
-  'rallies',
-  'score',
-  'heatmap',
-  'event-stats',
-  'notes',
-  'actions',
-  'event-actions',
-  'event-shots',
-  'scout',
-  'highlights',
-  'review',
-]
 
 interface VideoTabProps {
   eventId: string
@@ -331,19 +325,6 @@ function VideoTab({
     refetchInterval: anyActive ? 4000 : false,
   })
   const settings = useQuery({ queryKey: ['settings'], queryFn: settingsApi.get })
-  // When the last job ends, everything derived from it is out of date.
-  // DE: Endet der letzte Job, ist alles daraus Abgeleitete veraltet.
-  const wasActive = useRef(false)
-  useEffect(() => {
-    if (wasActive.current && anyActive === false) {
-      for (const key of DERIVED_QUERIES) {
-        void queryClient.invalidateQueries({ queryKey: [key] })
-      }
-    }
-    if (anyActive !== undefined) {
-      wasActive.current = anyActive
-    }
-  }, [anyActive, queryClient])
   const jobsFor = (videoId: string) => (jobs.data ?? []).filter((job) => job.video_id === videoId)
 
   const isProcessing = (videoId: string) =>
@@ -439,7 +420,7 @@ function VideoTab({
     // The order decides the score and the rally list too.
     // DE: Die Reihenfolge bestimmt auch Spielstand und Ballwechselliste.
     onSettled: () => {
-      for (const key of ['videos', 'score', 'event-stats']) {
+      for (const key of ['videos', 'score', 'score-check', 'event-stats']) {
         void queryClient.invalidateQueries({ queryKey: [key, eventId] })
       }
     },

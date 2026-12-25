@@ -8,6 +8,7 @@ import { EmptyState } from '@/components/EmptyState'
 import { ErrorState } from '@/components/ErrorState'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
+import { Chips } from '@/components/ui/chips'
 import {
   actionsApi,
   measuresApi,
@@ -22,6 +23,7 @@ import { formatNumber } from '@/lib/format'
 import { useMediaQuery } from '@/lib/useMediaQuery'
 
 import { PlayerPanel } from './PlayerPanel'
+import { PlusMinusView } from './PlusMinusView'
 import { parseScope, reliability } from './scope'
 import { ScopeSelect } from './ScopeSelect'
 import { SeenShare } from './SeenShare'
@@ -34,16 +36,22 @@ const SHORT_TRACK_S = 10
 // A rally only lasts seconds. DE: Ein Ballwechsel dauert nur Sekunden.
 const SHORT_IN_RALLY_S = 1
 
+const VIEWS = ['', 'plusminus'] as const
+
 interface PlayersTabProps {
   eventId: string
   /** Set or rally shown, as in the address (see scope.ts). */
   part: string
   onPartChange: (part: string) => void
+  /** Numbers of the players or their plus-minus; as in the address. */
+  view: string
+  onViewChange: (view: string) => void
   /** Key of the player whose details are open. */
   playerKey: string | null
   onPlayerChange: (key: string | null) => void
   /** Opens the videos of the event, where the missing step is done. */
   onOpenVideos: () => void
+  onOpenRallies: () => void
   /** Opens a video at a time. */
   onWatch: (videoId: string, time: number) => void
 }
@@ -58,9 +66,12 @@ export function PlayersTab({
   eventId,
   part,
   onPartChange,
+  view,
+  onViewChange,
   playerKey,
   onPlayerChange,
   onOpenVideos,
+  onOpenRallies,
   onWatch,
 }: PlayersTabProps) {
   const { t } = useTranslation()
@@ -92,11 +103,41 @@ export function PlayersTab({
   const videos = useQuery({ queryKey: ['videos', eventId], queryFn: () => videosApi.list(eventId) })
   const teams = useEventTeams(eventId)
 
+  const views = (
+    <Chips
+      label={t('players.view')}
+      value={view}
+      onChange={onViewChange}
+      items={VIEWS.map((value) => ({ value, label: t(`players.views.${value || 'table'}`) }))}
+    />
+  )
+  if (view === 'plusminus') {
+    // One rally says nothing here: show the whole event (DE: ein Ballwechsel sagt hier nichts).
+    const inSet = scope.set_no ? part : ''
+    return (
+      <div className="mt-4 space-y-4">
+        {views}
+        <ScopeSelect eventId={eventId} value={inSet} onChange={onPartChange} withRallies={false} />
+        <PlusMinusView
+          eventId={eventId}
+          part={inSet}
+          onOpenRallies={onOpenRallies}
+          onWatch={onWatch}
+        />
+      </div>
+    )
+  }
+
   if (stats.isPending) {
     return <p className="mt-4 text-sm text-muted-foreground">{t('common.loading')}</p>
   }
 
-  const select = <ScopeSelect eventId={eventId} value={part} onChange={onPartChange} />
+  const select = (
+    <>
+      {views}
+      <ScopeSelect eventId={eventId} value={part} onChange={onPartChange} />
+    </>
+  )
 
   if (stats.isError && !stats.data) {
     return (

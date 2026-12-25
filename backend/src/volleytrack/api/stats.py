@@ -16,6 +16,7 @@ from volleytrack.db.models import User
 from volleytrack.db.session import get_db
 from volleytrack.services import export as export_service
 from volleytrack.services import measures as measures_service
+from volleytrack.services import oncourt as oncourt_service
 from volleytrack.services import profile as profile_service
 from volleytrack.services import report as report_service
 from volleytrack.services import score as score_service
@@ -70,6 +71,18 @@ def event_measures(
     data = measures_service.event_measures(
         db, user, storage, event_id, set_no=set_no, rally_id=rally_id
     )
+    if data is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "event not found")
+    return data
+
+
+@router.get("/events/{event_id}/on-court")
+def event_lineups(event_id: str, db: Db, user: CurrentUser, storage: StorageDep):
+    """Who was on the court in every rally, and who won it (SPEC §5.9i).
+
+    DE: Wer in jedem Ballwechsel auf dem Feld stand und wer ihn gewann.
+    """
+    data = oncourt_service.event_lineups(db, user, storage, event_id)
     if data is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "event not found")
     return data

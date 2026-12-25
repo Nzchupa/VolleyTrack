@@ -9,6 +9,7 @@ from volleytrack.api import (
     actions,
     analysis,
     anchors,
+    auth,
     backups,
     calibration,
     demo,
@@ -22,6 +23,7 @@ from volleytrack.api import (
     processing,
     rallies,
     review,
+    score_check,
     settings,
     stats,
     teams,
@@ -31,6 +33,7 @@ from volleytrack.api import (
 
 api_router = APIRouter()
 api_router.include_router(health.router)
+api_router.include_router(auth.router)
 api_router.include_router(me.router)
 api_router.include_router(teams.router)
 api_router.include_router(events.router)
@@ -42,6 +45,7 @@ api_router.include_router(exports.router)
 api_router.include_router(analysis.router)
 api_router.include_router(rallies.router)
 api_router.include_router(review.router)
+api_router.include_router(score_check.router)
 api_router.include_router(track_edits.router)
 api_router.include_router(lineups.router)
 api_router.include_router(anchors.router)

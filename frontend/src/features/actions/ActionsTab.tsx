@@ -16,6 +16,7 @@ import { formatNumber } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
 import { AttackView } from './AttackView'
+import { DefenceView } from './DefenceView'
 import { PairsTable } from './PairsTable'
 import { ReceptionView } from './ReceptionView'
 import { ShotView } from './ShotView'
@@ -36,7 +37,7 @@ interface ActionsTabProps {
   onShowPlayer: (playerKey: string) => void
 }
 
-const VIEWS = ['', 'shots', 'attack', 'pairs', 'reception'] as const
+const VIEWS = ['', 'shots', 'attack', 'pairs', 'reception', 'defence'] as const
 
 type Row = StatsRow & PlayerActions
 
@@ -140,6 +141,14 @@ export function ActionsTab({
         <PairsView eventId={eventId} part={part} teams={teams} onWatch={onWatch} />
       ) : view === 'reception' ? (
         <ReceptionView
+          eventId={eventId}
+          part={part}
+          teams={teams}
+          onWatch={onWatch}
+          onShowPlayer={onShowPlayer}
+        />
+      ) : view === 'defence' ? (
+        <DefenceView
           eventId={eventId}
           part={part}
           teams={teams}

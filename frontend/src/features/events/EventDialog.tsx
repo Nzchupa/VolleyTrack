@@ -6,6 +6,7 @@ import { toast } from 'sonner'
 
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
+import { DERIVED_FROM_RALLIES } from '@/features/score/useRallyUpdate'
 import { eventsApi, type Event } from '@/lib/api'
 
 import { toForm, toPayload } from './eventForm'
@@ -37,7 +38,7 @@ export function EventDialog({ open, event, onClose }: EventDialogProps) {
     onSuccess: () => {
       // The teams decide the score and the names in the statistics.
       // DE: Die Teams bestimmen Spielstand und Namen in der Statistik.
-      for (const key of ['events', 'event', 'score', 'event-stats']) {
+      for (const key of ['events', 'event', ...DERIVED_FROM_RALLIES]) {
         void queryClient.invalidateQueries({ queryKey: [key] })
       }
       toast.success(t('common.saved'))

@@ -6,7 +6,7 @@ import App from '@/app/App'
 import { Providers } from '@/app/providers'
 
 describe('App shell', () => {
-  it('renders Ukrainian navigation and the default page', () => {
+  it('renders Ukrainian navigation and the default page', async () => {
     render(
       <Providers>
         <MemoryRouter>
@@ -15,7 +15,7 @@ describe('App shell', () => {
       </Providers>,
     )
 
-    expect(screen.getAllByText('Події').length).toBeGreaterThan(0)
+    expect((await screen.findAllByText('Події')).length).toBeGreaterThan(0)
     expect(screen.getAllByText('Команди').length).toBeGreaterThan(0)
     expect(screen.getAllByText('VolleyTrack').length).toBeGreaterThan(0)
   })

@@ -208,6 +208,54 @@ def test_a_late_key_means_the_touch_before_it(api, match) -> None:
     assert (ours, 3) not in rows
 
 
+def test_a_tag_replaces_its_own_touch_only(api, match) -> None:
+    client = api.client
+    event_id, video_id, ours, theirs, rallies = match
+    _write_plays(api, video_id, {rallies[0]: [
+        _found(150, "set", ours, 2), _found(170, "attack", ours, 3), _found(174, "block", theirs, 9)
+    ]})  # fmt: skip
+
+    def listed() -> list[tuple]:
+        rows = client.get(f"/api/videos/{video_id}/actions").json()
+        return [(a["frame_idx"], a["kind"], a["number"], a["source"]) for a in rows]
+
+    block, set_ = (174, "block", 9, "auto"), (150, "set", 2, "auto")
+    # Confirmed, a little late, very late (DE: bestätigt, etwas zu spät, sehr spät).
+    for frame in (170, 176, 170 + int(1.0 * FPS)):
+        tag = _tag(client, video_id, frame, "attack", ours, 3)
+        # Before its block, however late the key (DE: vor dem Block, egal wie spät die Taste).
+        assert listed() == [set_, (frame, "attack", 3, "manual"), block]
+        client.delete(f"/api/actions/{tag['id']}")
+    # The false block goes, the attack before it stays (DE: nur der falsche Block geht).
+    wrong = _tag(client, video_id, 174, "none", theirs, 9)
+    assert listed()[:2] == [set_, (170, "attack", 3, "auto")]
+    client.delete(f"/api/actions/{wrong['id']}")
+    # An attack the program missed leaves the block after it alone; a wrong team is corrected.
+    # DE: Ein übersehener Angriff lässt den Block stehen; ein falsches Team wird korrigiert.
+    _write_plays(api, video_id, {rallies[0]: [
+        _found(174, "block", theirs, 9), _found(190, "dig", ours, 1)
+    ]})  # fmt: skip
+    _tag(client, video_id, 170, "attack", ours, 3)
+    _tag(client, video_id, 191, "dig", theirs, 5)
+    assert listed() == [(170, "attack", 3, "manual"), block, (191, "dig", 5, "manual")]
+
+
+def test_nothing_is_touched_right_around_a_serve(api, match) -> None:
+    event_id, video_id, ours, theirs, rallies = match
+    _write_plays(api, video_id, {rallies[0]: [
+        _found(127, "over", theirs), _found(155, "reception", theirs)
+    ]})  # fmt: skip
+    _tag(api.client, video_id, 127, "serve", ours, 8)
+    rows = api.client.get(f"/api/videos/{video_id}/actions").json()
+    assert [(a["frame_idx"], a["kind"]) for a in rows] == [(127, "serve"), (155, "reception")]
+    # A serve tagged late leaves the reception alone (DE: späte Taste lässt die Annahme stehen).
+    _write_plays(api, video_id, {rallies[0]: [
+        _found(105, "serve", ours), _found(130, "reception", theirs)
+    ]})  # fmt: skip
+    rows = api.client.get(f"/api/videos/{video_id}/actions").json()
+    assert [(a["frame_idx"], a["kind"]) for a in rows] == [(127, "serve"), (130, "reception")]
+
+
 def test_confirmed_actions_stay_on_the_attack_map(api, match) -> None:
     client = api.client
     event_id, video_id, ours, theirs, rallies = match

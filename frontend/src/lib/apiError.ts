@@ -9,6 +9,9 @@ export class ApiError extends Error {
   }
 }
 
+/** Sent when the API answers "password required": the app shows the sign-in screen. */
+export const LOCKED_EVENT = 'volleytrack:locked'
+
 function detailOf(body: string): string | null {
   try {
     const detail = (JSON.parse(body) as { detail?: unknown }).detail
@@ -25,6 +28,9 @@ function detailOf(body: string): string | null {
  * unbekannte bekommen einen Satz je Status plus Detail, nie rohes JSON.
  */
 export function apiError(status: number, body = ''): ApiError {
+  if (status === 401) {
+    window.dispatchEvent(new Event(LOCKED_EVENT))
+  }
   const detail = detailOf(body)
   const slug = detail?.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '')
   if (slug && i18n.exists(`apiError.detail.${slug}`)) {

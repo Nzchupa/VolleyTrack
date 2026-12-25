@@ -99,9 +99,12 @@ function Harness() {
           eventId="e"
           part=""
           onPartChange={() => {}}
+          view=""
+          onViewChange={() => {}}
           playerKey={key}
           onPlayerChange={setKey}
           onOpenVideos={() => {}}
+          onOpenRallies={() => {}}
           onWatch={watch}
         />
       </MemoryRouter>

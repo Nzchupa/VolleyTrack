@@ -18,10 +18,12 @@ from app_driver import App, Footage
 from openpyxl import load_workbook
 from sqlalchemy import delete, func, select
 
+from volleytrack.core.storage import LocalStorage
 from volleytrack.cv import ball as ball_cv
 from volleytrack.cv import drawn_match as sm
 from volleytrack.db import session as db_session_module
 from volleytrack.db.models import Base, Calibration, Job, User, Video
+from volleytrack.services import jobs as jobs_service
 from volleytrack.services import track_edits as track_edits_service
 from volleytrack.worker import processor as processor_module
 
@@ -427,6 +429,51 @@ def test_attack_map_and_reception_quality(match: App, footage: Footage) -> None:
     assert sorted(seen) == sorted(s["id"] for s in found["shots"])
 
 
+def test_holes_in_the_defence(match: App, footage: Footage) -> None:
+    """Where the ball came down and how far the closest player was, against the drawing.
+
+    DE: Wo der Ball aufkam und wie weit der nächste Spieler weg war, verglichen mit der Zeichnung.
+    """
+    found = match.get(f"/events/{match.ids['event']}/defence")
+    videos = [match.ids["video1"], match.ids["video2"]]
+    drawn = []
+    for video, half in zip(videos, footage.truth, strict=True):
+        for rally in half.rallies:
+            x, y = rally.landing_m
+            if not (0 <= x <= 9 and 0 <= y <= 18):
+                continue
+            loser = "B" if rally.winner == "A" else "A"
+            away = min(
+                np.hypot(*(path[rally.landing_frame] - (x, y)))
+                for (team, _), path in half.paths.items()
+                if team == loser
+            )
+            at = (x, y) if y < 9 else (9 - x, 18 - y)
+            drawn.append((video, rally.landing_frame / sm.FPS, match.ids[loser], at, away))
+    assert len(drawn) >= 4
+    good = 0
+    for video, t_s, team_id, at, away in drawn:
+        fall = next(
+            (
+                f for f in found["falls"]
+                if f["video_id"] == video and abs(f["t_s"] - t_s) < 0.5 and f["team_id"] == team_id
+            ),
+            None,
+        )  # fmt: skip
+        if fall is None:
+            continue
+        assert np.hypot(fall["at"]["x_m"] - at[0], fall["at"]["y_m"] - at[1]) < 1.0
+        # A drawn figure at the net may pass for a block, but nobody dug these balls.
+        # DE: Eine Figur am Netz kann als Block gelten, abgewehrt hat diese Bälle niemand.
+        assert fall["how"] in ("untouched", "block")
+        assert len(fall["players"]) >= 5
+        assert fall["players"][0]["away_m"] == pytest.approx(away, abs=1.0)
+        good += 1
+    assert good >= 0.8 * len(drawn)
+    assert len(found["falls"]) <= len(drawn)
+    assert found["held"]
+
+
 def test_power_cut_during_detection(match: App, monkeypatch) -> None:
     video = match.ids["video1"]
     before = match.get(f"/videos/{video}/tracks")
@@ -696,3 +743,38 @@ def test_whole_match_from_one_calibration(empty_app: App, footage: Footage) -> N
     assert [v["status"] for v in app.get(f"/events/{event}/videos")] == ["processed"] * 2
     for video, truth in zip(videos, footage.truth, strict=True):
         assert len(app.get(f"/videos/{video}/rallies")) == len(truth.rallies)
+
+
+def test_lost_rally_is_found_by_the_real_score(match: App, footage: Footage, monkeypatch) -> None:
+    """The search misses the last rally of file 1; the entered score and the ball give it back.
+
+    DE: Die Suche übersieht den letzten Ballwechsel von Datei 1; Spielstand und Ball bringen
+    ihn zurück.
+    """
+    real = footage.truth[0].rallies[-1]
+    search = processor_module.detect_rallies
+    monkeypatch.setattr(processor_module, "detect_rallies", lambda *a, **kw: search(*a, **kw)[:-1])
+    factory = db_session_module.get_session_factory()
+    with factory() as db:
+        video = db.get(Video, match.ids["video1"])
+        jobs_service.add_stats_job(db, LocalStorage(match.data_dir), video)
+        db.commit()
+    match.work()
+    assert (
+        len(match.get(f"/videos/{match.ids['video1']}/rallies"))
+        == len(footage.truth[0].rallies) - 1
+    )
+
+    url = f"/events/{match.ids['event']}/score-check"
+    [first, second] = match.put(url, sets=[[2, 1], [1, 1]])["sets"]
+    assert (sum(first["missing"]), second["missing"]) == (1, [0, 0])
+    place = first["places"][0]
+    assert place["video_id"] == match.ids["video1"] and "serve_seen" in place["reasons"]
+    found = place["found"]
+    assert found["frame_start"] <= real.serve_frame <= real.landing_frame <= found["frame_end"]
+    match.post(
+        f"/videos/{match.ids['video1']}/rallies", **found, point_team_id=match.ids[real.winner]
+    )
+    match.work()
+    checked = match.get(url)["sets"]
+    assert [s["missing"] + s["surplus"] for s in checked] == [[0, 0, 0, 0]] * 2

@@ -1067,3 +1067,87 @@ PRs 54–60 were joined on one branch and the joined code was read and tested. F
   "експорт") follow DESIGN §8.
 
 **Limits.** Drawn matches, short clips and the control set of serves only: no whole real match, no laptop, no GPU.
+
+## Plus-minus of players and combinations (D67) 2026-12-25
+
+- "Гравці" → "Плюс-мінус": rallies won and lost with and without every player, best pairs, trios and sixes, for the
+  match or a set. Every number opens its rallies with their lineups. SPEC §5.9i. No migration, no new package.
+- It rests on jersey numbers and point winners. The page says in how many rallies all six are known and how many have
+  no winner; both improve by correcting numbers and points, without processing again.
+
+**Limits.** Checked on invented matches and the drawn demo only, not on a real match: how often all six are known there is
+not measured. The limits (25 % of a rally, gaps of 2 rallies, 10 rallies) were chosen, not tuned. One match says little about
+a player: teammates and opponents are in the number too. Not in Excel, PDF or the player's profile.
+
+**How to verify:** `./scripts/dev.sh`, open a processed match with numbers, "Гравці" → "Плюс-мінус". Open a player and
+compare a few lineups with the video. `cd backend && uv run pytest tests/unit/test_known_lineups.py tests/integration/test_oncourt.py`
+
+## Password of the app (D69) 2026-12-25
+
+- Optional, set in "Налаштування" → "Вхід за паролем"; without it nothing changes. SPEC §5.16, §9.8a.
+- No migration and no new package: `users.password_hash` existed since the first migration.
+- `tests/integration/test_auth.py` asks every endpoint of the API without a session and expects 401, so a new
+  endpoint that forgets `get_current_user` fails the test.
+- The unsaved-points question of "Розмітка поля" is also asked by "Заблокувати".
+
+**Limits.** Files on the disk are not encrypted. "Заблокувати" clears the cookie of this browser; a copy of the
+cookie taken before would work until it runs out or the password changes. `reset-password.bat` was not run on Windows,
+only the command behind it.
+
+**How to verify:** set a password, reload in a private window, sign in, lock. Then run `reset-password.bat`.
+
+## Holes in the defence 2026-12-25
+
+- Tab "Дії" has a new view "Дірки в захисті" (SPEC §5.9j, D66): where the ball came down on a team's half, who stood
+  closest, and of how many balls that came there. No migration, no new package, no new processing step.
+- Chosen by Claude: 2 m as the limit of "near", squares of 3 m, balls that go out off a touch are not counted.
+
+Measured:
+
+- Drawn match: places within 1 m, distance of the closest player within 1 m of the drawing, at least 80 % of
+  the falls found (`tests/e2e`, `test_holes_in_the_defence`).
+- Owner's hall, 12 labelled rallies: 5 gave a landing inside the court, and only 1 of these was seen on the floor,
+  the other 4 were estimated from the last flight. Whether those places are right was not established.
+- Not measured: a whole real match.
+
+### How to verify
+- Open a processed match, tab "Дії", "Дірки в захисті". Choose a row: the players appear on the map; compare them
+  with the video (triangle button).
+- `uv run pytest tests/unit/test_defence.py tests/integration/test_defence_api.py`, `uv run pytest -m e2e -k holes`
+
+## Lost points found by the real score (D68) 2026-12-25
+
+- "Розіграші" → "Звірити рахунок": enter how the sets ended, the program shows what is missing and where to look first.
+  SPEC §5.8d. No migration, no new package.
+- `services/score_check.py`, `cv/missed.py`, `GET/PUT /events/{id}/score-check`, `POST …/set-starts`.
+- **Checked:** made-up sets with 4 rallies removed from 46 (20 sets): every removed rally lies in one of the first 8 places.
+  Their pauses are regular (14–22 s), so this shows that the logic works, not how good it is on a real match. Drawn
+  match through the whole pipeline: a rally hidden from the search is found by its serve, added, and the score agrees.
+- **Not measured:** a real match (which places are shown, how often a warm-up ball looks like a serve), the time the extra
+  search takes on the laptop.
+
+### How to verify
+- `./scripts/dev.sh`, open a processed match, "Розіграші" → "Звірити рахунок", enter the real score.
+- An older video shows the pauses at once; serves seen in pauses appear after its next recomputation (any added rally).
+- `uv run pytest tests/unit/test_score_check.py tests/unit/test_missed.py tests/integration/test_lost_points.py`
+
+## Check of the joined functions 2026-12-25
+
+PRs 62–65 were joined on one branch and the joined code was read and tested. Found and fixed:
+
+- **A confirmed attack deleted the block after it, and a late key counted the attack twice.** A tag removed every action
+  found within 0.7 s. It now replaces only its own one (`same_touches` in `services/actions.py`, SPEC §5.9a), and a tag
+  set late keeps the place of the touch in the order, so the block still answers the attack. Old tags count anew at once.
+- **Taking back an answer in "Звірити рахунок" also dropped the answer given before** in the review of doubtful rallies,
+  with its actions. Now only the last answer goes. A second answer no longer opens a confirmed list of actions.
+- **A set entered as 0 : 0** (not filmed) made "Звірити рахунок" fail.
+- **A pause between two sets** was listed twice under one id when both sets lacked points; skipping one skipped both.
+- **Results of a recomputation showed up only in the tab "Відео".** They now reload on every page. In "Звірити рахунок" the
+  place on the screen stays meanwhile, with the marks set in it.
+- Changing the teams of an event reloads the new views too.
+
+**Checked.** Unit, API, frontend and e2e tests; demo match in the browser: every found action confirmed one by one without
+losing another, score check, password (the new endpoints answer 401 while locked), 375, 768 and 1280 px in the dark theme.
+
+**Limits.** Drawn match only: no whole real match, no laptop, no GPU. `reset-password.bat` not run on Windows. The control
+set of serves was not measured again, since nothing in the search for serves changed.
