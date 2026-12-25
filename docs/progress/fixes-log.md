@@ -1151,3 +1151,30 @@ losing another, score check, password (the new endpoints answer 401 while locked
 
 **Limits.** Drawn match only: no whole real match, no laptop, no GPU. `reset-password.bat` not run on Windows. The control
 set of serves was not measured again, since nothing in the search for serves changed.
+
+## Rallies, winners and sides on a whole set (D70) 2026-12-25
+
+- `cv/rally_check.py` (new), `services/plays.py`, `cv/teams.py`, SPEC §5.6, §5.8, §5.8b. No migration, no new package,
+  no change in the interface.
+- **Measured** on set 1 of one match (27 min, 46 rallies, eco preset), processed twice on the laptop (A, B). The true
+  servers and winners were read from the scoreboard in the picture. Manual input was taken out before measuring.
+
+| | A before | A after | B before | B after |
+|---|---|---|---|---|
+| rallies found (of 46) | 44 | 46 | 45 | 46 |
+| false rallies | 4 | 0 | 6 | 0 |
+| winner right / wrong / open | 34 / 7 / 3 | 43 / 1 / 2 | 31 / 5 / 9 | 43 / 0 / 3 |
+| server right / wrong | 33 / 7 | 44 / 2 | 36 / 5 | 44 / 1 |
+| far team: time on the wrong half | 8.3 % | 1.1 % | 8.8 % | 1.4 % |
+| near team: time on the wrong half | 3.5 % | 5.2 % | 3.1 % | 4.7 % |
+| more than 6 of the far team on court | 13.5 % | 1.3 % | 13.6 % | 1.2 % |
+
+- The near team's share grew because its blockers now belong to it: a jumping player's feet project behind the net.
+- Control set of serves (`scripts/check-serves.py`): unchanged, 46 of 47 and 7 of 7 right, none wrong.
+- An ace whose ball was not searched for (eco preset) is found only by the joy after it, so it starts a few seconds late.
+- **Limits.** The rules were written on this one set, so the numbers are optimistic; another whole match with known points
+  is needed. A rally whose ball was never seen can still be missed, and the landing alone is right in about 6 of 10 cases.
+
+### How to verify
+- Update, press "Обробити" on a video again, compare "Розіграші" with the real score. Points entered by hand stay.
+- `uv run pytest tests/unit/test_rally_check.py tests/unit/test_plays.py tests/unit/test_teams.py`

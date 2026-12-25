@@ -42,13 +42,27 @@ MISSED_FILE = "missed.json"
 # DE: Der Ball wird vom Aufwurf bis zum Boden betrachtet, nie bis in den nächsten Ballwechsel.
 LEAD_S = 2.0
 TAIL_S = 1.5
-# With a longer break a rally in between may have been missed, so the next server says nothing.
-# DE: Bei längerer Pause kann ein Ballwechsel fehlen; dann sagt der nächste Aufschlag nichts.
-NEXT_SERVE_S = 45.0
+# After a pause like this a rally in between may have been missed: the next server still says
+# more than the landing, but the owner should look. A time-out makes such a pause too; only
+# after a set break the next server says nothing.
+# DE: Nach so einer Pause kann ein Ballwechsel fehlen: der nächste Aufschlag sagt noch mehr
+# als der Aufprall, aber der Besitzer soll hinsehen. Auch eine Auszeit dauert so lange; erst
+# nach einer Satzpause sagt der nächste Aufschlag nichts.
+SURE_PAUSE_S = 45.0
+NEXT_SERVE_S = 75.0
 # A serve nobody touched afterwards counts from this height and speed on.
 # DE: Ein Aufschlag, den danach niemand berührte, zählt ab dieser Höhe und diesem Tempo.
 ALONE_Z_M = 1.8
 ALONE_MPS = 9.0
+# Later than this a ball hit across is not the serve any more (DE: später kein Aufschlag mehr).
+LATEST_SERVE_S = 8.0
+# Weaker signs of the serve: the first ball comes over the net this fast, or somebody seen
+# hits it from this high up and nobody touches it again.
+# DE: Schwächere Zeichen: der erste Ball kommt so schnell übers Netz, oder jemand schlägt ihn
+# aus dieser Höhe und keiner berührt ihn mehr.
+FAST_MPS = 20.0
+HIGH_Z_M = 2.5
+WEAK_WITHIN_S = 4.0
 
 
 @dataclass(frozen=True)
@@ -85,7 +99,7 @@ def find_plays(
     tracks: dict[int, dict],
     kept: Kept | None = None,
 ) -> dict[str, dict]:
-    """Rally id → ``{"touches", "ending", "winner"}``, JSON-ready.
+    """Rally id → ``{"touches", "ending", "winner", "server"}``, JSON-ready.
 
     ``tracks``: track number → its ``team_id``, ``number`` and ``identity``. ``kept``: rallies
     with the same ball and people as in an earlier run are not worked out again.
@@ -235,7 +249,11 @@ def _winner(ending: Ending | None, touches: Sequence[Touch], team_on: dict[int, 
     if ending is not None and ending.winner_side is not None:
         team_id = team_on.get(ending.winner_side)
         if team_id is not None:
-            confidence = (0.8 if ending.sure else 0.5) * (0.5 + 0.5 * touches[-1].confidence)
+            # On a whole measured set the place alone named the right team in only about 6 of
+            # 10 rallies, so without the next serve it stays a case for the review.
+            # DE: In einem ganzen vermessenen Satz nannte der Ort allein nur in etwa 6 von 10
+            # Ballwechseln das richtige Team; ohne den nächsten Aufschlag bleibt er zu prüfen.
+            confidence = (0.65 if ending.sure else 0.5) * (0.5 + 0.5 * touches[-1].confidence)
     return {"team_id": team_id, "by": "landing" if team_id else None, "confidence": confidence}
 
 
@@ -248,21 +266,77 @@ def _check_with_next_serve(rallies: Sequence[RallySpan], plays: dict[str, dict],
     Gewinner. Der Aufschlag über das Netz ist viel leichter zu sehen als ein Ball auf der
     Linie; bei Widerspruch zählt er, und der Ballwechsel gilt als unsicher.
     """
+    for rally in rallies:
+        plays[rally.id]["server"] = _server(plays[rally.id], rally.frame_start, fps)
     for rally, following in zip(rallies[:-1], rallies[1:], strict=True):
-        if following.set_start or following.frame_start - rally.frame_end > NEXT_SERVE_S * fps:
+        if not _follow(rally, following, fps):
             continue
-        server = serving_team(plays[following.id])
+        server = plays[following.id]["server"]["team_id"]
         if server is None:
             continue
+        sure = (
+            plays[following.id]["server"]["sure"]
+            and following.frame_start - rally.frame_end <= SURE_PAUSE_S * fps
+        )
         winner = plays[rally.id]["winner"]
         if winner["team_id"] is None:
-            winner.update(team_id=server, by="next_serve", confidence=0.7)
+            winner.update(team_id=server, by="next_serve", confidence=0.7 if sure else 0.5)
         elif winner["team_id"] == server:
-            winner.update(by="both", confidence=0.95)
+            winner.update(by="both", confidence=0.95 if sure else 0.75)
         else:
             winner.update(team_id=server, by="next_serve", confidence=0.4)
     for play in plays.values():
         play["winner"]["confidence"] = round(play["winner"]["confidence"], 2)
+
+
+def _server(play: dict, frame_start: int, fps: float) -> dict:
+    """Who served, and whether the flight shows it clearly (DE: wer aufschlug, wie sicher)."""
+    touches = play["touches"]
+    if not touches or touches[0]["frame"] - frame_start > LATEST_SERVE_S * fps:
+        return {"team_id": None, "sure": False}
+    team_id = serving_team(play)
+    if team_id is not None:
+        return {"team_id": team_id, "sure": True}
+    first = touches[0]
+    if first["frame"] - frame_start > WEAK_WITHIN_S * fps:
+        return {"team_id": None, "sure": False}
+    if len(touches) > 1:
+        served = touches[1]["side"] != first["side"] and first["speed_mps"] >= FAST_MPS
+    else:
+        served = (
+            first["kind"] == SERVE and first["stand_m"] is not None and first["z_m"] >= HIGH_Z_M
+        )
+    return {"team_id": first["team_id"] if served else None, "sure": False}
+
+
+def servers(
+    rallies: Sequence[RallySpan],
+    plays: dict[str, dict],
+    behind_line: Sequence[str | None],
+    winners: Sequence[str | None],
+    fps: float,
+) -> list[str | None]:
+    """Serving team of every rally (in order), from the best sign there is.
+
+    The flight of the serve counts most, then who won the rally before. Who stands behind the
+    end line comes last: referees, line judges and substitutes stand there as well.
+    DE: Aufschlagteam jedes Ballwechsels nach dem besten Zeichen: zuerst der Flug des
+    Aufschlags, dann der Gewinner davor, zuletzt wer hinter der Grundlinie steht, denn dort
+    stehen auch Schiedsrichter, Linienrichter und Auswechselspieler.
+    """
+    out: list[str | None] = []
+    for k, (rally, standing) in enumerate(zip(rallies, behind_line, strict=True)):
+        server = ((plays.get(rally.id) or {}).get("server") or {}).get("team_id")
+        if server is None and k and _follow(rallies[k - 1], rally, fps):
+            server = winners[k - 1]
+        out.append(server or standing)
+    return out
+
+
+def _follow(rally: RallySpan, following: RallySpan, fps: float) -> bool:
+    """Whether the winner of ``rally`` serves in ``following`` (DE: ob er dort aufschlägt)."""
+    pause = following.frame_start - rally.frame_end
+    return not following.set_start and pause <= NEXT_SERVE_S * fps
 
 
 def serving_team(play: dict | None) -> str | None:

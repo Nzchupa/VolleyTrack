@@ -110,6 +110,34 @@ def test_clear_colour_overrules_the_side() -> None:
     assert result["1"]["team"] == "B"
 
 
+def test_colours_entered_wrongly_move_nobody_over_the_net() -> None:
+    # Both kits are closer to the red entered for the far team: colour tells nothing.
+    # DE: Beide Trikots liegen näher am Rot des hinteren Teams: die Farbe sagt nichts.
+    red = hex_to_lab("#d04040")
+    near = {str(k): k < 5 for k in range(10)}
+    result = assign_teams_by_side(
+        near, dict.fromkeys(near, red), _team("G", "#22c55e"), _team("R", "#ff0000"), near_team="G"
+    )
+    assert {k for k, v in result.items() if v["team"] == "G"} == {"0", "1", "2", "3", "4"}
+
+
+def test_a_side_switch_is_followed_only_from_when_it_happened() -> None:
+    red, blue = hex_to_lab("#d02020"), hex_to_lab("#2030d0")
+    near = {f"{t}{k}": k < 3 for t in "ab" for k in range(6)}
+    # Before the switch (a) red plays near, after it (b) blue does.
+    # DE: Vor dem Wechsel (a) spielt Rot vorn, danach (b) Blau.
+    colours = {no: red if near[no] == (no[0] == "a") else blue for no in near}
+    result = assign_teams_by_side(
+        near,
+        colours,
+        _team("R", "#d02020"),
+        _team("B", "#2030d0"),
+        near_team="R",
+        times_s={no: 0.0 if no[0] == "a" else 600.0 for no in near},
+    )
+    assert all((v["team"] == "R") == (colours[no] == red) for no, v in result.items())
+
+
 def _path(t0: float, t1: float, x: float, y: float):
     import numpy as np
 

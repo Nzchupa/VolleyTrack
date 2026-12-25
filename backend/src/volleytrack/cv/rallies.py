@@ -37,7 +37,7 @@ def activity_signal(
     rows = Rows.of(positions)
     if not len(rows):
         return {}
-    rows = rows.take(rows.column("visible").astype(bool) & _on_court(rows))
+    rows = rows.take(rows.column("visible").astype(bool) & on_court(rows))
     if not len(rows):
         return {}
     at, speeds = rows.column("frame_idx"), rows.column("speed_mps")
@@ -63,7 +63,8 @@ def activity_signal(
 ACTIVITY_COURT_MARGIN_M = 1.0
 
 
-def _on_court(rows: Rows) -> np.ndarray:
+def on_court(rows: Rows) -> np.ndarray:
+    """Mask of foot points on the court, one metre around it included (DE: auf dem Feld)."""
     if "x_m" not in rows or "y_m" not in rows:
         return np.ones(len(rows), dtype=bool)  # older callers without coordinates
     x, y = rows.column("x_m"), rows.column("y_m")
