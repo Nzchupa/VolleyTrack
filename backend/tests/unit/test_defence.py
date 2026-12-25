@@ -1,4 +1,4 @@
-"""Balls that fell on a team's half and balls it held (SPEC §5.9i).
+"""Balls that fell on a team's half and balls it held (SPEC §5.9j).
 
 DE: Bälle, die auf der Hälfte eines Teams aufkamen, und Bälle, die es hielt.
 """

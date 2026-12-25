@@ -736,7 +736,7 @@ Worked out from the shots of §5.9d and the score of §5.8a on every read; nothi
 - Zones of attacks and serves are those of the other team, zones of receptions the team's own. Shown with how
   many of the touches nobody has checked.
 
-### 5.9i Holes in the defence (D66)
+### 5.9j Holes in the defence (D66)
 Worked out on read (`services/defence.py`) from the merged actions, the `ending` of `touches.json` and
 `positions.parquet`. Places are turned so that the team plays upwards. Every ball from the other team counts
 at most once:
@@ -881,7 +881,7 @@ GET               /events/{id}/highlights    rated rallies with reasons, all act
 GET               /teams/{id}/numbers/{n}/profile   one player over all events (§5.10a)
 GET               /teams/{id}/scout                shots, receptions and points of a team per event (§5.9h)
 GET               /events/{id}/shots         ?set_no=&rally_id=  shots and rated receptions with their places (§5.9d)
-GET               /events/{id}/defence       ?set_no=&rally_id=  balls that fell, with the team around, and held ones (§5.9i)
+GET               /events/{id}/defence       ?set_no=&rally_id=  balls that fell, with the team around, and held ones (§5.9j)
 GET               /events/{id}/actions       ?set_no=&rally_id=  actions per player (§5.9a), `auto` = found ones
 GET               /events/{id}/review        doubtful rallies with reasons, number of reviewed ones (§5.9g)
 GET               /events/{id}/export.xlsx
@@ -1033,7 +1033,7 @@ Tabs:
 - **Дії** — the same table with the tagged actions per player (§5.9a); a player opens their card. Two more
   views (§5.9d): **Карта атак і подач**, lines on the court by team, player and result with the share per
   zone, and **Якість прийому**, where the ball got to, with a table per player. **Ефективність атаки** and
-  **Пас і атака** are tables (§5.9e); a pair opens its attacks. **Дірки в захисті** (§5.9i): map of the own
+  **Пас і атака** are tables (§5.9e); a pair opens its attacks. **Дірки в захисті** (§5.9j): map of the own
   half with the balls that fell, by team, player and serve or play; choosing one shows where the team stood, a
   second button plays it; below, a table per player. A button leads to the opponent (§9.5a). A line or a row in the list
   beside the map plays the moment. Dashed = found by the program and unsure.

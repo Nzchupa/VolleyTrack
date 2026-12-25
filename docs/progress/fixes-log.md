@@ -1070,7 +1070,7 @@ PRs 54–60 were joined on one branch and the joined code was read and tested. F
 
 ## Holes in the defence 2026-12-25
 
-- Tab "Дії" has a new view "Дірки в захисті" (SPEC §5.9i, D66): where the ball came down on a team's half, who stood
+- Tab "Дії" has a new view "Дірки в захисті" (SPEC §5.9j, D66): where the ball came down on a team's half, who stood
   closest, and of how many balls that came there. No migration, no new package, no new processing step.
 - Chosen by Claude: 2 m as the limit of "near", squares of 3 m, balls that go out off a touch are not counted.
 

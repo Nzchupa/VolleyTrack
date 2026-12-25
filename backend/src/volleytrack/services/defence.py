@@ -1,4 +1,4 @@
-"""Holes in the defence: where the ball came down on a team's half and who stood there (SPEC §5.9i).
+"""Holes in the defence: where the ball came down on a team's half and who stood there (SPEC §5.9j).
 
 Works on read from the same touches and endings as the attack map (``shots.py``) and from the
 positions of the players. Every ball that came over the net counts once: it either fell

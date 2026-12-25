@@ -1,4 +1,4 @@
-"""Holes in the defence through the API: who stood where when the ball came down (SPEC §5.9i).
+"""Holes in the defence through the API: who stood where when the ball came down (SPEC §5.9j).
 
 DE: Lücken in der Abwehr über die API: wer wo stand, als der Ball aufkam.
 """
